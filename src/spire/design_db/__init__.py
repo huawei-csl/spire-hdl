@@ -12,6 +12,7 @@ the insert gate; S2 adds selection, the decorator, and the ``spire db`` CLI. Hea
 stays dependency-light.
 """
 from spire.design_db.annotate import annotate  # noqa: F401
+from spire.design_db.build import NO_PROOF, AdmitResult, admit, ensure_verification  # noqa: F401
 from spire.design_db.decorator import SELECTION_LOG_ENV, from_design_db  # noqa: F401
 from spire.design_db.insert import (InsertResult, check_design, insert_design,  # noqa: F401
                                     seed_original)

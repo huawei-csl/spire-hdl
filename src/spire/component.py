@@ -41,7 +41,9 @@ class _ComponentMeta(abc.ABCMeta):
         # Construction always elaborates with clean condition state: an enclosing if_ gates assignments, not
         # elaboration, and pending if-chains cannot leak in either direction across the component boundary.
         with fresh_condition_scope():
-            obj = super().__call__(*args, **kwargs)   # runs the full __init__ chain (ABCMeta enforces abstractness)
+            obj = cls.__new__(cls)                    # ABCMeta enforces abstractness here
+            obj._ctor_args = (args, kwargs)           # component_verified: build() re-constructs a twin from these
+            obj.__init__(*args, **kwargs)             # the full __init__ chain
             obj._finalize()
         return obj
 
@@ -76,6 +78,11 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         import rather than elaboration subclass :class:`ImportedComponent` (a no-op ``elaborate``).
         """
         ...
+
+    def build(self) -> None:
+        """Construct the component's graph — here simply ``elaborate()``. Constructors may call either; ``build()``
+        is the hook :class:`VerifiedComponent` overrides to choose between ``elaborate()`` and ``model()``."""
+        self.elaborate()
 
     def get_ios(self) -> "CompositeRecord":
         """Return this component's IO as a composite record — the single IO normalization point.
