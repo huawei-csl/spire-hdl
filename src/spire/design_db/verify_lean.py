@@ -103,14 +103,32 @@ def golden_lean_capture(netlist, ports, clock: Optional[Dict[str, Any]] = None) 
             "shapes": [list(s) for s in sorted(collect_signed_arith_shapes(netlist))]}
 
 
+def _sat_proof_text(circuit_mod: str, proof_mod: str, statement: str, *, solver_s: int) -> str:
+    """The fixed whole-design `bv_decide` proof for `lean-sat` slots — SAT-as-CEC, no engineering.
+    The gate generates this itself; agents supply no proof. Solver-timeout and heartbeat lifts are
+    baked in (the tactic defaults are 10 s / 200k, far below any gate budget)."""
+    from spire.design_db.lean.bridge import FINAL_THEOREM
+    return (f"import {circuit_mod}\nimport GoldenCircuit\nimport Spec\nimport Std.Tactic\n"
+            f"set_option maxHeartbeats 0\nopen SpireSemantics Interface\nnamespace {proof_mod}\n"
+            f"theorem {FINAL_THEOREM} : {statement} := by\n  intro i\n"
+            f"  apply Outputs.ext <;> (simp only [{circuit_mod}.eval, GoldenCircuit.eval]; "
+            f"spire_unfold; bv_decide (config := {{ timeout := {solver_s} }}))\n"
+            f"end {proof_mod}\n")
+
+
 def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
                              lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False,
-                             keep_dir: Optional[Path] = None, db: Optional[str | Path] = None) -> Dict[str, Any]:
+                             keep_dir: Optional[Path] = None, auto: bool = False,
+                             db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Freeze the Lean oracle: Spec = equivalence to the golden. Compiles the four frozen files once;
-    writes nothing on failure or with `dry_run`; `keep_dir` keeps the project."""
+    writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
+    `lean-sat` slot: the gate proves each candidate with a fixed whole-design `bv_decide` template
+    (SAT-as-CEC), so no proof is authored or accepted — combinational slots only."""
     from spire.design_db.lean.bridge import LEAN_TOOLCHAIN, SEMANTICS_FILE, data_ports, default_spec_lean, interface_to_lean
     d = DesignDB.open(db)
     slot, spec = _slot(d, spec_key)
+    if auto and _sequential(spec):
+        raise DesignDBError("lean-sat (whole-design bv_decide) applies to combinational slots only")
     golden = d.read_json(slot / "golden_lean.json", None)
     if golden is None:
         raise DesignDBError("the golden was not translatable to Lean at registration — this slot cannot be Lean-gated")
@@ -120,7 +138,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         _build(work, "Spec", lake_budget_s, DesignDBError, "frozen Lean files do not compile")
-    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]), "author": author, "frozen": now_ts()}
@@ -188,7 +206,7 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 # --- gate ----------------------------------------------------------------------------------------
 
 def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
-                  db: Optional[str | Path] = None) -> Dict[str, Any]:
+                  auto: bool = False, db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
     D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write. Returns
     {files, axioms, log, depends_on}; raises ProofFailed / ProofRejected / VerificationFailed."""
@@ -207,11 +225,16 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
         raise VerificationFailed("candidate and slot differ in being sequential (registers) vs combinational")
     statement = final_statement(circuit_mod, sequential=_sequential(spec))
     files = {f"{circuit_mod}.lean": circuit}
-    if proof is None:
+    if auto:
+        if proof is not None:
+            raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
+        files[f"{proof_mod}.lean"] = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
+    elif proof is None:
         _project(workdir, {**ctx, **files})
         raise VerificationFailed(f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                                  f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
-    files[f"{proof_mod}.lean"] = _text(proof)
+    else:
+        files[f"{proof_mod}.lean"] = _text(proof)
     work = _project(workdir, {**ctx, **files})
     log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check")
     axioms = _check(work, proof_mod, f"{proof_mod}.{FINAL_THEOREM}", statement, ProofRejected)

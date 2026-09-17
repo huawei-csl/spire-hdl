@@ -207,9 +207,10 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
     if spec is None:
         raise DesignDBError(f"unknown slot {args.slot!r}")
     chosen = [m for m, on in (("cec", args.cec), ("auto", args.auto),
-                              ("stimulus", args.stimulus is not None), ("lean", args.lean)) if on]
+                              ("stimulus", args.stimulus is not None),
+                              ("lean", args.lean), ("lean-sat", args.lean_sat)) if on]
     if len(chosen) > 1:
-        raise DesignDBError("choose exactly one of --cec | --auto | --stimulus | --lean")
+        raise DesignDBError("choose exactly one of --cec | --auto | --stimulus | --lean | --lean-sat")
     if not chosen:
         if spec.get("class") == "combinational":
             chosen = ["cec"]                                # the default-picker (class check)
@@ -227,12 +228,13 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
     if args.author is not None and mode not in ("stimulus", "lean"):
         raise DesignDBError("--author only applies to --stimulus and --lean freezes")
     existing = d.read_json(slot / "verification.json", None)
-    if mode == "lean":
+    if mode in ("lean", "lean-sat"):
         if existing is not None and existing.get("method", "cec") != "cec" and not args.check:
             raise DesignDBError("slot already has a frozen verification (immutable); --check still dry-runs")
         from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_verification
         verification = freeze_lean_verification(
             key, author=args.author, db=args.db, dry_run=args.check, keep_dir=_opt_path(args.workspace),
+            auto=mode == "lean-sat",
             lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
         return _print_frozen(args, key, verification)
     if mode == "cec":
@@ -334,6 +336,9 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--lean", action="store_true",
                    help="freeze the Lean oracle: Spec = equivalence to the golden (model captured at registration); "
                         "add nicer, proven-equivalent specs later with `add-spec`")
+    p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
+                   help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "
+                        "bv_decide template (kernel-checked SAT-as-CEC) — no proof authored or accepted; combinational")
     p.add_argument("--vectors", type=int, default=256, help="number of stimulus vectors (sim)")
     p.add_argument("--seed", type=int, default=0, help="stimulus RNG seed (sim, auto)")
     p.add_argument("--author", default=None,

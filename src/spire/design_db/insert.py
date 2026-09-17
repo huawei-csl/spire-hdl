@@ -240,7 +240,7 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
             "slot has no verification set — choose one first: "
             "spire db set-verification --slot <key> [--cec | --auto | --stimulus <file> | --lean-spec <file>]")
     method = verification.get("method")
-    if method not in ("cec", "sim", "lean"):
+    if method not in ("cec", "sim", "lean", "lean-sat"):
         raise DesignDBError(f"verification method {method!r} is not supported")
     if method == "cec" and spec.get("class") == "sequential":
         raise CECInapplicable("CEC is inapplicable to sequential slots (no register mapping)")
@@ -248,7 +248,7 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
         budget = float(budget_s)
     elif method == "cec":
         budget = float(verification.get("budget_s", 120.0))
-    elif method == "lean":
+    elif method in ("lean", "lean-sat"):
         budget = float(verification.get("lake_budget_s", 600.0))
     else:
         budget = float(verification.get("sim_budget_s", 300.0))
@@ -264,18 +264,19 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
     Lean project lives in `lean_workdir` (kept) or a temp dir."""
     if method == "cec":
         cec_check(design_v, d.slot_dir(spec_key) / "golden.v", tdir / "cec", budget_s=budget)
-    elif method == "lean":
+    elif method in ("lean", "lean-sat"):
         from spire.design_db.verify_lean import golden_evidence, run_lean_gate
+        auto = method == "lean-sat"
         if netlist is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text():
             return golden_evidence()                     # Spec is the golden's own definition
         if netlist is None:
             raise VerificationFailed("Lean-gated slots accept spire-native designs only "
                                      "(.py defining build(), Component or Netlist)")
-        if proof is None and lean_workdir is None:
+        if not auto and proof is None and lean_workdir is None:
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
         return run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
-                             budget_s=budget, db=db)
+                             budget_s=budget, auto=auto, db=db)
     else:
         from spire.design_db.verify_sim import run_frozen_tb
         run_frozen_tb(spec_key, design_v, tdir / "sim", db=db, budget_s=budget)
