@@ -275,7 +275,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     if spec is None:
         raise DesignDBError(f"unknown slot {spec_key[:12]}… — register it first")
     existing = d.read_json(slot / "verification.json", None)
-    if existing is not None and int(existing.get("tier", 0)) >= 1:
+    if existing is not None and existing.get("method", "cec") != "cec":
         raise DesignDBError("this slot's sim verification is already frozen (immutable — a "
                             "re-freeze would change the oracle admitted designs were checked "
                             "against)")
@@ -315,7 +315,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     for f in (slot / "tb.sv", slot / "vectors.dat"):                # frozen = read-only
         f.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
-    verification = {"schema": 1, "tier": 2 if authored else 1, "method": "sim",
+    verification = {"schema": 1, "method": "sim", "stimulus": "authored" if authored else "auto",
                     "author": author, "n_vectors": len(vectors),
                     "seed": None if authored else seed, "sim_budget_s": sim_budget_s,
                     "sequential": sequential, "frozen": now_ts()}

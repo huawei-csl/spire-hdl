@@ -228,7 +228,7 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         raise DesignDBError("--author only applies to --stimulus and --lean freezes")
     existing = d.read_json(slot / "verification.json", None)
     if mode == "lean":
-        if existing is not None and int(existing.get("tier", 0)) >= 1 and not args.check:
+        if existing is not None and existing.get("method", "cec") != "cec" and not args.check:
             raise DesignDBError("slot already has a frozen verification (immutable); --check still dry-runs")
         from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_verification
         verification = freeze_lean_verification(
@@ -239,9 +239,9 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         if spec.get("class") == "sequential":
             raise DesignDBError("CEC is inapplicable to sequential slots (no register mapping) — "
                                 "options: --auto | --stimulus <file>")
-        if existing is not None and int(existing.get("tier", 0)) >= 1:
+        if existing is not None and existing.get("method", "cec") != "cec":
             raise DesignDBError("slot has a frozen verification (immutable) — CEC cannot replace it")
-        verification = {"schema": VERIFICATION_SCHEMA, "tier": 0, "method": "cec",
+        verification = {"schema": VERIFICATION_SCHEMA, "method": "cec",
                         "budget_s": args.budget if args.budget is not None
                         else DEFAULT_CEC_BUDGET_S}
         d.write_json(slot / "verification.json", verification)

@@ -81,7 +81,7 @@ def test_register_creates_slot_with_default_cec(db):
     assert spec["class"] == "combinational"
     assert [p["name"] for p in spec["ports"]] == ["a", "b", "s"]
     verification = json.loads((slot / "verification.json").read_text())
-    assert verification["method"] == "cec" and verification["tier"] == 0
+    assert verification["method"] == "cec"
     manifest = json.loads((db / VERSION_DIR / "manifest.json").read_text())
     assert manifest["slots"]["adder8"]["spec_key"] == key
 

@@ -406,7 +406,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         shutil.copyfile(design_v, tmp_dir / "design.v")
         (tmp_dir / "design.aag").write_text("\n".join(aag_lines) + "\n")   # precomputed splice input
         prov = {"schema": 1, "source": source, "created": now, "struct_hash": struct_hash,
-                "verification": {"tier": verification.get("tier", 0), "method": method,
+                "verification": {"method": method,
                                  "verdict": "PASS", "budget_s": budget}}
         if python_src is not None:            # a .py insert: design.v IS its elaboration
             shutil.copyfile(python_src["entry"], tmp_dir / "design.py")

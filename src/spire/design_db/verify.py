@@ -70,7 +70,7 @@ def default_verification(circuit_class: str) -> Optional[Dict[str, Any]]:
     """The verification a slot gets at registration: combinational → Tier-0 CEC; sequential → none
     (unverified until a sim-tier verification is frozen — S3)."""
     if circuit_class == "combinational":
-        return {"schema": VERIFICATION_SCHEMA, "tier": 0, "method": "cec",
+        return {"schema": VERIFICATION_SCHEMA, "method": "cec",
                 "budget_s": DEFAULT_CEC_BUDGET_S}
     return None
 

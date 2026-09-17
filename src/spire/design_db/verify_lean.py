@@ -28,7 +28,6 @@ from typing import Any, Dict, List, Optional
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, VerificationFailed
 
-LEAN_TIER = 3
 DEFAULT_LAKE_BUDGET_S = 600.0
 FROZEN = ("SpireSemantics.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
@@ -121,7 +120,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         _build(work, "Spec", lake_budget_s, DesignDBError, "frozen Lean files do not compile")
-    verification = {"schema": VERIFICATION_SCHEMA, "tier": LEAN_TIER, "method": "lean",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]), "author": author, "frozen": now_ts()}
