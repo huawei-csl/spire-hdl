@@ -55,15 +55,15 @@ def _materialize(design: Any, tdir: Path) -> Path:
 
 
 def _local_import_closure(entry: Path) -> Dict[str, Path]:
-    """The design's own helper modules: the transitive imports of ``entry`` whose files live under
-    its project root (git root, else its directory) and outside any site-packages — i.e. local by
-    containment. Stdlib and installed packages (spire included) resolve elsewhere and are never
-    vendored. Returns ``{root-relative path: file}``, bounded at 64 files."""
+    """The design's own helper modules: the transitive imports of ``entry`` whose files live beside
+    it (under the entry's directory) — the only location importable when the stored source is
+    re-executed, since the loader puts exactly that directory on ``sys.path``. Stdlib and installed
+    packages (spire included) resolve elsewhere and are never vendored. Returns
+    ``{entry-relative path: file}``, bounded at 64 files — so vendoring under ``source/`` preserves
+    the layout verbatim and consumers can re-stage with a plain copy."""
     import ast
     import importlib.util
     entry = entry.resolve()
-    root = next((p for p in entry.parents                 # a real repo: .git/HEAD, or a .git file
-                 if (p / ".git" / "HEAD").exists() or (p / ".git").is_file()), entry.parent)
 
     def _imported_names(f: Path) -> set:
         names = set()
@@ -82,7 +82,7 @@ def _local_import_closure(entry: Path) -> Dict[str, Path]:
         if not origin or not origin.endswith(".py"):
             return None
         p = Path(origin).resolve()
-        is_local = p.is_relative_to(root) and "site-packages" not in p.parts and p != entry
+        is_local = p.is_relative_to(entry.parent) and "site-packages" not in p.parts and p != entry
         return p if is_local else None
 
     closure: Dict[str, Path] = {}
@@ -92,8 +92,8 @@ def _local_import_closure(entry: Path) -> Dict[str, Path]:
         while queue and len(closure) < 64:
             for name in sorted(_imported_names(queue.pop())):
                 p = _local_file(name)
-                if p and str(p.relative_to(root)) not in closure:
-                    closure[str(p.relative_to(root))] = p
+                if p and str(p.relative_to(entry.parent)) not in closure:
+                    closure[str(p.relative_to(entry.parent))] = p
                     queue.append(p)
     finally:
         sys.path.remove(str(entry.parent))
