@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -146,13 +147,23 @@ class _Visitor(ExprVisitor[str]):
     """Netlist expression -> Lean term over SpireSemantics; mirrors spire.simulator node by node."""
     def __init__(self, input_names: Dict[int, str], reg_names: Optional[Dict[int, str]] = None):
         super().__init__(); self.input_names = input_names; self.reg_names = reg_names or {}
+        # Nodes emitted as `let` bindings (see _shared_lets): any subexpression referenced ≥2 times
+        # is bound once and referenced by name instead of re-inlined at every use. Spire's build
+        # DAG shares nodes by identity, but the visitor's cache still *substitutes* the full string
+        # at each use — exponential output without this (a real w=12 candidate hit 7.3 GB).
+        self.bound: Dict[int, str] = {}
+    def visit(self, e) -> str:
+        nm = self.bound.get(id(e))
+        return nm if nm is not None else super().visit(e)   # short-circuit bound nodes to their name
+    def emit_rhs(self, e) -> str:
+        return ExprVisitor.visit(self, e)                   # dispatch e's own handler; children re-enter self.visit
     def visit_const(self, e: Const) -> str:
         return f"BitVec.ofInt {e.typ.width} ({e.value})" if e.typ.signed else f"BitVec.ofNat {e.typ.width} {e.value}"
     def visit_signal(self, e: Signal) -> str:
         if e.kind == 'input': return f"i.{self.input_names[id(e)]}"
         if e.kind == 'reg': return f"s.{self.reg_names[id(e)]}"
         if e._driver is None: raise ValueError(f'undriven signal {e.name}')
-        return self.visit(e._driver)        # reinterpret wire: BitVec holds the pattern only
+        return self.visit(e._driver)        # single-use / unbound wire: inline the driver
     def visit_op1(self, e: Op1) -> str:
         if e.op == '~': return f"bitNot ({self.visit(e.a)})"
         raise NotImplementedError(f'op1 {e.op}')
@@ -223,6 +234,71 @@ def _unique_names(signals) -> Dict[int, str]:
     return names
 
 
+def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = '  ') -> List[str]:
+    """Preserve the build DAG: bind every subexpression referenced ≥2 times (reachable from
+    ``roots``) as a `let`, in dependency order, and register it in ``v.bound`` so uses reference the
+    name. Single-use nodes stay inlined; leaves (inputs/regs/consts) are never bound. Without this
+    the visitor substitutes each shared node's full string at every use — exponential output for
+    reuse-heavy designs (a real w=12 candidate produced a 7.3 GB file). Resets ``v.bound`` and the
+    visitor cache, so it is safe to call once per emission context (eval / next / out). ``roots``
+    are the exprs whose values the context needs (output signals / reg drivers)."""
+    def bindable(e) -> bool:
+        if isinstance(e, Const):
+            return False
+        if isinstance(e, Signal) and e.kind in ('input', 'reg'):
+            return False
+        return True
+    ref: Dict[int, int] = {}
+    objs: Dict[int, object] = {}
+    seen: set = set(); stack = list(roots)
+    while stack:
+        e = stack.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        for c in expr_children(e):
+            if bindable(c):
+                ref[id(c)] = ref.get(id(c), 0) + 1; objs[id(c)] = c
+            stack.append(c)
+    bound_ids = {i for i, n in ref.items() if n >= 2}
+    v.bound = {}; v._cache.clear()
+    if not bound_ids:
+        return []
+    order: List[object] = []; placed: set = set()
+    def deps(e) -> List[object]:            # bound nodes e's RHS references, without crossing another
+        out: List[object] = []; s2: set = set(); st = list(expr_children(e))
+        while st:
+            x = st.pop()
+            if x is None or id(x) in s2:
+                continue
+            s2.add(id(x))
+            if id(x) in bound_ids:
+                out.append(x); continue
+            st.extend(expr_children(x))
+        return out
+    def place(e) -> None:
+        if id(e) in placed:
+            return
+        placed.add(id(e))
+        for d in deps(e):
+            place(d)
+        order.append(e)
+    _rec = sys.getrecursionlimit(); sys.setrecursionlimit(max(_rec, 100000))
+    try:
+        for i in bound_ids:
+            place(objs[i])
+    finally:
+        sys.setrecursionlimit(_rec)
+    used = set(reserved)
+    for e in order:
+        base = lean_ident(e.name) if (isinstance(e, Signal) and e.name) else 'w'
+        n, k = base, 1
+        while n in used:
+            k += 1; n = f'{base}_{k}'
+        used.add(n); v.bound[id(e)] = n
+    return [f"{indent}let {v.bound[id(e)]} := {v.emit_rhs(e)}" for e in order]
+
+
 def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
     """Combinational: `<ns>.eval : Inputs → Outputs`. Sequential: `<ns>.State`, `init`, `next`, `out`
     and `<ns>.machine : Machine Inputs Outputs State`. Types come from options.interface_module."""
@@ -241,15 +317,21 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
             f'import {options.semantics_import}', f'import {options.interface_module}', '',
             f'open {options.semantics_import} {options.interface_module}', '', f'namespace {options.namespace}', '']
     outs = [(lean_ident(p.name), p) for p in outputs]
+    reserved = set(v.input_names.values()) | set(v.reg_names.values())
     if not regs:
-        return '\n'.join(head + ['def eval (i : Inputs) : Outputs :=', '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
+        lets = _shared_lets(outputs, v, reserved)
+        return '\n'.join(head + ['def eval (i : Inputs) : Outputs :=', *lets, '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
     rn = v.reg_names; st = [(rn[id(r)], r) for r in regs]
     init = lambda r: v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
+    # each def gets its own let-prelude from its own roots (_shared_lets resets v.bound + the cache)
+    next_lets = _shared_lets([r._driver for r in regs], v, reserved)
+    next_body = [f"    {n} := {v._fit(r._driver, r.typ.width)}{',' if ix + 1 < len(st) else ''}" for ix, (n, r) in enumerate(st)]
+    out_lets = _shared_lets(outputs, v, reserved)
     return '\n'.join(head + [
         '@[ext] structure State where', *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in st], '',
         'def init : State :=', '  {', *fields(st, init), '  }', '',
-        'def next (s : State) (i : Inputs) : State :=', '  {', *fields(st, lambda r: v._fit(r._driver, r.typ.width)), '  }', '',
-        'def out (s : State) (i : Inputs) : Outputs :=', '  {', *fields(outs, v.visit), '  }', '',
+        'def next (s : State) (i : Inputs) : State :=', *next_lets, '  {', *next_body, '  }', '',
+        'def out (s : State) (i : Inputs) : Outputs :=', *out_lets, '  {', *fields(outs, v.visit), '  }', '',
         'def machine : Machine Inputs Outputs State := ⟨init, next, out⟩', '', f'end {options.namespace}', ''])
 
 
