@@ -137,6 +137,22 @@ def _cmd_add_spec(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_add_lean_module(args: argparse.Namespace) -> int:
+    from spire.design_db.verify import VerificationError
+    from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, add_lean_module
+    d = _open(args.db, create=False)
+    key = _resolve_slot(d, args.slot)
+    try:
+        record = add_lean_module(key, Path(args.module), author=args.author, db=args.db, dry_run=args.check,
+                            keep_dir=_opt_path(args.workspace),
+                            lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
+    except VerificationError as exc:
+        print(f"REJECTED ({type(exc).__name__}): {str(exc)[:1500]}", file=sys.stderr)
+        return 2
+    print(json.dumps({k: v for k, v in record.items() if k != "log"}, indent=2, sort_keys=True))
+    return 0
+
+
 def _cmd_seed(args: argparse.Namespace) -> int:
     from spire.design_db.insert import seed_original
     d = _open(args.db, create=True)
@@ -376,6 +392,16 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--check", action="store_true", help="dry run: build and audit, admit nothing")
     p.add_argument("--workspace", default=None, metavar="DIR", help="keep the Lean project in DIR")
     p.set_defaults(func=_cmd_add_spec)
+
+    p = sub.add_parser("add-lean-module", help="Lean-gated slots: admit a library module NAME.lean (e.g. a skill's lemma "
+                                          "library) so proofs may `import NAME`; it must build (append-only)")
+    _common(p); p.add_argument("module", help="NAME.lean")
+    p.add_argument("--slot", required=True, help="manifest name, spec_key, or unique key prefix")
+    p.add_argument("--author", default=None, help="recorded author, e.g. skill:design-db-structured-fold")
+    p.add_argument("--budget", type=float, default=None, help="lake build budget in seconds (default 600)")
+    p.add_argument("--check", action="store_true", help="dry run: build, admit nothing")
+    p.add_argument("--workspace", default=None, metavar="DIR", help="keep the Lean project in DIR")
+    p.set_defaults(func=_cmd_add_lean_module)
 
     args = parser.parse_args(argv)
     try:

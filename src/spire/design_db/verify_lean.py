@@ -23,13 +23,13 @@ import stat
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Sequence
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, VerificationFailed
 
 DEFAULT_LAKE_BUDGET_S = 600.0
-FROZEN = ("SpireSemantics.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
+FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
 
 
@@ -69,10 +69,10 @@ def _project(workdir: Path, files: Dict[str, str]) -> Path:
     return workdir
 
 
-def _build(workdir: Path, target: str, budget_s: float, err, what: str) -> str:
+def _build(workdir: Path, target: str | Sequence[str], budget_s: float, err, what: str) -> str:
     from spire.design_db.lean.bridge import LeanBuildError, lake_build
     try:
-        return lake_build(workdir, target, timeout=budget_s)
+        return lake_build(workdir, *([target] if isinstance(target, str) else target), timeout=budget_s)
     except LeanBuildError as exc:
         raise err(f"{what}:\n{str(exc)[-2000:]}") from None
     except subprocess.TimeoutExpired:
@@ -109,7 +109,7 @@ def _sat_proof_text(circuit_mod: str, proof_mod: str, statement: str, *, solver_
     baked in (the tactic defaults are 10 s / 200k, far below any gate budget)."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
     return (f"import {circuit_mod}\nimport GoldenCircuit\nimport Spec\nimport Std.Tactic\n"
-            f"set_option maxHeartbeats 0\nopen SpireSemantics Interface\nnamespace {proof_mod}\n"
+            f"set_option maxHeartbeats 0\nset_option maxRecDepth 100000\nopen SpireSemantics Interface\nnamespace {proof_mod}\n"
             f"theorem {FINAL_THEOREM} : {statement} := by\n  intro i\n"
             f"  apply Outputs.ext <;> (simp only [{circuit_mod}.eval, GoldenCircuit.eval]; "
             f"spire_unfold; bv_decide (config := {{ timeout := {solver_s} }}))\n"
@@ -124,7 +124,8 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
     `lean-sat` slot: the gate proves each candidate with a fixed whole-design `bv_decide` template
     (SAT-as-CEC), so no proof is authored or accepted — combinational slots only."""
-    from spire.design_db.lean.bridge import LEAN_TOOLCHAIN, SEMANTICS_FILE, data_ports, default_spec_lean, interface_to_lean
+    from spire.design_db.lean.bridge import (LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports, default_spec_lean,
+                                             interface_to_lean)
     d = DesignDB.open(db)
     slot, spec = _slot(d, spec_key)
     if auto and _sequential(spec):
@@ -132,16 +133,17 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     golden = d.read_json(slot / "golden_lean.json", None)
     if golden is None:
         raise DesignDBError("the golden was not translatable to Lean at registration — this slot cannot be Lean-gated")
-    files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(),
+    files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
              "Interface.lean": interface_to_lean(data_ports(spec["ports"], spec.get("clock"))),
              "GoldenCircuit.lean": golden["circuit"], "Spec.lean": default_spec_lean(sequential=_sequential(spec))}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
-        _build(work, "Spec", lake_budget_s, DesignDBError, "frozen Lean files do not compile")
+        _build(work, ("Spec", "Structured"), lake_budget_s, DesignDBError, "frozen Lean files do not compile")
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
-                    "semantics_sha": _sha(files["SpireSemantics.lean"]), "author": author, "frozen": now_ts()}
+                    "semantics_sha": _sha(files["SpireSemantics.lean"]), "structured_sha": _sha(files["Structured.lean"]),
+                    "author": author, "frozen": now_ts()}
     if dry_run:
         return {**verification, "dry_run": True}
     tmp, final = slot / "lean.tmp", slot / "lean"
@@ -164,6 +166,8 @@ def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
     files = {n: (lean / n).read_text() for n in FROZEN}
     for p in sorted((lean / "specs").glob("*.lean")):
         files[p.name] = p.read_text()
+    for p in sorted((lean / "modules").glob("*.lean")):          # admitted library modules (add_lean_module)
+        files[p.name] = p.read_text()
     for p in sorted((d.slot_dir(spec_key) / "designs").glob("*/lean/D*_*.lean")):
         files[p.name] = p.read_text()
     return files
@@ -171,6 +175,10 @@ def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
 
 def spec_layers(d: DesignDB, spec_key: str) -> List[str]:
     return sorted(p.stem for p in (d.slot_dir(spec_key) / "lean" / "specs").glob("*.json"))
+
+
+def lean_modules(d: DesignDB, spec_key: str) -> List[str]:
+    return sorted(p.stem for p in (d.slot_dir(spec_key) / "lean" / "modules").glob("*.json"))
 
 
 # --- spec layers ---------------------------------------------------------------------------------
@@ -230,7 +238,8 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
             raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
         files[f"{proof_mod}.lean"] = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
     elif proof is None:
-        _project(workdir, {**ctx, **files})
+        work = _project(workdir, {**ctx, **files})
+        _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
         raise VerificationFailed(f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                                  f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
     else:
@@ -239,6 +248,36 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check")
     axioms = _check(work, proof_mod, f"{proof_mod}.{FINAL_THEOREM}", statement, ProofRejected)
     return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"])}
+
+
+
+# --- library modules -----------------------------------------------------------------------------
+
+def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = None,
+               lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False, keep_dir: Optional[Path] = None,
+               db: Optional[str | Path] = None) -> Dict[str, Any]:
+    """Admit a library module `<Name>.lean` into the slot so any later proof may `import <Name>` — e.g. a
+    skill's lemma library. It must build against the frozen context and states nothing about the slot
+    itself: whatever it contributes is caught by the final theorem's axiom audit. Append-only; every
+    workspace and every re-gate includes it."""
+    from spire.design_db.lean.bridge import RESERVED_MODULES, lean_imports
+    d = DesignDB.open(db)
+    slot, _spec = _slot(d, spec_key)
+    ctx = _context(d, spec_key)
+    path = Path(module_lean); name = path.stem
+    if not _NAME.match(name) or name in RESERVED_MODULES or name.endswith("Proof") or re.match(r"^D[0-9a-f]{10}_", name):
+        raise DesignDBError(f"invalid module name {name!r} (capitalised identifier, not reserved)")
+    if name in lean_modules(d, spec_key) or name in spec_layers(d, spec_key):
+        raise DesignDBError(f"module {name!r} already exists (modules are append-only)")
+    files = {f"{name}.lean": _text(path)}
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_mod_") as td:
+        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files})
+        log = _build(work, name, lake_budget_s, SpecRejected, f"module {name}: does not build")
+    record = {"name": name, "author": author, "admitted": now_ts(), "depends_on": lean_imports(files[f"{name}.lean"])}
+    if dry_run:
+        return {**record, "dry_run": True, "log": log}
+    _publish(slot / "lean" / "modules", {**files, f"{name}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"})
+    return record
 
 
 def golden_evidence() -> Dict[str, Any]:

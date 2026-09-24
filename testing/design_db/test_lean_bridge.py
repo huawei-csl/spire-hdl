@@ -171,6 +171,75 @@ def test_operator_semantics_match_simulator(tmp_path):
         assert e == g, {o: (a, b) for o, a, b in zip(outs, e, g) if a != b} | {'inputs': vec}
 
 
+def test_flattened_subcomponent_ports_translate(tmp_path):
+    """A component instantiated inside another keeps its IO leaves (kind input/output) in the flattened netlist;
+    the translator treats them as wires — here with an internal input shared by a `let`."""
+    import random
+    from spire import Component, IORecord, Input, Output, UInt
+    from spire.simulator import Simulator
+
+    class Inner(Component):
+        def __init__(self):
+            self.io = IORecord(a=Input(UInt(4)), b=Input(UInt(4)), y=Output(UInt(8))); self.elaborate()
+
+        def elaborate(self):
+            self.io.y <<= self.io.a * self.io.b + self.io.a
+
+    class Outer(Component):
+        def __init__(self):
+            self.io = IORecord(x=Input(UInt(4)), z=Input(UInt(4)), y=Output(UInt(8))); self.elaborate()
+
+        def elaborate(self):
+            t = self.io.x ^ self.io.z                             # shared: bound as a `let` the inner input depends on
+            inner = Inner(); inner.io.a <<= t; inner.io.b <<= self.io.z
+            self.io.y <<= inner.io.y ^ t
+
+    core = Outer(); net = core.to_netlist('outer'); ports = netlist_ports(net)
+    text = netlist_to_lean(net, options=LeanExportOptions(namespace='OuterCircuit', ports=ports))
+    assert 'i.a' not in text and 'i.b' not in text          # the inner ports are not interface fields
+    (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'OuterCircuit.lean').write_text(text)
+    write_lean_project(tmp_path, ['Interface', 'OuterCircuit'])
+    lake_build(tmp_path, 'OuterCircuit')
+    rng = random.Random(3); vectors = [{'x': rng.randrange(16), 'z': rng.randrange(16)} for _ in range(20)]
+    sim = Simulator(net); expected = []
+    for vec in vectors:
+        sim.set(core.io.x, vec['x']); sim.set(core.io.z, vec['z']); sim.eval(); expected.append([sim.get(core.io.y)])
+    assert _lean_eval(tmp_path, 'OuterCircuit', {'x': 4, 'z': 4}, ['y'], vectors) == expected
+
+
+def test_structured_leaves_may_reach_shared_nodes(tmp_path):
+    """A `Fold` whose leaves reach subexpressions that `eval` binds as `let`s still gets a compilable `init0`:
+    the structured defs are rendered before the prelude names exist, so their leaves are inlined."""
+    import random
+    from spire.expr import UInt
+    from spire.ir import Netlist
+    from spire.simulator import Simulator
+    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+
+    def compress(r):
+        c0, rest = head(r), tail(r)
+        x, c0 = head(c0), tail(c0); y, c0 = head(c0), tail(c0); z, c0 = head(c0), tail(c0)
+        return cons(cons(x ^ y ^ z, c0), cons(cons((x & y) | (z & (x ^ y)), head(rest)), tail(rest)))
+
+    net = Netlist('shared_leaves', with_clock=False, with_reset=False)
+    a, b = net.input(UInt(3), 'a'), net.input(UInt(3), 'b')
+    t, u = a ^ b, a & b                                   # used by the leaves and twice by eval: `let`-bound there
+    cols = [[t[i] & u[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
+    heap = Fold(lambda H, k: apply_at(H, k, compress), IRComposite(cols), [2, 3])
+    p = net.output(UInt(7), 'p'); p <<= (heap[:, 0] + heap[:, 1]) ^ (t + u) ^ (t | u)
+    ports = netlist_ports(net)
+    text = netlist_to_lean(net, options=LeanExportOptions(namespace='SharedCircuit', ports=ports))
+    assert '\n  let ' in text                            # eval does share t and u
+    (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'SharedCircuit.lean').write_text(text)
+    write_lean_project(tmp_path, ['Interface', 'SharedCircuit'])
+    lake_build(tmp_path, 'SharedCircuit')
+    rng = random.Random(5); vectors = [{'a': rng.randrange(8), 'b': rng.randrange(8)} for _ in range(20)]
+    sim = Simulator(net); expected = []
+    for vec in vectors:
+        sim.set('a', vec['a']); sim.set('b', vec['b']); sim.eval(); expected.append([sim.get('p')])
+    assert _lean_eval(tmp_path, 'SharedCircuit', {'a': 3, 'b': 3}, ['p'], vectors) == expected
+
+
 def test_whole_design_bv_decide_proof_is_accepted(tmp_path):
     """A bitwise rewrite proven by SAT on the whole (small) design — allowed; the certificate hangs off `implements`."""
     from lean_matmul_helper import bits_components

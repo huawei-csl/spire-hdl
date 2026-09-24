@@ -20,9 +20,12 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
 from spire.visitor import ExprVisitor, expr_children
+from spire.design_db.lean.structured.combinators import STRUCTURED_LEAN
+from spire.design_db.lean.structured.ir import IRComposite, Iter, iter_structured
 
 LEAN_TOOLCHAIN = 'leanprover/lean4:v4.33.1'
 SEMANTICS_MODULE = 'SpireSemantics'
+STRUCTURED_MODULE = 'Structured'      # generic structured-IR library (applyAt, pack); design-agnostic
 SEMANTICS_FILE = Path(__file__).with_name(f'{SEMANTICS_MODULE}.lean')
 
 # (width, signed) per port name
@@ -82,7 +85,7 @@ def interface_to_lean(ports: Sequence[Port], *, module: str = 'Interface') -> st
                        '@[ext] structure Outputs where', *fields('output'), '', f'end {module}', ''])
 
 
-RESERVED_MODULES = {SEMANTICS_MODULE, 'Interface', 'Spec', 'GoldenCircuit'}
+RESERVED_MODULES = {SEMANTICS_MODULE, STRUCTURED_MODULE, 'Interface', 'Spec', 'GoldenCircuit'}
 FINAL_THEOREM = 'implements'
 
 
@@ -132,6 +135,7 @@ class LeanExportOptions:
     source_name: str = ''                         # netlist name, for the header comment
     semantics_import: str = SEMANTICS_MODULE
     ports: Optional[Sequence[Port]] = None        # if given, the netlist must match exactly
+    flat: bool = False                            # lower structured nodes to plain concatenations (SAT-style checks)
 
 
 def _sflag(e) -> bool:
@@ -145,8 +149,8 @@ _ARITH = {'+': 'add', '-': 'sub', '*': 'mul'}
 
 class _Visitor(ExprVisitor[str]):
     """Netlist expression -> Lean term over SpireSemantics; mirrors spire.simulator node by node."""
-    def __init__(self, input_names: Dict[int, str], reg_names: Optional[Dict[int, str]] = None):
-        super().__init__(); self.input_names = input_names; self.reg_names = reg_names or {}
+    def __init__(self, input_names: Dict[int, str], reg_names: Optional[Dict[int, str]] = None, flat: bool = False):
+        super().__init__(); self.input_names = input_names; self.reg_names = reg_names or {}; self.flat = flat
         # Nodes emitted as `let` bindings (see _shared_lets): any subexpression referenced ≥2 times
         # is bound once and referenced by name instead of re-inlined at every use. Spire's build
         # DAG shares nodes by identity, but the visitor's cache still *substitutes* the full string
@@ -160,7 +164,8 @@ class _Visitor(ExprVisitor[str]):
     def visit_const(self, e: Const) -> str:
         return f"BitVec.ofInt {e.typ.width} ({e.value})" if e.typ.signed else f"BitVec.ofNat {e.typ.width} {e.value}"
     def visit_signal(self, e: Signal) -> str:
-        if e.kind == 'input': return f"i.{self.input_names[id(e)]}"
+        # flattening keeps a sub-component's port leaves with their kind: only the netlist's own ports are `i.<name>`
+        if id(e) in self.input_names: return f"i.{self.input_names[id(e)]}"
         if e.kind == 'reg': return f"s.{self.reg_names[id(e)]}"
         if e._driver is None: raise ValueError(f'undriven signal {e.name}')
         return self.visit(e._driver)        # single-use / unbound wire: inline the driver
@@ -183,9 +188,14 @@ class _Visitor(ExprVisitor[str]):
     def visit_ternary(self, e: Ternary) -> str:
         return f"mux ({self.visit(e.sel)}) ({self._fit(e.a, e.typ.width)}) ({self._fit(e.b, e.typ.width)})"
     def visit_concat(self, e: Concat) -> str:
-        parts = [f"({self.visit(p)})" for p in e.parts]           # Spire: parts[0] is the LSB; Lean `++`: high ++ low
+        if isinstance(e, IRComposite) and not self.flat:          # a structured node consumed as a bitvector
+            return e.as_bitvec(self.visit)
+        live = [p for p in e.parts if p.typ.width > 0]
+        if not live:
+            raise ValueError('cannot emit a zero-width concatenation')
+        parts = [f"({self.visit(p)})" for p in live]              # Spire: parts[0] is the LSB; Lean `++`: high ++ low
         cat = ' ++ '.join(reversed(parts)) if len(parts) > 1 else parts[0]
-        total = sum(p.typ.width for p in e.parts)
+        total = sum(p.typ.width for p in live)
         return f"({cat})" if total == e.typ.width else f"resizeU {e.typ.width} ({cat})"
     def visit_slice(self, e: Slice) -> str:
         return f"BitVec.extractLsb' {e.lsb} {e.typ.width} ({self.visit(e.a)})"
@@ -202,7 +212,7 @@ def collect_signed_arith_shapes(netlist) -> Set[Tuple[str, int, int, int]]:
         seen.add(id(e))
         if isinstance(e, Op2) and e.op in ('+', '-', '*') and e.a.typ.signed and e.b.typ.signed and e.typ.signed:
             shapes.add((e.op, e.a.typ.width, e.b.typ.width, e.typ.width))
-        for c in expr_children(e): walk(c)
+        for c in _kids(e, True): walk(c)
     for p in netlist._ports:
         if p.kind == 'output': walk(p)
     return shapes
@@ -234,6 +244,17 @@ def _unique_names(signals) -> Dict[int, str]:
     return names
 
 
+def _kids(e, flat: bool = False):
+    """Children for the let-sharing walk. A structured node renders itself structurally (its `lean`), so
+    its internal (unrolled) subexpressions are neither shared nor inlined here — unless emitting flat. A driven
+    `input` is a flattened sub-component's port (the netlist's own inputs are undriven): follow its driver."""
+    if isinstance(e, IRComposite) and not flat:
+        return ()
+    if isinstance(e, Signal) and e.kind == 'input' and e._driver is not None:
+        return (e._driver,)
+    return expr_children(e)
+
+
 def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = '  ') -> List[str]:
     """Preserve the build DAG: bind every subexpression referenced ≥2 times (reachable from
     ``roots``) as a `let`, in dependency order, and register it in ``v.bound`` so uses reference the
@@ -243,9 +264,9 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
     visitor cache, so it is safe to call once per emission context (eval / next / out). ``roots``
     are the exprs whose values the context needs (output signals / reg drivers)."""
     def bindable(e) -> bool:
-        if isinstance(e, Const):
+        if isinstance(e, (Const, IRComposite)):    # structured nodes render themselves (IRComposite.lean)
             return False
-        if isinstance(e, Signal) and e.kind in ('input', 'reg'):
+        if isinstance(e, Signal) and (e.kind == 'reg' or id(e) in v.input_names):
             return False
         return True
     ref: Dict[int, int] = {}
@@ -256,7 +277,7 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
         if e is None or id(e) in seen:
             continue
         seen.add(id(e))
-        for c in expr_children(e):
+        for c in _kids(e, v.flat):
             if bindable(c):
                 ref[id(c)] = ref.get(id(c), 0) + 1; objs[id(c)] = c
             stack.append(c)
@@ -266,7 +287,7 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
         return []
     order: List[object] = []; placed: set = set()
     def deps(e) -> List[object]:            # bound nodes e's RHS references, without crossing another
-        out: List[object] = []; s2: set = set(); st = list(expr_children(e))
+        out: List[object] = []; s2: set = set(); st = list(_kids(e))
         while st:
             x = st.pop()
             if x is None or id(x) in s2:
@@ -274,7 +295,7 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
             s2.add(id(x))
             if id(x) in bound_ids:
                 out.append(x); continue
-            st.extend(expr_children(x))
+            st.extend(_kids(x))
         return out
     def place(e) -> None:
         if id(e) in placed:
@@ -311,16 +332,25 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
     inputs = [p for p in netlist._ports if p.kind == 'input' and id(p) not in skip]
     outputs = [p for p in netlist._ports if p.kind == 'output']
     regs = registers(netlist)
-    v = _Visitor({id(p): lean_ident(p.name) for p in inputs}, _unique_names(regs))
+    v = _Visitor({id(p): lean_ident(p.name) for p in inputs}, _unique_names(regs), flat=options.flat)
     fields = lambda items, term: [f"    {n} := {term(x)}{',' if ix + 1 < len(items) else ''}" for ix, (n, x) in enumerate(items)]
+    folds = [] if options.flat else sorted({id(n): n for n in iter_structured(outputs) if isinstance(n, Iter)}.values(),
+                                          key=lambda f: f.uid)
+    if folds and regs:
+        raise NotImplementedError('structured folds in a sequential design')
+    mods = [options.semantics_import, options.interface_module] + ([STRUCTURED_MODULE] if folds else [])
     head = [f"-- GENERATED by spire.design_db.lean.bridge from the lowered Spire netlist '{options.source_name or options.namespace}'; do not edit.",
-            f'import {options.semantics_import}', f'import {options.interface_module}', '',
-            f'open {options.semantics_import} {options.interface_module}', '', f'namespace {options.namespace}', '']
+            *(f'import {m}' for m in mods), '', f"open {' '.join(mods)}", 'set_option maxRecDepth 100000', '',
+            f'namespace {options.namespace}', '']
     outs = [(lean_ident(p.name), p) for p in outputs]
     reserved = set(v.input_names.values()) | set(v.reg_names.values())
     if not regs:
+        # structured designs: each fold's `stepAt<n>` / `init<n>` / `fold<n>` are top-level defs (nameable by
+        # a proof) preceding `eval`, which refers to `fold<n> i`. The generic library is the imported `Structured`.
+        # Rendered before `eval`'s `let` prelude exists, so their leaves are inlined, never named out of scope.
+        pre = [*(d for f in folds for d in f.lean_defs(v.visit)), ''] if folds else []
         lets = _shared_lets(outputs, v, reserved)
-        return '\n'.join(head + ['def eval (i : Inputs) : Outputs :=', *lets, '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
+        return '\n'.join(head + pre + ['def eval (i : Inputs) : Outputs :=', *lets, '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
     rn = v.reg_names; st = [(rn[id(r)], r) for r in regs]
     init = lambda r: v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
     # each def gets its own let-prelude from its own roots (_shared_lets resets v.bound + the cache)
@@ -341,7 +371,7 @@ def _all_exprs(netlist):
         e = stack.pop()
         if e is None or id(e) in seen: continue
         seen.add(id(e)); yield e
-        stack.extend(expr_children(e))
+        stack.extend(_kids(e, True))
 
 
 def netlist_to_lean_file(netlist, path, *, options): Path(path).write_text(netlist_to_lean(netlist, options=options))
@@ -366,11 +396,13 @@ class ProofCheckError(RuntimeError):
 def write_lean_project(lean_dir: Path, roots: Iterable[str], *,
                        package: str = 'spireAutoLeanMatmul',
                        lib: str = 'SpireAutoLeanMatmul') -> Dict[str, Path]:
-    """Write lakefile.lean, lean-toolchain and a copy of SpireSemantics.lean into lean_dir."""
+    """Write lakefile.lean, lean-toolchain and copies of SpireSemantics.lean + Structured.lean into lean_dir."""
     lean_dir = Path(lean_dir); lean_dir.mkdir(parents=True, exist_ok=True)
-    all_roots = [SEMANTICS_MODULE] + [r for r in roots if r != SEMANTICS_MODULE]
+    fixed = [SEMANTICS_MODULE, STRUCTURED_MODULE]
+    all_roots = fixed + [r for r in roots if r not in fixed]
     sem = lean_dir / f'{SEMANTICS_MODULE}.lean'
     sem.write_text(SEMANTICS_FILE.read_text())
+    (lean_dir / f'{STRUCTURED_MODULE}.lean').write_text(STRUCTURED_LEAN.read_text())
     root_lines = ',\n'.join(f'    `{r}' for r in all_roots)
     lakefile = lean_dir / 'lakefile.lean'
     lakefile.write_text(

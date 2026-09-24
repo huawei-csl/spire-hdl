@@ -1,0 +1,248 @@
+"""Structured IR nodes — aggregates, iterations (fold / scan) and N-D slices that live *in* the Spire graph.
+
+All are `Concat` subclasses. To every hardware consumer (Verilog, simulator, AIG/CEC, CSE) they are ordinary
+concatenations — nested `{…}` — so nothing downstream changes and there is no lowering pass. What they add is
+*structure the Lean bridge can read*: an output driven by one of these nodes is found by the bridge walking the
+graph like any other node, and each renders itself to Lean via `lean(visit)`.
+
+    IRComposite(parts)          literal nesting                        → Lean `[[…],[…]]`
+    Fold(step, init, over)      the final accumulator (unrolled)       → `over.foldl stepAt<n> init`
+    Scan(step, init, over)      every accumulator, `init` first        → `over.scanl stepAt<n> init`
+    NDSlice(base, spec)         numpy-style `base[k]`, `base[:, j]`, `base[a:b]`  → `getD` / `map` / `drop`+`take`
+
+A `step` is a straight-line Python callable over the combinator vocabulary; it is unrolled at construction (the
+node's parts *are* the hardware) and traced once for Lean (`stepAt<n>`). `over` is an index schedule
+(`list[int]` → `List Nat`) or a structured list of elements (its own `over<n> i` def); the accumulator is an
+aggregate or a single bit. Leaves of a bit-array are Lean `Bool` (a 1-bit BitVec term `.getLsbD 0`); a
+structured node consumed *as a bitvector* renders as `pack w <flat bools>` (see `as_bitvec`).
+"""
+from __future__ import annotations
+
+import itertools
+from typing import Callable, Iterator, List, Sequence
+
+from spire.expr import Bool, Concat, Const, Expr, HDLType, as_expr
+from spire.visitor import expr_children
+from spire.design_db.lean.structured.combinators import trace_step
+
+Visit = Callable[[Expr], str]   # the bridge's leaf renderer (BitVec terms)
+_fresh = itertools.count()      # lambda variables in emitted `map`s
+
+
+def _node(p) -> Expr:
+    """A part: nested Python lists become `IRComposite`s; anything else is (coerced to) an `Expr`."""
+    if isinstance(p, (list, tuple)):
+        return IRComposite(p)
+    return p if isinstance(p, Expr) else as_expr(p)
+
+
+def _children(x) -> list:
+    """Concrete children of an accumulator: an aggregate's parts, a list itself, a single bit as `[bit]`."""
+    if isinstance(x, (IRComposite, list, tuple)):
+        return list(x)
+    return [x]
+
+
+def _leaf_lean(p: Expr, visit: Visit) -> str:
+    t = visit(p)
+    return f"({t}).getLsbD 0" if p.typ.width == 1 else t
+
+
+def _list_type(depth: int) -> str:
+    inner = "Bool" if depth <= 1 else f"({_list_type(depth - 1)})"
+    return inner if depth == 0 else f"List {inner}"
+
+
+def _lean_type(x: Expr) -> str:
+    """Lean type of a structured value or a leaf: nested `List …` for an aggregate, `Bool` for a bit."""
+    if isinstance(x, IRComposite):
+        return _list_type(x.depth())
+    return "Bool" if x.typ.width == 1 else f"BitVec {x.typ.width}"
+
+
+def _lean_value(x: Expr, visit: Visit) -> str:
+    return x.lean(visit) if isinstance(x, IRComposite) else _leaf_lean(x, visit)
+
+
+class IRComposite(Concat):
+    """Ordered, possibly nested aggregate whose structure survives into the Lean bridge.
+
+    To hardware it is a `Concat` (`parts[0]` = LSB). Indexing returns an `NDSlice` node, never a bit
+    `Slice`. Empty sub-arrays are kept — they are structure — and skipped by `to_verilog`.
+    """
+
+    def __init__(self, parts: Sequence):
+        self.parts: List[Expr] = [_node(p) for p in parts]
+        self.typ = HDLType(sum(p.typ.width for p in self.parts))
+
+    def __len__(self) -> int:
+        return len(self.parts)
+
+    def __iter__(self) -> Iterator[Expr]:
+        return iter(self.parts)
+
+    def __getitem__(self, key) -> "NDSlice":
+        return NDSlice(self, key if isinstance(key, tuple) else (key,))
+
+    def depth(self) -> int:
+        """Nesting depth; 1 = a list of leaves (a scalar slice or fold is a leaf)."""
+        return 1 + max((p.depth() for p in self.parts if isinstance(p, IRComposite)), default=0)
+
+    def to_verilog(self) -> str:
+        live = [p for p in self.parts if p.typ.width > 0]
+        if not live:
+            raise ValueError("cannot emit a zero-width aggregate")
+        return "{" + ", ".join(p.to_verilog() for p in reversed(live)) + "}"
+
+    def lean(self, visit: Visit) -> str:
+        """This node as a (nested) Lean list."""
+        return "[" + ", ".join(_lean_value(p, visit) for p in self.parts) + "]"
+
+    def as_bitvec(self, visit: Visit) -> str:
+        """This node consumed as a bitvector (adder operand, output port): `pack w <flat bools>`."""
+        return f"pack {self.typ.width} ({self.lean(visit)}{'.flatten' * (self.depth() - 1)})"
+
+
+class Iter(IRComposite):
+    """A traced iteration — the base of `Fold` and `Scan`. Unrolled at construction (the parts are the
+    hardware) while the recipe (`step`, `init`, `over`) is kept for Lean: `step` is auto-traced into
+    `stepAt<n>`, `init` and a structured `over` become `init<n> i` / `over<n> i`, and the node itself is
+    `fold<n> i` / `scan<n> i` — all top-level defs a proof can name."""
+
+    _ids = itertools.count()
+    kind = ""        # "fold" | "scan"
+    lean_fn = ""     # "foldl" | "scanl"
+
+    def __init__(self, step: Callable, init, over):
+        self.step, self.init = step, _node(init)
+        indices = not isinstance(over, IRComposite) and all(isinstance(k, int) for k in over)
+        self.over = [int(k) for k in over] if indices else _node(over)
+        accs = [self.init]
+        for x in (self.over if indices else list(self.over)):
+            accs.append(step(accs[-1], x))              # the combinators' concrete branch
+        self.accs = [_node(a) for a in accs]
+        super().__init__(self._parts())
+        self.uid = next(Iter._ids)
+        self.scalar = self.kind == "fold" and not isinstance(self.accs[-1], IRComposite)   # a single-bit result
+        self.acc_type = _lean_type(self.init)
+        self.elem_type = "Nat" if indices else (_lean_type(self.over.parts[0]) if len(self.over) else "Bool")
+
+    def _parts(self) -> list:
+        raise NotImplementedError
+
+    @property
+    def lean_name(self) -> str:
+        return f"{self.kind}{self.uid}"
+
+    @property
+    def value_type(self) -> str:
+        return self.acc_type
+
+    def lean_defs(self, visit: Visit) -> List[str]:
+        n = self.uid
+        defs = [trace_step(self.step, name=f"stepAt{n}", acc_type=self.acc_type, elem_type=self.elem_type, binders=""),
+                f"def init{n} (i : Inputs) : {self.acc_type} :=\n  {_lean_value(self.init, visit)}"]
+        if isinstance(self.over, IRComposite):
+            defs.append(f"def over{n} (i : Inputs) : List ({self.elem_type}) :=\n  {self.over.lean(visit)}")
+            over = f"(over{n} i)"
+        else:
+            over = f"([{', '.join(map(str, self.over))}] : List Nat)"
+        defs.append(f"def {self.lean_name} (i : Inputs) : {self.value_type} :=\n"
+                    f"  {over}.{self.lean_fn} (fun acc k => stepAt{n} k acc) (init{n} i)")
+        return defs
+
+    def depth(self) -> int:
+        return 0 if self.scalar else super().depth()
+
+    def lean(self, visit: Visit) -> str:
+        return f"({self.lean_name} i)"
+
+    def as_bitvec(self, visit: Visit) -> str:
+        return f"pack 1 ([{self.lean(visit)}])" if self.scalar else super().as_bitvec(visit)
+
+
+class Fold(Iter):
+    """`over.foldl step init` — the result is the final accumulator."""
+    kind, lean_fn = "fold", "foldl"
+
+    def _parts(self) -> list:
+        return _children(self.accs[-1])
+
+
+class Scan(Iter):
+    """`over.scanl step init` — the result is every accumulator, `init` first (length `|over| + 1`);
+    `scan[k]` is the accumulator after `k` steps."""
+    kind, lean_fn = "scan", "scanl"
+
+    def _parts(self) -> list:
+        return self.accs
+
+    @property
+    def value_type(self) -> str:
+        return f"List ({self.acc_type})"
+
+
+class NDSlice(IRComposite):
+    """`base[spec]`, numpy-style. An `int` selects and drops a dimension (out of range → the default,
+    `[]` or a 0 bit, exactly Lean's `getD … default`); `:` keeps a dimension; `a:b` keeps a range."""
+
+    def __init__(self, base: IRComposite, spec: Sequence):
+        self.base, self.spec = base, tuple(spec)
+        sel = _select(base, self.spec, base.depth())
+        self.scalar = isinstance(sel, Expr) and not isinstance(sel, IRComposite)
+        super().__init__([sel] if self.scalar else list(sel))
+
+    def depth(self) -> int:
+        return 0 if self.scalar else super().depth()
+
+    def lean(self, visit: Visit) -> str:
+        return _lean_spec(self.base.lean(visit), self.spec)
+
+    def as_bitvec(self, visit: Visit) -> str:
+        return f"pack 1 ([{self.lean(visit)}])" if self.scalar else super().as_bitvec(visit)
+
+
+def _select(x, spec, d: int):
+    """Apply `spec` to the concrete structure `x` of depth `d`; mirrors the Lean `getD`/`map`/`drop`/`take`."""
+    if isinstance(x, IRComposite):
+        x = list(x)
+    if not spec:
+        return x
+    s, rest = spec[0], spec[1:]
+    if isinstance(s, slice):                                        # ':' or a:b — keeps the dimension
+        return [_select(e, rest, d - 1) for e in x[s]]
+    if 0 <= s < len(x):
+        return _select(x[s], rest, d - 1)
+    return _select([], rest, d - 1) if d > 1 else Const(0, Bool())  # out of range → default
+
+
+def _lean_spec(t: str, spec) -> str:
+    if not spec:
+        return t
+    s, rest = spec[0], spec[1:]
+    if isinstance(s, slice):                        # ':' or a:b keeps the dimension: narrow, then map the rest
+        a, b = s.start or 0, s.stop
+        t = f"({t}.drop {a})" if a else t
+        if b is not None:
+            t = f"({t}.take {b - a})"
+        if not rest:
+            return t
+        x = f"x{next(_fresh)}"
+        return f"({t}.map (fun {x} => {_lean_spec(x, rest)}))"
+    return _lean_spec(f"({t}.getD {s} default)", rest)   # an int drops the dimension
+
+
+def iter_structured(roots) -> Iterator[IRComposite]:
+    """Every structured node reachable from `roots`, following expression children *and* the structural
+    links (`NDSlice.base`, `Iter.init`, a structured `Iter.over`) that `expr_children` does not know."""
+    seen, stack = set(), list(roots)
+    while stack:
+        e = stack.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        if isinstance(e, IRComposite):
+            yield e
+            stack += [x for x in (getattr(e, "base", None), getattr(e, "init", None), getattr(e, "over", None))
+                      if isinstance(x, IRComposite)]
+        stack += expr_children(e)
