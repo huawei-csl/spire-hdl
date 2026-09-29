@@ -19,7 +19,7 @@ from spire.ir import Netlist
 @dataclass(frozen=True)
 class BuildPolicy:
     """What ``Component.build()`` does while this policy is active — see :func:`build_context`."""
-    variant: str = "exact"           # "exact": elaborate()  |  "model": model() wherever a class defines one
+    variant: str = "impl"            # "impl": elaborate()  |  "model": model() wherever a class defines one
     db: Optional[Any] = None         # design-DB root; None with verify=True resolves the default root
     verify: bool = False             # gate elaborate() against model() through the DB; raise on anything but PASS
     tier: Optional[str] = None       # oracle for a slot that has none and no lean_proof(): "sim" (sequential slots)
@@ -36,15 +36,15 @@ _POLICY: ContextVar[Optional[BuildPolicy]] = ContextVar("spire_build_policy", de
 
 
 @contextmanager
-def build_context(variant: str = "exact", **policy: Any):
+def build_context(variant: str = "impl", **policy: Any):
     """Select what ``build()`` constructs for every Component created inside the block.
 
     ``variant="model"`` builds ``model()`` wherever a class defines one — children inherit the choice, a class
     without ``model()`` elaborates as usual. ``db=`` / ``verify=`` pass modelled components through the design DB:
     ``model()`` is the slot's golden, ``elaborate()`` the design under verification. Blocks nest, innermost wins.
     """
-    if variant not in ("exact", "model"):
-        raise ValueError(f"build_context: variant must be 'exact' or 'model', got {variant!r}")
+    if variant not in ("impl", "model"):
+        raise ValueError(f"build_context: variant must be 'impl' or 'model', got {variant!r}")
     token = _POLICY.set(BuildPolicy(variant=variant, **policy))
     try:
         yield
@@ -66,7 +66,7 @@ class VerifiedComponent(Component):
     existing component (``class Fast(Existing, VerifiedComponent)``) to give it a model.
     """
 
-    _variant: str = "exact"           # which implementation build() ran: "exact" (elaborate) or "model"
+    _variant: str = "impl"            # which implementation build() ran: "impl" (elaborate) or "model"
     _built: bool = False
     slot_name: Optional[str] = None   # design DB: stable manifest name of this component's slot (permanent binding)
 
@@ -95,13 +95,13 @@ class VerifiedComponent(Component):
         when the class defines one. Then, if the active policy names a design DB and the class has a ``model()``,
         pass it through the DB. Call from ``__init__`` in place of ``self.elaborate()``."""
         policy = _POLICY.get()
-        self._variant = "model" if policy is not None and policy.variant == "model" and self.has_model() else "exact"
+        self._variant = "model" if policy is not None and policy.variant == "model" and self.has_model() else "impl"
         (self.model if self._variant == "model" else self.elaborate)()
         self._built = True
         if policy is not None and policy.uses_db and self.has_model():
             from spire.design_db.build import NO_PROOF, admit          # the DB registers, chooses the oracle, gates
             self.design_db = admit(
-                self._netlist("model"), self._netlist("exact"), name=self.slot_name, name_prefix=self.name,
+                self._netlist("model"), self._netlist("impl"), name=self.slot_name, name_prefix=self.name,
                 proof=self.lean_proof() if self.has_lean_proof() else NO_PROOF, tier=policy.tier,
                 verify=policy.verify, source=policy.source, budget_s=policy.budget_s, workspace=policy.workspace,
                 provenance={"component": f"{type(self).__module__}.{type(self).__qualname__}"}, db=policy.db)
@@ -128,5 +128,5 @@ class VerifiedComponent(Component):
     def to_netlist(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
                    with_reset: Optional[bool] = None) -> Netlist:
         module = super().to_netlist(name, with_clock, with_reset)
-        module.variant = self._variant   # "exact" or "model": which implementation this netlist lowers
+        module.variant = self._variant   # "impl" or "model": which implementation this netlist lowers
         return module

@@ -287,7 +287,7 @@ class Mul8(VerifiedComponent):
         self.io = IORecord(a=Input(UInt(w)), b=Input(UInt(w)), p=Output(UInt(2 * w)))
         self.build()                        # instead of self.elaborate()
 
-    def elaborate(self):                    # exact: emitted, exported, gated
+    def elaborate(self):                    # impl: emitted, exported, gated 
         ...                                 # Booth / Dadda / whatever
 
     def model(self):                        # spec: same IO, cycle-accurate, never emitted from this instance
@@ -302,7 +302,7 @@ that is active while components are constructed — nested components inherit it
 ```python
 Mul8().to_verilog("mul")                                        # no context: elaborate(), DB untouched
 with build_context(variant="model"):
-    sim = Simulator(Mul8())                                     # model() only; the exact graph is never built
+    sim = Simulator(Mul8())                                     # model() only; the impl graph is never built 
 with build_context(verify=True, db="design_db"):
     rtl = Mul8()                                                # elaborate() gated against model(); raises on FAIL
     rtl.design_db.design_id                 # AdmitResult: spec_key, slot_name, design_id, deduped, method
@@ -315,7 +315,7 @@ with build_context(variant="model", verify=True):
 | none | `elaborate()` | untouched |
 | `variant="model"` | `model()`; a class without one elaborates | untouched |
 | `db=...` | as above | `register_slot(model)` — slot created on first use |
-| `verify=True` | as above | register, `ensure_verification`, `insert_design(exact)`; FAIL raises, writes nothing |
+| `verify=True` | as above | register, `ensure_verification`, `insert_design(impl)`; FAIL raises, writes nothing |
 
 `to_netlist()`, the emitters and `Simulator` are unchanged: they lower and run whatever was built. A class that
 defines `model()` must call `build()`; a plain `Component` (whose `build()` is `elaborate()`) is unaffected.
@@ -328,7 +328,7 @@ the model's netlist and ports. With `verify`, `ensure_verification` settles the 
 choose: a combinational slot keeps the CEC default; `lean_proof()` defined on the class selects the Lean tier (fresh
 slot or CEC default; a slot frozen with another method raises); `tier="sim"` freezes the auto simulation harness on a
 sequential slot; otherwise a sequential slot raises `SlotUnverified` with the `set-verification` hint. Then
-`insert_design(exact)` runs the slot's gate — a structurally known design is a dedup hit and the gate does not run
+`insert_design(impl)` runs the slot's gate — a structurally known design is a dedup hit and the gate does not run
 again. `lean_proof()` returning `None` (or a missing path) on a Lean slot writes the proof workspace (`workspace=`)
 and raises, naming the `D<hash>_Proof.lean` to write; the second build with the proof is admitted.
 
@@ -646,8 +646,8 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `@from_design_db(objective=, metric=, pin=, fill=, name=, db=)` | Register, select, and splice. Misses use the original logic. |
 | `register_slot(module_or_component, db=None, *, name=None) -> spec_key` | Register a slot idempotently. |
 | `VerifiedComponent` — `model()`, `lean_proof()`, `slot_name`, `build()` | Class-level slot: `model()` is the golden, `elaborate()` the design; `build()` constructs one graph per instance. |
-| `build_context(variant="exact"\|"model", *, db=, verify=, tier=, source=, budget_s=, workspace=)` / `BuildPolicy` | Scoped policy for `build()`; nested constructions inherit it. |
-| `admit(model_net, exact_net, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
+| `build_context(variant="impl"\|"model", *, db=, verify=, tier=, source=, budget_s=, workspace=)` / `BuildPolicy` | Scoped policy for `build()`; nested constructions inherit it. |
+| `admit(model_net, impl_net, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
 | `ensure_verification(spec_key, *, lean=False, tier=None, db=None) -> method` | Freeze an oracle where the slot has none and the caller chose (`lean`, or `tier="sim"`); returns the method. |
 | `insert_design(spec_key, design, *, source, db=None, budget_s=None, python_copy=None, provenance=None, proof=None)` | Verify, dedup, stamp metrics, record provenance, and admit atomically. `proof`: Lean tier. |
 | `check_design(spec_key, design, *, db=None, budget_s=None, proof=None, workdir=None) -> dict` | Advisory verification with no admission. Lean tier: `workdir` keeps the project; without `proof` it writes the workspace and raises, naming the proof file. |

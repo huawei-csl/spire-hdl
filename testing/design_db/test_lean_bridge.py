@@ -344,3 +344,111 @@ def test_retimed_design_is_not_provable_and_differs_in_simulation(seq):
     (seq['dir'] / f'{p}.lean').write_text(machine_proof_lean(circuit_module=c, proof_module=p, relation='t.acc = s.acc'))
     out = subprocess.run([find_lake(), 'env', 'lean', f'{p}.lean'], cwd=seq['dir'], capture_output=True, text=True)
     assert out.returncode != 0 and 'counterexample' in out.stdout + out.stderr
+
+
+def test_structured_model_is_translated_before_verilog_emission(tmp_path):
+    """A fold's rows sliced bit by bit into a prefix adder, twice: the Lean model the gate stores must read every
+    second-row bit from its own fold and column. Verilog emission runs a structural CSE that merges identical slices
+    across folds (constant second-row bits), so the gate translates structured designs before emitting."""
+    import re
+    from spire.design_db.insert import _materialize_any
+    from spire.design_db.lean.bridge import (PRE_NAMESPACE, LeanExportOptions, data_ports, netlist_ports,
+                                             netlist_to_lean, rename_pre_translation)
+    design = tmp_path / "design.py"
+    design.write_text('''
+from spire.expr import UInt
+from spire.ir import Netlist
+from spire.design_db.lean.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
+                                             zip_with)
+
+
+def compress(region):
+    c0, rest = head(region), tail(region)
+    x, c0 = head(c0), tail(c0)
+    y, c0 = head(c0), tail(c0)
+    z, c0 = head(c0), tail(c0)
+    s, carry = x ^ y ^ z, (x & y) | (z & (x ^ y))
+    return cons(append(c0, cons(s, [])), cons(append(head(rest), cons(carry, [])), tail(rest)))
+
+
+def step(H, k):
+    return apply_at(H, k, compress)
+
+
+def comb(hi, lo):
+    g, p, g2, p2 = head(hi), head(tail(hi)), head(lo), head(tail(lo))
+    return cons(g | (p & g2), cons(p & p2, []))
+
+
+def level(acc, s):
+    return append(take(s, acc), zip_with(comb, drop(s, acc), acc))
+
+
+def build():
+    net = Netlist("t", with_clock=False, with_reset=False)
+    a, b, c = net.input(UInt(4), "a"), net.input(UInt(4), "b"), net.input(UInt(4), "c")
+    for o in range(2):
+        heap = Fold(step, IRComposite([[a[k], b[k], c[k]] for k in range(4)] + [[]]), [0, 1, 2, 3])
+        r0, r1 = heap[:, 0], heap[:, 1]
+        xs, ys = [r0[k] for k in range(5)], [r1[k] for k in range(5)]
+        G = Fold(level, IRComposite([[xs[k] & ys[k], xs[k] ^ ys[k]] for k in range(5)]), [1, 2, 4])
+        y = net.output(UInt(5), f"y{o}")
+        y <<= IRComposite([xs[0] ^ ys[0]] + [(xs[k] ^ ys[k]) ^ G[k - 1, 0] for k in range(1, 5)])
+    return net
+''')
+    from spire.design_db.keys import normalize
+    import runpy
+    probe = normalize(runpy.run_path(str(design))["build"]())
+    ports = data_ports(netlist_ports(probe), None)
+    _, _, net = _materialize_any(design, tmp_path, ports)          # a Lean slot: translate, then emit Verilog
+    pre = net._structured_lean
+    assert PRE_NAMESPACE in pre
+    pat = r"\(fold(\d+) i\)\.map \(fun x\d+ => \(x\d+\.getD 1 default\)\)\)\.getD (\d+) default"
+    reads = {}
+    for line in pre.splitlines():
+        if line.strip().startswith("y"):
+            reads[line.split(":=")[0].strip()] = {(f, int(k)) for f, k in re.findall(pat, line)}
+    assert set(reads) == {"y0", "y1"}
+    folds = {o: {f for f, _ in r} for o, r in reads.items()}
+    assert folds["y0"] != folds["y1"] and all(len(f) == 1 for f in folds.values())   # its own fold
+    assert all({k for _, k in r} == set(range(5)) for r in reads.values())            # every column
+    named = rename_pre_translation(pre, "Dabc_Circuit", "abc")
+    assert "namespace Dabc_Circuit" in named and "end Dabc_Circuit" in named and PRE_NAMESPACE not in named
+    late = netlist_to_lean(net, options=LeanExportOptions(namespace="X", source_name="x", ports=ports))
+    assert late != pre.replace(PRE_NAMESPACE, "X").replace("'pre'", "'x'")   # emission changed the graph
+
+
+def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
+    """`k // n` and `k % n` in a step trace to Lean `/` and `%`, so one schedule entry can address two places: a
+    prefix DAG that combines node `k // 4` with node `k % 4` and prepends the result, checked against the simulator."""
+    import random
+    from spire.expr import UInt
+    from spire.ir import Netlist
+    from spire.simulator import Simulator
+    from spire.design_db.lean.structured import Fold, IRComposite, cons, drop, head, tail
+
+    def comb(hi, lo):
+        g, p, g2, p2 = head(hi), head(tail(hi)), head(lo), head(tail(lo))
+        return cons(g | (p & g2), cons(p & p2, []))
+
+    def step(acc, k):
+        return cons(comb(head(drop(k // 4, acc)), head(drop(k % 4, acc))), acc)
+
+    net = Netlist('two_index', with_clock=False, with_reset=False)
+    a, b = net.input(UInt(3), 'a'), net.input(UInt(3), 'b')
+    gp = IRComposite([[a[i] & b[i], a[i] ^ b[i]] for i in range(3)])
+    G = Fold(step, gp, [1 * 4 + 0, 3 * 4 + 0])        # [n10, p0, p1, p2] then [n210, n10, p0, p1, p2]
+    s = net.output(UInt(4), 's')
+    s <<= IRComposite([a[0] ^ b[0], (a[1] ^ b[1]) ^ G[2, 0], (a[2] ^ b[2]) ^ G[1, 0], G[0, 0]])
+    ports = netlist_ports(net)
+    text = netlist_to_lean(net, options=LeanExportOptions(namespace='TwoIndex', ports=ports))
+    assert '(k / 4)' in text and '(k % 4)' in text
+    (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'TwoIndex.lean').write_text(text)
+    write_lean_project(tmp_path, ['Interface', 'TwoIndex'])
+    lake_build(tmp_path, 'TwoIndex')
+    rng = random.Random(7); vectors = [{'a': rng.randrange(8), 'b': rng.randrange(8)} for _ in range(20)]
+    sim = Simulator(net); expected = []
+    for vec in vectors:
+        sim.set('a', vec['a']); sim.set('b', vec['b']); sim.eval(); expected.append([sim.get('s')])
+        assert sim.get('s') == vec['a'] + vec['b']
+    assert _lean_eval(tmp_path, 'TwoIndex', {'a': 3, 'b': 3}, ['s'], vectors) == expected

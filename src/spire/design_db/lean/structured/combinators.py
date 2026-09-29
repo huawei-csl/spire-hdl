@@ -37,9 +37,16 @@ class _Sym:
     def __repr__(self) -> str:
         return f"_Sym({self.lean!r})"
 
-    # -- index arithmetic: for `k + 1` when addressing the next position ----------------------------
+    # -- index arithmetic: `k + 1` for the next position; `//` and `%` unpack several positions from one
+    #    schedule entry (Lean `Nat` `/` and `%`, evaluated by `Nat.reduceDiv` / `Nat.reduceMod` on literals) ---
     def __add__(self, o) -> "_Sym":
         return _Sym(f"({self.lean} + {_lean(o)})")
+
+    def __floordiv__(self, o) -> "_Sym":
+        return _Sym(f"({self.lean} / {_lean(o)})")
+
+    def __mod__(self, o) -> "_Sym":
+        return _Sym(f"({self.lean} % {_lean(o)})")
 
     # -- leaf/element algebra (Bool ops), for a full adder when the leaves are bits — NOT part of the
     #    generic structural vocabulary; unused until a bit-array `step` (Step 4). ------------------

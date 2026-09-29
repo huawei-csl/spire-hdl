@@ -11,6 +11,7 @@ Layout (schema v1)::
                             #   Spec (= golden equivalence); specs/<Name>.lean + <Name>Proof.lean + <Name>.json
                             #   are admitted spec layers (append-only)
         designs/<id>/       # verification-gated implementations (design.v, metrics.json, provenance.json)
+        gate_log.jsonl      # append-only log of gate runs (insert + verify): ts, path, hash, AIG, verdict, reason
         index.json          # roll-up {design_id -> {struct_hash, metrics, source, created, rediscoveries}}
     <db root>/v1/manifest.json   # reverse index {registered name -> {spec_key, class, selection}}
 

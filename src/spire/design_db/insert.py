@@ -10,7 +10,9 @@ function body so ``import spire.design_db`` stays dependency-light.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -21,7 +23,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
-from spire.design_db.verify import (CECInapplicable, SlotUnverified, VerificationFailed, cec_check)
+from spire.design_db.verify import (CECInapplicable, SlotUnverified, VerificationError, VerificationFailed,
+                                    cec_check)
 
 
 @dataclass
@@ -100,7 +103,25 @@ def _local_import_closure(entry: Path) -> Dict[str, Path]:
     return closure
 
 
-def _elaborate_python(py: Path, tdir: Path) -> tuple:
+def _pre_translate(net, ports) -> None:
+    """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the netlist
+    for `run_lean_gate`. Emission runs a structural CSE that merges identical slices across folds (a constant second-
+    row bit of one heap for another's), value-preserving for Verilog but leaving a model that no longer mirrors the
+    design's structure. A translation error is left for the gate to report."""
+    if ports is None:
+        return
+    from spire.design_db.lean.bridge import PRE_NAMESPACE, PRE_SOURCE, LeanExportOptions, _all_exprs, netlist_to_lean
+    from spire.design_db.lean.structured.ir import IRComposite
+    if not any(isinstance(e, IRComposite) for e in _all_exprs(net)):
+        return
+    try:
+        net._structured_lean = netlist_to_lean(net, options=LeanExportOptions(namespace=PRE_NAMESPACE,
+                                                                             source_name=PRE_SOURCE, ports=ports))
+    except Exception:
+        pass
+
+
+def _elaborate_python(py: Path, tdir: Path, lean_ports=None) -> tuple:
     """Elaborate a python design file — it must define ``build() -> Component/Netlist`` — into a
     Verilog file inside ``tdir``. The generated Verilog is what the gate verifies and what the DB
     stores as the canonical ``design.v``; the python is stored alongside as the *source* (correct
@@ -130,6 +151,7 @@ def _elaborate_python(py: Path, tdir: Path) -> tuple:
         sys.path.remove(entry_dir)
     from spire.design_db.keys import normalize
     net = normalize(module)
+    _pre_translate(net, lean_ports)
     text = net.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
@@ -137,19 +159,29 @@ def _elaborate_python(py: Path, tdir: Path) -> tuple:
     return target, info
 
 
-def _materialize_any(design: Any, tdir: Path) -> tuple:
+def _materialize_any(design: Any, tdir: Path, lean_ports=None) -> tuple:
     """``_materialize`` + the python-design dispatch: a ``.py`` path is elaborated (build() →
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
-    netlist|None)`` — the netlist is kept for spire-native inputs (the Lean tier needs it)."""
+    netlist|None)`` — the netlist is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
+    (a Lean slot's port list) asks for the structured Lean model before emission, see `_pre_translate`."""
     if isinstance(design, (str, Path)) and "\n" not in str(design) \
             and str(design).endswith(".py"):
-        target, info = _elaborate_python(Path(design), tdir)
+        target, info = _elaborate_python(Path(design), tdir, lean_ports)
         return target, info, info.pop("netlist")
     net = None
     if hasattr(design, "_ports") or hasattr(design, "to_netlist"):
         from spire.design_db.keys import normalize
         net = normalize(design)
+        _pre_translate(net, lean_ports)
     return _materialize(design, tdir), None, net
+
+
+def _lean_ports(spec: Dict[str, Any], method: Optional[str]):
+    """The slot's data ports when the gate is a Lean tier (`_pre_translate` needs them), else None."""
+    if method not in ("lean", "lean-sat"):
+        return None
+    from spire.design_db.lean.bridge import data_ports
+    return data_ports(spec.get("ports", []), spec.get("clock"))
 
 
 def _candidate_aag(design_v: Path, workdir: Path) -> List[str]:
@@ -300,11 +332,33 @@ def _bump_rediscovery(d: DesignDB, slot: Path, design_id: str) -> None:
         pass
 
 
+def _log_gate(d: DesignDB, spec_key: str, kind: str, design: Any, aag_lines: List[str], method: str, budget: float,
+              exc: Optional[Exception] = None, source: Optional[str] = None) -> None:
+    """Append one line per gate run to the slot's ``gate_log.jsonl``: what was submitted (insert or advisory verify),
+    its AIG size, the verdict and, on a rejection, why. Best effort — an unwritable log never masks the verdict. The
+    line is written under an exclusive lock in one write, so parallel gate runs (agents submit concurrently) never
+    interleave records."""
+    path = design if isinstance(design, Path) else (design if isinstance(design, str) and "\n" not in design else None)
+    rec = {"ts": now_ts(), "kind": kind, "verdict": "FAIL" if exc else "PASS", "source": source,
+           "path": str(Path(path).resolve()) if path else None,
+           "struct_hash": hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest(), **_aag_stats(aag_lines),
+           "method": method, "budget_s": budget}
+    if exc:
+        rec.update(error=type(exc).__name__, reason=(str(exc).splitlines() or [""])[0][:300])
+    try:
+        with open(d.slot_dir(spec_key) / "gate_log.jsonl", "a", encoding="utf-8") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            f.write(json.dumps(rec) + "\n"); f.flush()
+            fcntl.flock(f, fcntl.LOCK_UN)
+    except OSError:
+        pass
+
+
 def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                  budget_s: Optional[float] = None, proof: Any = None,
                  workdir: Optional[str | Path] = None) -> Dict[str, Any]:
     """Advisory verification: run the slot's frozen oracle against ``design`` **without admitting
-    or writing anything** — the same check ``insert_design`` gates on. Returns
+    anything** — the same check ``insert_design`` gates on (the run is logged like an insert's). Returns
     ``{"verdict": "PASS", "method": …}``; raises the same ``VerificationError`` subclasses (and a
     port/`SlotUnverified` error) on failure. This is the read-only sibling of ``insert_design``.
 
@@ -317,12 +371,18 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     _verification, method, budget = _resolve_verification(d, spec_key, spec, budget_s)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_chk_") as td:
         tdir = Path(td)
-        design_v, _python_src, netlist = _materialize_any(design, tdir)
+        design_v, _python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method))
         aag_lines = _candidate_aag(design_v, tdir)
         _check_ports(aag_lines, spec.get("ports", []))
         hash10 = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()[:10]
-        evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                             lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10)
+        try:
+            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
+                                 lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10)
+        except VerificationError as exc:
+            if not (method == "lean" and proof is None):     # no proof yet: a workspace hand-out, not a verdict
+                _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
+            raise
+        _log_gate(d, spec_key, "verify", design, aag_lines, method, budget)
     result = {"verdict": "PASS", "method": method}
     if evidence:
         result["axioms"] = evidence["axioms"]
@@ -365,7 +425,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
     with tempfile.TemporaryDirectory(prefix="spire_ddb_") as td:
         tdir = Path(td)
-        design_v, python_src, netlist = _materialize_any(design, tdir)
+        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method))
 
         # Structural dedup key (also feeds the intrinsic metrics + the port check).
         aag_lines = _candidate_aag(design_v, tdir)
@@ -379,8 +439,13 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                 return InsertResult(design_id, True, entry.get("metrics", {}))
 
         # The gate: run the frozen verification (raises on anything but PASS).
-        evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                             hash10=struct_hash[:10])
+        try:
+            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
+                                 hash10=struct_hash[:10])
+        except VerificationError as exc:
+            _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
+            raise
+        _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, source=source)
 
         # Self-describing measurement systems: each block carries raw `metrics` + an `objectives`
         # map (objective → own field, or a `sibling.field` borrow). The transistor system borrows

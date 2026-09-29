@@ -83,7 +83,7 @@ def test_register_only_creates_the_slot_with_the_model_as_golden(db):
     assert not any((slot / "designs").iterdir())
     d = DesignDB.open(db)
     assert d.read_json(d.manifest_path)["slots"][rec.slot_name]["spec_key"] == rec.spec_key
-    assert " * " not in c.to_verilog("mul")                      # the instance itself is the exact graph
+    assert " * " not in c.to_verilog("mul")                      # the instance itself is the implementation graph
 
 
 def test_verify_gates_elaborate_against_model_and_dedups_on_rebuild(db, monkeypatch):
@@ -105,12 +105,12 @@ def test_verify_gates_elaborate_against_model_and_dedups_on_rebuild(db, monkeypa
     assert sim.get("p") == 63
 
 
-def test_model_variant_verifies_the_same_exact_design(db):
+def test_model_variant_verifies_the_same_impl_design(db):
     with build_context(verify=True, db=db):
-        exact = Mul4()
+        impl = Mul4()
     with build_context(variant="model", verify=True, db=db):
         model = Mul4()
-    assert model.design_db.design_id == exact.design_db.design_id and model.design_db.deduped is True
+    assert model.design_db.design_id == impl.design_db.design_id and model.design_db.deduped is True
     assert model.to_netlist().variant == "model" and " * " in model.to_verilog("m")
 
 
@@ -121,6 +121,53 @@ def test_wrong_elaborate_is_rejected_and_nothing_is_admitted(db):
         with build_context(verify=True, db=db):
             WrongMul4()
     assert not any((_slot(db, key) / "designs").iterdir())
+
+
+def test_gate_runs_are_logged_with_verdict_and_aig_stats(db, tmp_path):
+    """Every gate run, insert or advisory verify, pass or fail, leaves one self-contained line in the slot."""
+    import json
+    with build_context(db=db):
+        key = Mul4().design_db.spec_key
+    with build_context(verify=True, db=db):
+        Mul4()                                                 # PASS, admitted
+    with pytest.raises(VerificationFailed):
+        with build_context(verify=True, db=db):
+            WrongMul4()                                        # FAIL
+    wrong = tmp_path / "wrong.v"
+    wrong.write_text("module wrong(input [3:0] a, input [3:0] b, output [7:0] p); assign p = a * b + 8'd1; endmodule\n")
+    with pytest.raises(VerificationFailed):
+        insert_mod.check_design(key, wrong, db=db)             # FAIL, advisory
+    assert insert_mod.check_design(key, _slot(db, key) / "golden.v", db=db)["verdict"] == "PASS"
+    recs = [json.loads(l) for l in (_slot(db, key) / "gate_log.jsonl").read_text().splitlines()]
+    assert [(r["kind"], r["verdict"]) for r in recs] == [("insert", "PASS"), ("insert", "FAIL"), ("verify", "FAIL"),
+                                                         ("verify", "PASS")]
+    for r in recs:
+        assert r["method"] == "cec" and r["budget_s"] > 0 and r["ts"] > 0 and len(r["struct_hash"]) == 64
+        assert r["aig_nodes"] > 0 and r["aig_depth"] > 0
+        assert ("error" in r) == (r["verdict"] == "FAIL") and ("reason" in r) == (r["verdict"] == "FAIL")
+    assert recs[1]["error"] == "VerificationFailed" and recs[2]["path"] == str(wrong.resolve()) and recs[0]["source"]
+    assert len(list((_slot(db, key) / "designs").iterdir())) == 1
+
+
+def _append_gate_runs(args):
+    root, key, n = args
+    d = DesignDB(root)
+    for i in range(n):
+        insert_mod._log_gate(d, key, "insert", f"/w/d{i}.py", ["aag 0 0 0 0 0"], "cec", 300.0,
+                             VerificationFailed("x" * 200) if i % 2 else None, source="t")
+
+
+def test_gate_log_survives_parallel_writers(db):
+    """Parallel gate runs append whole records: one locked write per line, never interleaved."""
+    import json
+    import multiprocessing as mp
+    key = "d" * 64
+    DesignDB(db).slot_dir(key).mkdir(parents=True)
+    with mp.get_context("fork").Pool(8) as pool:
+        pool.map(_append_gate_runs, [(str(db), key, 100)] * 8)
+    recs = [json.loads(l) for l in (_slot(db, key) / "gate_log.jsonl").read_text().splitlines()]
+    assert len(recs) == 800 and sum(r["verdict"] == "FAIL" for r in recs) == 400
+    assert all(r["reason"] == "x" * 200 for r in recs if r["verdict"] == "FAIL")
 
 
 def test_slot_name_is_a_permanent_binding(db):

@@ -1,8 +1,8 @@
-"""Simulation time of a matmul-accumulate core built exact vs built as its ``model()``.
+"""Simulation time of a matmul-accumulate core built as its implementation vs as its ``model()``.
 
 Four configurations: {plain per-product core, fused compressor-tree core} x {``elaborate()``, ``model()``}. The
 model is the same for both cores — one ``*``/``+`` node per term — so it also serves as the differential reference
-between the two exact implementations. Under ``build_context(variant="model")`` only the model graph is constructed
+between the two implementations. Under ``build_context(variant="model")`` only the model graph is constructed
 and lowered; the emitted Verilog is asserted identical with and without a ``model()`` on the class.
 
     python tools/bench_model_sim.py [--dim 4] [--width 8] [--vectors 20]
@@ -49,7 +49,7 @@ class PlainMatmul(plain.MatmulAccumulateComponent):
 
 
 class PlainMatmulWithModel(PlainMatmul, VerifiedComponent):
-    y_width = 0                     # output width of the exact core, set by build() below
+    y_width = 0                     # output width of the implementation core, set by build() below
     model = _model_matmul
 
 
@@ -80,7 +80,7 @@ def _cfg(kind: str, dim: int, width: int):
             ppg_opt=PPGOption.BAUGH_WOOLEY, ppa_opt=PPAOption.WALLACE_TREE, fsa_opt=FSAOption.RIPPLE_CARRY))
 
 
-def build(kind: str, dim: int, width: int, *, with_model: bool = True, variant: str = "exact"):
+def build(kind: str, dim: int, width: int, *, with_model: bool = True, variant: str = "impl"):
     """Construct one core; returns (core, construction seconds). SInt carriers: `*`/`+` in the model are signed."""
     reset_shared_cache()
     cls = {("plain", False): PlainMatmul, ("plain", True): PlainMatmulWithModel,
@@ -109,14 +109,14 @@ def main() -> None:
 
     rows = []
     for kind in ("plain", "fused"):
-        exact, t_exact = build(kind, args.dim, args.width, with_model=False)
+        impl, t_impl = build(kind, args.dim, args.width, with_model=False)
         modelled, _ = build(kind, args.dim, args.width)
-        assert exact.to_verilog("mm") == modelled.to_verilog("mm"), "a model() must not change the emitted RTL"
-        type(modelled).y_width = exact.Y[0, 0].typ.width
+        assert impl.to_verilog("mm") == modelled.to_verilog("mm"), "a model() must not change the emitted RTL"
+        type(modelled).y_width = impl.Y[0, 0].typ.width
         model, t_model = build(kind, args.dim, args.width, variant="model")
         assert model.to_netlist().variant == "model"
-        vectors = generate_matmul_vectors(exact, encoding=ENCODING, num_vectors=args.vectors)
-        rows.append((kind, "exact", t_exact, *run(modelled, vectors)))
+        vectors = generate_matmul_vectors(impl, encoding=ENCODING, num_vectors=args.vectors)
+        rows.append((kind, "impl", t_impl, *run(modelled, vectors)))
         rows.append((kind, "model", t_model, *run(model, vectors)))
 
     n = args.vectors
@@ -125,12 +125,12 @@ def main() -> None:
           f"{'per vector [ms]':>16} {'speedup':>8} {'incl. build':>12}")
     base = {}
     for kind, graph, tc, nsig, tl, tr in rows:
-        if graph == "exact":
+        if graph == "impl":
             base[kind] = (tc + tl, tr)
         eb, er = base[kind]
         print(f"{kind:<7} {graph:<6} {nsig:>8} {tc:>13.3f} {tl:>10.3f} {tr:>9.3f} {1e3 * tr / n:>16.2f} "
               f"{er / tr:>7.1f}x {(eb + er) / (tc + tl + tr):>11.1f}x")
-    print("\nspeedup = exact run / model run (vectors only); incl. build also counts construction and Simulator()\n"
+    print("\nspeedup = impl run / model run (vectors only); incl. build also counts construction and Simulator()\n"
           "lowering — under build_context(variant=\"model\") only the model graph is ever constructed.")
 
 

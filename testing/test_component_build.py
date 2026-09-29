@@ -21,19 +21,19 @@ class ShiftAdd(Component):
         self.build()
 
     def elaborate(self):
-        acc = Wire(UInt(8), name="exact_acc0")
+        acc = Wire(UInt(8), name="impl_acc0")
         acc <<= 0
         for i in range(4):
-            pp = Wire(UInt(8), name=f"exact_pp{i}")
+            pp = Wire(UInt(8), name=f"impl_pp{i}")
             pp <<= mux(self.io.b[i], self.io.a << i, 0)
-            nxt = Wire(UInt(8), name=f"exact_acc{i + 1}")
+            nxt = Wire(UInt(8), name=f"impl_acc{i + 1}")
             nxt <<= acc + pp
             acc = nxt
         self.io.p <<= acc
 
 
 class ShiftAddMul(ShiftAdd, VerifiedComponent):
-    """The same exact graph plus a model(): one ``*`` node — VerifiedComponent mixed into an existing component."""
+    """The same implementation graph plus a model(): one ``*`` node — VerifiedComponent mixed into an existing component."""
 
     def model(self):
         prod = Wire(UInt(8), name="model_prod")
@@ -54,26 +54,26 @@ def _products(comp):
     return out, sim.list_signals()
 
 
-def test_default_build_is_exact_and_rtl_is_identical_with_and_without_model():
+def test_default_build_is_impl_and_rtl_is_identical_with_and_without_model():
     reset_shared_cache()
     plain = ShiftAdd().to_verilog("mul")
     reset_shared_cache()
     modelled = ShiftAddMul().to_verilog("mul")
     assert plain == modelled
-    assert "exact_acc4" in modelled and "model_prod" not in modelled and " * " not in modelled
+    assert "impl_acc4" in modelled and "model_prod" not in modelled and " * " not in modelled
 
 
 def test_model_variant_builds_only_the_model_graph():
     reset_shared_cache()
-    exact = ShiftAddMul()
+    impl = ShiftAddMul()
     with build_context(variant="model"):
         model = ShiftAddMul()
-    assert exact.to_netlist().variant == "exact" and model.to_netlist().variant == "model"
-    ex_vals, ex_sigs = _products(exact)
+    assert impl.to_netlist().variant == "impl" and model.to_netlist().variant == "model"
+    ex_vals, ex_sigs = _products(impl)
     mo_vals, mo_sigs = _products(model)
     assert ex_vals == mo_vals == [a * b for a, b in VECTORS]
-    assert "exact_acc4" in ex_sigs and "model_prod" not in ex_sigs
-    assert "model_prod" in mo_sigs and "exact_acc4" not in mo_sigs
+    assert "impl_acc4" in ex_sigs and "model_prod" not in ex_sigs
+    assert "model_prod" in mo_sigs and "impl_acc4" not in mo_sigs
     assert " * " in model.to_verilog("mul")      # a model-variant netlist emits: the design DB stores it as golden.v
 
 
@@ -85,7 +85,7 @@ class Accum(VerifiedComponent):
         self.build()
 
     def elaborate(self):
-        r = Register(UInt(8), init=0, name="exact_r")
+        r = Register(UInt(8), init=0, name="impl_r")
         r <<= mux(self.io.clr, 0, r + self.io.inc)
         self.io.total <<= r
 
@@ -100,7 +100,7 @@ class Accum(VerifiedComponent):
 
 
 def test_sequential_model_with_conditional():
-    for variant in ("exact", "model"):
+    for variant in ("impl", "model"):
         reset_shared_cache()
         with build_context(variant):
             comp = Accum()
@@ -111,7 +111,7 @@ def test_sequential_model_with_conditional():
         sim.set("clr", 1).step()
         assert sim.get("total") == 0
         names = sim.list_signals()
-        assert ("model_r" in names) == (variant == "model") and ("exact_r" in names) == (variant == "exact")
+        assert ("model_r" in names) == (variant == "model") and ("impl_r" in names) == (variant == "impl")
 
 
 class Top(Component):
@@ -130,10 +130,10 @@ class Top(Component):
 
 def test_nested_model_follows_the_context_of_the_parent_construction():
     reset_shared_cache()
-    exact = Top()
+    impl = Top()
     with build_context(variant="model"):
         model = Top()
-    ex, mo = Simulator(exact), Simulator(model)
+    ex, mo = Simulator(impl), Simulator(model)
     for a, b in VECTORS:
         ex.set("a", a).set("b", b).set("c", 1)
         mo.set("a", a).set("b", b).set("c", 1)
@@ -141,16 +141,16 @@ def test_nested_model_follows_the_context_of_the_parent_construction():
         mo.eval()
         assert ex.get("y") == mo.get("y") == a * b + 1
     assert "model_prod" in mo.list_signals() and "model_prod" not in ex.list_signals()
-    assert "model_prod" not in exact.to_verilog("top")
+    assert "model_prod" not in impl.to_verilog("top")
 
 
 def test_context_is_scoped_and_nests():
     with build_context(variant="model"):
-        with build_context(variant="exact"):
+        with build_context(variant="impl"):
             inner = ShiftAddMul()
         outer = ShiftAddMul()
     after = ShiftAddMul()
-    assert (inner._variant, outer._variant, after._variant) == ("exact", "model", "exact")
+    assert (inner._variant, outer._variant, after._variant) == ("impl", "model", "impl")
     with pytest.raises(ValueError, match="variant"):
         with build_context("fast"):
             pass
@@ -183,5 +183,5 @@ def test_components_without_model_are_their_own_model():
     assert not hasattr(ShiftAdd, "has_model") and not Bare.has_model() and ShiftAddMul.has_model()
     with build_context(variant="model"):
         plain, bare = ShiftAdd(), Bare()
-    assert "exact_acc4" in Simulator(plain).list_signals() and not hasattr(plain, "_variant")
-    assert bare._variant == "exact" and bare.to_netlist().variant == "exact"
+    assert "impl_acc4" in Simulator(plain).list_signals() and not hasattr(plain, "_variant")
+    assert bare._variant == "impl" and bare.to_netlist().variant == "impl"

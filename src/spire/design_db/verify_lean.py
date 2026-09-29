@@ -219,14 +219,17 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write. Returns
     {files, axioms, log, depends_on}; raises ProofFailed / ProofRejected / VerificationFailed."""
     from spire.design_db.lean.bridge import (FINAL_THEOREM, InterfaceMismatch, LeanExportOptions, data_ports, design_modules,
-                                             final_statement, is_sequential, lean_imports, netlist_to_lean)
+                                             final_statement, is_sequential, lean_imports, netlist_to_lean,
+                                             rename_pre_translation)
     d = DesignDB.open(db)
     _slot_dir, spec = _slot(d, spec_key)
     ctx = _context(d, spec_key)
     circuit_mod, proof_mod = design_modules(hash10)
+    pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
     try:
-        circuit = netlist_to_lean(netlist, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
-                                                                     ports=data_ports(spec["ports"], spec.get("clock"))))
+        circuit = rename_pre_translation(pre, circuit_mod, hash10) if pre is not None else \
+            netlist_to_lean(netlist, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
+                                                               ports=data_ports(spec["ports"], spec.get("clock"))))
     except (NotImplementedError, InterfaceMismatch, ValueError) as exc:
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
     if is_sequential(netlist) != _sequential(spec):

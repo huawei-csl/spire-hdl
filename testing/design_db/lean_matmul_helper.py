@@ -67,6 +67,8 @@ def layer_proof_lean(name: str, golden_shapes: Iterable) -> str:
 import Spec
 import Std.Tactic
 open SpireSemantics Interface
+set_option maxHeartbeats 0  -- large tiles: many outputs, long sums
+set_option maxRecDepth 100000
 namespace {name}
 {lemmas(golden_shapes)}
 theorem golden : {name}.Correct GoldenCircuit.eval := by
