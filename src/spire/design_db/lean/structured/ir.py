@@ -23,7 +23,8 @@ from typing import Callable, Iterator, List, Sequence
 
 from spire.expr import Bool, Concat, Const, Expr, HDLType, as_expr
 from spire.visitor import expr_children
-from spire.design_db.lean.structured.combinators import trace_step
+from spire.design_db.lean.structured.combinators import step_def, trace_term
+from spire.design_db.lean.structured.symbolic import evaluate, to_list
 
 Visit = Callable[[Expr], str]   # the bridge's leaf renderer (BitVec terms)
 _fresh = itertools.count()      # lambda variables in emitted `map`s
@@ -104,9 +105,9 @@ class IRComposite(Concat):
 
 
 class Iter(IRComposite):
-    """A traced iteration — the base of `Fold` and `Scan`. Unrolled at construction (the parts are the
-    hardware) while the recipe (`step`, `init`, `over`) is kept for Lean: `step` is auto-traced into
-    `stepAt<n>`, `init` and a structured `over` become `init<n> i` / `over<n> i`, and the node itself is
+    """A traced iteration — the base of `Fold` and `Scan`. `step` is traced once into a term (`self.term`); the
+    parts, the hardware, are that term evaluated over the schedule, and the Lean model prints the same term as
+    `stepAt<n>`. `init` and a structured `over` become `init<n> i` / `over<n> i`, and the node itself is
     `fold<n> i` / `scan<n> i` — all top-level defs a proof can name."""
 
     _ids = itertools.count()
@@ -117,9 +118,11 @@ class Iter(IRComposite):
         self.step, self.init = step, _node(init)
         indices = not isinstance(over, IRComposite) and all(isinstance(k, int) for k in over)
         self.over = [int(k) for k in over] if indices else _node(over)
-        accs = [self.init]
-        for x in (self.over if indices else list(self.over)):
-            accs.append(step(accs[-1], x))              # the combinators' concrete branch
+        self.term = trace_term(step)                    # the step's body, traced once: hardware and Lean both use it
+        accs, acc = [self.init], to_list(self.init)
+        for x in (self.over if indices else [to_list(p) for p in self.over]):
+            acc = evaluate(self.term, {"H": acc, "k": x})
+            accs.append(acc)
         self.accs = [_node(a) for a in accs]
         super().__init__(self._parts())
         self.uid = next(Iter._ids)
@@ -140,7 +143,7 @@ class Iter(IRComposite):
 
     def lean_defs(self, visit: Visit) -> List[str]:
         n = self.uid
-        defs = [trace_step(self.step, name=f"stepAt{n}", acc_type=self.acc_type, elem_type=self.elem_type, binders=""),
+        defs = [step_def(self.term, name=f"stepAt{n}", acc_type=self.acc_type, elem_type=self.elem_type, binders=""),
                 f"def init{n} (i : Inputs) : {self.acc_type} :=\n  {_lean_value(self.init, visit)}"]
         if isinstance(self.over, IRComposite):
             defs.append(f"def over{n} (i : Inputs) : List ({self.elem_type}) :=\n  {self.over.lean(visit)}")

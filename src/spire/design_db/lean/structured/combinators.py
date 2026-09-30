@@ -2,17 +2,14 @@
 
 A design's step logic is written *once* as a straight-line Python ``step(acc, k)`` composed from
 ``head`` / ``tail`` / ``cons`` / ``apply_at`` / ``take`` / ``drop`` / ``append`` / ``zip_with`` (plus the bit ops
-``^ & | ~`` on leaves). Each combinator has
-two behaviours, selected by its operand's type:
+``^ & | ~`` on leaves). ``trace_term`` runs it once on placeholders: every combinator records the operation as a
+`symbolic.Term`, so the result is the step's body as a term. A `Fold`/`Scan` builds its hardware by evaluating that
+term over the schedule (`symbolic.evaluate`) and its Lean model by printing it (`symbolic.lean`): one term, both
+outputs. A placeholder refuses plain-Python use (branching, comparing, measuring), since such a decision would be
+taken once at tracing and silently fixed for every schedule entry.
 
-* **concrete** (a real nested list / ``IRComposite``) — real list surgery, so unrolling ``step`` over a
-  schedule builds the hardware; and
-* **symbolic** (a ``_Sym`` placeholder) — it builds the Lean term it denotes, so running ``step`` once on
-  symbolic inputs *traces* it into the Lean ``stepAt`` the proof reasons about.
-
-One source, no hand-written Lean step. Addressing (``apply_at``) maps to ``Structured.lean``'s generic
-``applyAt`` (peeling), so the emitted ``stepAt`` stays in a clean recursive shape. Nothing here is specific
-to any design; the leaf algebra is ordinary Bool ops.
+Addressing (``apply_at``) maps to ``Structured.lean``'s generic ``applyAt`` (peeling), so the emitted ``stepAt``
+stays in a clean recursive shape. Nothing here is specific to any design; the leaf algebra is ordinary Bool ops.
 """
 from __future__ import annotations
 
@@ -20,19 +17,21 @@ import itertools
 from pathlib import Path
 from typing import Callable
 
+from spire.design_db.lean.structured.symbolic import Term, as_term, lean, var
+
 
 class _Sym:
-    """A symbolic trace value: it carries the Lean term it denotes (an array, an element, or an
-    index). A combinator applied to a ``_Sym`` returns a new ``_Sym`` with the composed Lean term; that
-    is how tracing ``step`` on symbolic inputs yields the Lean ``stepAt`` body."""
+    """A placeholder while tracing: it carries the term it denotes (an array, an element, or an index). Combinators
+    and the operators below compose terms; everything else raises."""
 
-    __slots__ = ("lean",)
+    __slots__ = ("term",)
 
-    def __init__(self, lean: str):
-        self.lean = lean
+    def __init__(self, term):
+        self.term = term if isinstance(term, Term) else var(term)
 
-    def __str__(self) -> str:
-        return self.lean
+    @property
+    def lean(self) -> str:
+        return lean(self.term)
 
     def __repr__(self) -> str:
         return f"_Sym({self.lean!r})"
@@ -40,50 +39,51 @@ class _Sym:
     # -- index arithmetic: `k + 1` for the next position; `//` and `%` unpack several positions from one
     #    schedule entry (Lean `Nat` `/` and `%`, evaluated by `Nat.reduceDiv` / `Nat.reduceMod` on literals) ---
     def __add__(self, o) -> "_Sym":
-        return _Sym(f"({self.lean} + {_lean(o)})")
+        return _Sym(Term("add", self.term, _term(o)))
 
     def __floordiv__(self, o) -> "_Sym":
-        return _Sym(f"({self.lean} / {_lean(o)})")
+        return _Sym(Term("div", self.term, _term(o)))
 
     def __mod__(self, o) -> "_Sym":
-        return _Sym(f"({self.lean} % {_lean(o)})")
+        return _Sym(Term("mod", self.term, _term(o)))
 
-    # -- leaf/element algebra (Bool ops), for a full adder when the leaves are bits — NOT part of the
-    #    generic structural vocabulary; unused until a bit-array `step` (Step 4). ------------------
+    # -- leaf algebra (Bool ops) for the bits of a bit array ---------------------------------------------------
     def __xor__(self, o) -> "_Sym":
-        return _Sym(f"(xor {self.lean} {_lean(o)})")
+        return _Sym(Term("xor", self.term, _term(o)))
 
     def __and__(self, o) -> "_Sym":
-        return _Sym(f"({self.lean} && {_lean(o)})")
+        return _Sym(Term("and", self.term, _term(o)))
 
     def __or__(self, o) -> "_Sym":
-        return _Sym(f"({self.lean} || {_lean(o)})")
+        return _Sym(Term("or", self.term, _term(o)))
 
     def __invert__(self) -> "_Sym":
-        return _Sym(f"(!{self.lean})")
+        return _Sym(Term("not", self.term))
+
+    # -- strict: a step may not branch on, compare or measure its inputs -----------------------------------------
+    def _refuse(self, *_):
+        raise TypeError("a structured step cannot branch on, compare or measure its inputs in Python; "
+                        "express it with the combinators (apply_at, take, drop, zip_with, …) and ^ & | ~")
+
+    __bool__ = __eq__ = __ne__ = __lt__ = __le__ = __gt__ = __ge__ = _refuse
+    __len__ = __iter__ = __contains__ = __int__ = __index__ = _refuse
+    __hash__ = None
 
 
-def _lean(x) -> str:
-    """Render a Python leaf value to a Lean term for embedding in a `_Sym`."""
+def _t(x):
+    """The term of a traced value; plain values (ints, bools, lists) are left for `as_term`."""
     if isinstance(x, _Sym):
-        return x.lean
-    if isinstance(x, bool):
-        return "true" if x else "false"
-    if isinstance(x, int):
-        return str(x)
-    return str(x)
+        return x.term
+    if isinstance(x, (list, tuple)):
+        return [_t(e) for e in x]
+    return x
 
 
-def _is_sym(x) -> bool:
-    return isinstance(x, _Sym)
+def _term(x) -> Term:
+    return as_term(_t(x))
 
 
-def _cells(x) -> list:
-    """Concrete array as a plain list (accepts a list or any iterable `IRComposite`/`Array`)."""
-    return list(x)
-
-
-# fresh region-variable names for `apply_at` lambdas; reset per `trace_step`
+# fresh binder names for `apply_at` / `zip_with` lambdas; reset per `trace_term`
 _fresh = itertools.count()
 
 
@@ -93,94 +93,75 @@ def _reset_fresh() -> None:
 
 
 # ----------------------------------------------------------------------------------------------------
-# Generic nested-array vocabulary. Each op dispatches concrete (real surgery) vs symbolic (Lean term)
-# and is agnostic to the element type — the same `head`/`tail`/`cons` work at any nesting level.
+# Generic nested-array vocabulary, agnostic to the element type — the same `head`/`tail`/`cons` work at any
+# nesting level. Each records its Lean image; `symbolic.evaluate` gives it its meaning on concrete values.
 # ----------------------------------------------------------------------------------------------------
 
 def head(xs):
-    """First element of the array (`xs.headD default`), or `xs[0]` concretely."""
-    if _is_sym(xs):
-        return _Sym(f"({xs.lean}.headD default)")
-    cells = _cells(xs)
-    if not cells:   # the Lean model totalizes this (`headD default`); a valid schedule never reaches it
-        raise ValueError("head of an empty array")
-    return cells[0]
+    """First element of the array (`xs.headD default`)."""
+    return _Sym(Term("headD", _term(xs)))
 
 
 def tail(xs):
     """The array without its first element (`xs.tail`)."""
-    if _is_sym(xs):
-        return _Sym(f"({xs.lean}.tail)")
-    return _cells(xs)[1:]
+    return _Sym(Term("tail", _term(xs)))
 
 
 def cons(x, xs):
     """Prepend an element (`x :: xs`)."""
-    if _is_sym(x) or _is_sym(xs):
-        return _Sym(f"({_lean(x)} :: {_lean(xs)})")
-    return [x] + _cells(xs)
+    return _Sym(Term("cons", _term(x), _term(xs)))
 
 
 def apply_at(xs, k, f: Callable):
-    """Apply the transform ``f`` to the sub-array starting at index ``k`` (elements `0..k-1`
-    untouched). Lean image: ``applyAt k f xs`` (`Structured.lean`). Generic over the element type."""
-    if _is_sym(xs):
-        r = _Sym(f"r{next(_fresh)}")
-        return _Sym(f"(applyAt {_lean(k)} (fun {r.lean} => {f(r)}) {xs.lean})")
-    cells = _cells(xs)
-    kk = int(k)
-    prefix, suffix = cells[:kk], cells[kk:]
-    return prefix + _cells(f(suffix))
+    """Apply the transform ``f`` to the sub-array starting at index ``k`` (elements `0..k-1` untouched). Lean image:
+    ``applyAt k f xs`` (`Structured.lean`). ``f`` is traced on a fresh placeholder for the region."""
+    r = f"r{next(_fresh)}"
+    return _Sym(Term("applyAt", _term(k), r, _term(f(_Sym(r))), _term(xs)))
 
 
 def take(n, xs):
     """The first ``n`` elements (`xs.take n`)."""
-    if _is_sym(xs) or _is_sym(n):
-        return _Sym(f"({_lean(xs)}.take {_lean(n)})")
-    return _cells(xs)[: int(n)]
+    return _Sym(Term("take", _term(xs), _term(n)))
 
 
 def drop(n, xs):
     """The array without its first ``n`` elements (`xs.drop n`)."""
-    if _is_sym(xs) or _is_sym(n):
-        return _Sym(f"({_lean(xs)}.drop {_lean(n)})")
-    return _cells(xs)[int(n):]
+    return _Sym(Term("drop", _term(xs), _term(n)))
 
 
 def append(xs, ys):
     """Concatenation (`xs ++ ys`)."""
-    if _is_sym(xs) or _is_sym(ys):
-        return _Sym(f"({_lean(xs)} ++ {_lean(ys)})")
-    return _cells(xs) + _cells(ys)
+    return _Sym(Term("append", _term(xs), _term(ys)))
 
 
 def zip_with(f: Callable, xs, ys):
     """Element-wise ``f`` over two arrays, truncating to the shorter (`List.zipWith f xs ys`). ``f`` is traced
-    on two fresh symbolic elements, like `apply_at`'s region op."""
-    if _is_sym(xs) or _is_sym(ys):
-        x, y = _Sym(f"x{next(_fresh)}"), _Sym(f"y{next(_fresh)}")
-        return _Sym(f"(List.zipWith (fun {x.lean} {y.lean} => {f(x, y)}) {_lean(xs)} {_lean(ys)})")
-    return [f(x, y) for x, y in zip(_cells(xs), _cells(ys))]
+    on two fresh placeholders, like `apply_at`'s region op."""
+    x, y = f"x{next(_fresh)}", f"y{next(_fresh)}"
+    return _Sym(Term("zipWith", x, y, _term(f(_Sym(x), _Sym(y))), _term(xs), _term(ys)))
 
 
 # ----------------------------------------------------------------------------------------------------
 # Tracer
 # ----------------------------------------------------------------------------------------------------
 
-def trace_step(step: Callable, *, name: str = "stepAt", acc_type: str = "List (List α)", elem_type: str = "Nat",
-               binders: str = "{α : Type _} [Inhabited α]") -> str:
-    """Trace a straight-line ``step(acc, k)`` into a Lean definition by running it once on symbolic
-    inputs. ``acc_type`` / ``elem_type`` / ``binders`` set the Lean types of the accumulator and of the
-    iterated element (an index schedule → ``Nat``; structured elements → their own type)."""
+def trace_term(step: Callable) -> Term:
+    """Run a straight-line ``step(acc, k)`` once on the placeholders ``H`` and ``k``; its body as a term."""
     _reset_fresh()
-    acc = _Sym("H")
-    k = _Sym("k")
-    body = step(acc, k)
-    if not _is_sym(body):
-        raise TypeError("step did not produce a symbolic value when traced; it must be composed of the "
-                        "combinators in this module (no raw Python list surgery on the accumulator)")
+    return _term(step(_Sym("H"), _Sym("k")))
+
+
+def step_def(body: Term, *, name: str = "stepAt", acc_type: str = "List (List α)", elem_type: str = "Nat",
+             binders: str = "{α : Type _} [Inhabited α]") -> str:
+    """The Lean definition of a traced step. ``acc_type`` / ``elem_type`` / ``binders`` set the Lean types of the
+    accumulator and of the iterated element (an index schedule → ``Nat``; structured elements → their own type)."""
     sig = f"def {name}{(' ' + binders) if binders else ''} (k : {elem_type}) (H : {acc_type}) : {acc_type} :="
-    return f"{sig}\n  {body.lean}"
+    return f"{sig}\n  {lean(body)}"
+
+
+def trace_step(step: Callable, **kw) -> str:
+    """Trace ``step`` into its Lean definition (`trace_term` + `step_def`)."""
+    return step_def(trace_term(step), **kw)
 
 
 # The generic Lean module the emitted model imports (`applyAt`, `pack`, …). The bridge copies it into every
