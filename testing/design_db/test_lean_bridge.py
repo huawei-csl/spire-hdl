@@ -1,6 +1,6 @@
 """spire.design_db.lean.bridge: translation, project assembly, `lake build`, and the proof checker,
 on a full layered project (default spec, Mmac layer, layered proof, delta proof, second layer).
-`lake` must be on PATH; a missing lake is a hard error (never a skip).
+`lake` must be on PATH; a missing lake is a hard error (never a skip). Marked `lean`: CI deselects it.
 """
 from __future__ import annotations
 import importlib.util
@@ -15,6 +15,7 @@ from spire.design_db.lean.bridge import (SEMANTICS_FILE, InterfaceMismatch, Lean
                                          design_modules, interface_to_lean, lake_build, lean_imports, netlist_ports,
                                          netlist_to_lean, write_lean_project)
 
+pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lean_matmul_helper import (MatmulContract, candidate_proof_lean, delta_proof_lean, layer_proof_lean,  # noqa: E402

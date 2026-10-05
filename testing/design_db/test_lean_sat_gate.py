@@ -13,6 +13,7 @@ from spire.design_db import (check_design, freeze_lean_verification, register_sl
 from spire.design_db.store import DesignDBError
 from spire.design_db.verify import ProofFailed, VerificationFailed
 
+pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 needs_lake = pytest.mark.skipif(shutil.which("lake") is None, reason="lean-sat needs lake on PATH")

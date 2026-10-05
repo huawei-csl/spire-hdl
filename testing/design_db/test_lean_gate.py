@@ -1,6 +1,7 @@
-"""design_db Lean tier, end to end. Requires `lake` (hard error otherwise). Tests run in file order on
-one slot: golden = balanced 2x2x4 MAC. Spec = golden equivalence; layers Mmac then Dot; candidates
-left-deep (proof via Mmac) and swapped-operand multipliers (delta proof via the admitted left-deep design).
+"""design_db Lean tier, end to end. Requires `lake` (hard error otherwise; marked `lean`, CI deselects it).
+Tests run in file order on one slot: golden = balanced 2x2x4 MAC. Spec = golden equivalence; layers Mmac then
+Dot; candidates left-deep (proof via Mmac) and swapped-operand multipliers (delta proof via the admitted
+left-deep design).
 """
 from __future__ import annotations
 import importlib.util
@@ -18,6 +19,7 @@ from spire.design_db.cli import main as cli
 from spire.design_db.store import DesignDBError
 from spire.design_db.lean.bridge import collect_signed_arith_shapes, design_modules
 
+pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from lean_matmul_helper import (candidate_proof_lean, delta_proof_lean, layer_proof_lean,  # noqa: E402
