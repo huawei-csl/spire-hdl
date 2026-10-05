@@ -220,11 +220,9 @@ multiplier and the adder).
 | `cache_write` | `"both"` | Which caches to populate: same values |
 | `cache_dir` | `None` | Override cache directory |
 
-> A standalone `abc` binary enables the effective out-of-process optimization. Discovery
-> order: `$SPIRE_ABC`, then `abc` on `PATH`, then `yosys-abc`. If none is found,
-> `abc_optimize` automatically falls back to an in-process pyosys path (legacy ordering,
-> largely inert on coarse cells) and emits a `RuntimeWarning` — so it still runs on a
-> pure-pyosys install, just without the gains.
+> The abc binary is `$SPIRE_ABC` if set, else the `yosys-abc` bundled in the pyosys wheel
+> (`spire/_eda_tools.py`, the same lookup the design-DB CEC gate uses), so a plain pip install
+> already has it. If neither exists, `abc_optimize` raises `RuntimeError`.
 
 ### Lower-level function
 

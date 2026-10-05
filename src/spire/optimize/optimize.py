@@ -21,10 +21,10 @@ import shutil
 import subprocess
 import tempfile
 import time
-import warnings
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
+from spire._eda_tools import find_yosys_abc
 from spire.expr import Expr, HDLType, Signal
 from spire.component import Component, ImportedComponent, Netlist
 from spire.io_record import IORecord, Input, Output
@@ -862,64 +862,22 @@ _DEFAULT_PREP_SCRIPT: str = "techmap; opt; abc -fast; opt"
 
 
 def _find_abc_binary() -> str:
-    """Locate a standalone ``abc`` binary for out-of-process optimization.
+    """Locate the abc binary for out-of-process optimization.
 
-    Order: ``$SPIRE_ABC`` → ``abc`` on PATH → yosys's bundled ``yosys-abc``.
-    Yosys ships abc, so the last fallback is the same engine the in-process
-    ``abc`` pass would call. Raises ``RuntimeError`` with a clear diagnostic if
-    none is found.
+    ``$SPIRE_ABC`` (explicit override), else the ``yosys-abc`` bundled in the pyosys
+    wheel — :func:`spire._eda_tools.find_yosys_abc`, the same lookup the design-DB CEC
+    gate uses. Raises ``RuntimeError`` with a clear diagnostic if none is found.
     """
     env = os.environ.get("SPIRE_ABC")
     if env and os.path.exists(env):
         return env
-    for cand in ("abc", "yosys-abc"):
-        found = shutil.which(cand)
-        if found:
-            return found
+    found = find_yosys_abc()
+    if found:
+        return found
     raise RuntimeError(
-        "No abc binary found. Install abc, ensure 'abc' or 'yosys-abc' is on PATH, "
-        "or set $SPIRE_ABC to the abc binary path."
+        "No abc binary found: the installed pyosys wheel ships no yosys-abc. Reinstall the "
+        "pinned pyosys, or set $SPIRE_ABC to an abc binary path."
     )
-
-
-def _abc_optimize_via_pyosys(
-    verilog_content: str, abc_script: str, prep_script: str, suppress_stderr: bool,
-) -> List[str]:
-    """In-process pyosys fallback used when no standalone abc binary exists.
-
-    Runs the abc script through yosys's bundled abc with the *legacy* ordering
-    (script before the prep leg), so the result reintegrates as AIG cells rather
-    than the ``$lut`` cells the post-prep in-process path would emit (which crash
-    ``write_aiger``). Less effective than the out-of-process path — the script is
-    largely inert on coarse cells — but needs no external binary, so pure-pyosys
-    installs keep working.
-    """
-    from pyosys import libyosys as ys
-    from spire.aig.aig_aigerverse import file_to_lines
-    from spire.helpers import _suppress_output
-
-    fd_v, v_tmp = tempfile.mkstemp(suffix=".v"); os.close(fd_v)
-    fd_a, abc_tmp = tempfile.mkstemp(suffix=".abc"); os.close(fd_a)
-    fd_o, aag_tmp = tempfile.mkstemp(suffix=".aag"); os.close(fd_o)
-    try:
-        with open(v_tmp, "w") as f:
-            f.write(verilog_content)
-        with open(abc_tmp, "w") as f:
-            f.write(abc_script + "\n")
-        with _suppress_output(stderr=suppress_stderr):
-            ys.run_pass("design -reset")
-            ys.run_pass(f"read_verilog -sv {v_tmp}")
-            ys.run_pass("hierarchy -check -auto-top")
-            ys.run_pass("proc; opt; fsm; memory; opt")
-            ys.run_pass(f"abc -script {abc_tmp}")
-            ys.run_pass(prep_script)
-            ys.run_pass("aigmap")
-            ys.run_pass(f"write_aiger -ascii -symbols -no-startoffset {aag_tmp}")
-        return file_to_lines(aag_tmp)
-    finally:
-        for p in (v_tmp, abc_tmp, aag_tmp):
-            if os.path.exists(p):
-                os.remove(p)
 
 
 def abc_optimize(
@@ -975,21 +933,7 @@ def abc_optimize(
 
     verilog_content: str = m.to_verilog()
 
-    try:
-        abc_bin: str = _find_abc_binary()
-    except RuntimeError:
-        # No standalone abc binary — fall back to the in-process pyosys path so
-        # pure-pyosys installs (and CI without abc) keep working.
-        warnings.warn(
-            "No standalone abc binary found; using the in-process pyosys fallback "
-            "for abc_optimize. The abc_script runs pre-techmap (legacy ordering) and "
-            "is largely inert on coarse cells — install abc or set $SPIRE_ABC for "
-            "the effective out-of-process optimization.",
-            RuntimeWarning, stacklevel=2,
-        )
-        return _abc_optimize_via_pyosys(
-            verilog_content, abc_script, prep_script, suppress_stderr,
-        )
+    abc_bin: str = _find_abc_binary()
 
     fd_v, verilog_tmp = tempfile.mkstemp(suffix=".v")
     os.close(fd_v)

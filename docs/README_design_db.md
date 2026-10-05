@@ -747,11 +747,10 @@ Most operations exist on both sides; the gaps are deliberate:
 
 ## Tool Requirements
 
-A plain pip install is enough for insertion and CEC in the common case. The gate uses the `yosys`
-binary when available; otherwise it uses the pyosys wheel in a child interpreter. Candidate failures
-stay isolated from the caller process.
-
-If `yosys-abc` is unavailable, CEC falls back from ABC's `cec` to yosys' `equiv` flow. Both match
-ports by name.
+A plain pip install is enough for insertion and CEC. The gate runs yosys as the pyosys wheel in a child
+interpreter, so candidate failures stay isolated from the caller process. CEC always uses ABC's `cec`
+(ports matched by name) from the `yosys-abc` the pyosys wheel bundles. System binaries on `PATH` are not
+used, so every launch option (pip, dev container, CI) runs the same tool builds; the choice lives in
+`spire/_eda_tools.py`.
 
 Verilator is required only for simulation tiers. Sim-tier unit tests skip when Verilator is absent.

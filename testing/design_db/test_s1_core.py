@@ -1,6 +1,6 @@
 """S1 tests: registration, the verification seam (Tier-0 CEC), and the insert gate.
 
-Offline but tool-real: yosys / yosys-abc must be on PATH (they are in the dev container).
+Offline but tool-real: yosys (binary or pyosys) and yosys-abc (bundled in the pyosys wheel, else on PATH).
 Each test gets a fresh DB via the ``db`` fixture (SPIREHDL_DB_PATH → tmp_path).
 """
 import json
