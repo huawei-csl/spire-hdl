@@ -14,14 +14,16 @@ A `step` is a straight-line Python callable over the combinator vocabulary; it i
 node's parts *are* the hardware) and traced once for Lean (`stepAt<n>`). `over` is an index schedule
 (`list[int]` → `List Nat`) or a structured list of elements (its own `over<n> i` def); the accumulator is an
 aggregate or a single bit. Leaves of a bit-array are Lean `Bool` (a 1-bit BitVec term `.getLsbD 0`); a
-structured node consumed *as a bitvector* renders as `pack w <flat bools>` (see `as_bitvec`).
+structured node consumed *as a bitvector* renders as `pack w <flat bools>` (see `as_bitvec`). Leaves may also be
+words of one common width `k` (e.g. `IRComposite(arr.to_nested_list())` for a Spire `Array` of `UInt(k)`): they
+are Lean `BitVec k`, and the node consumed as a bitvector renders as `packW k w <flat words>`.
 """
 from __future__ import annotations
 
 import itertools
 from typing import Callable, Iterator, List, Sequence
 
-from spire.expr import Bool, Concat, Const, Expr, HDLType, as_expr
+from spire.expr import Bool, Concat, Const, Expr, HDLType, UInt, as_expr
 from spire.visitor import expr_children
 from spire.design_db.lean.structured.combinators import step_def, trace_term
 from spire.design_db.lean.structured.symbolic import evaluate, to_list
@@ -49,15 +51,30 @@ def _leaf_lean(p: Expr, visit: Visit) -> str:
     return f"({t}).getLsbD 0" if p.typ.width == 1 else t
 
 
-def _list_type(depth: int) -> str:
-    inner = "Bool" if depth <= 1 else f"({_list_type(depth - 1)})"
+def _list_type(depth: int, leaf: str = "Bool") -> str:
+    inner = leaf if depth <= 1 else f"({_list_type(depth - 1, leaf)})"
     return inner if depth == 0 else f"List {inner}"
 
 
+def _leaf_widths(x) -> set:
+    """The widths of the leaves under a structured node (empty sub-arrays contribute none)."""
+    if isinstance(x, IRComposite) and x.depth() > 0:
+        return set().union(*(_leaf_widths(p) for p in x.parts)) if x.parts else set()
+    return {x.typ.width}
+
+
+def _leaf_width(x) -> int:
+    """The common leaf width of a structured node: 1 for a bit array (also when it has no leaves), else `k`."""
+    ws = _leaf_widths(x)
+    return ws.pop() if len(ws) == 1 else 1
+
+
 def _lean_type(x: Expr) -> str:
-    """Lean type of a structured value or a leaf: nested `List …` for an aggregate, `Bool` for a bit."""
-    if isinstance(x, IRComposite):
-        return _list_type(x.depth())
+    """Lean type of a structured value or a leaf: nested `List …` for an aggregate, `Bool` for a bit,
+    `BitVec k` for a word."""
+    if isinstance(x, IRComposite) and x.depth() > 0:
+        k = _leaf_width(x)
+        return _list_type(x.depth(), "Bool" if k == 1 else f"(BitVec {k})")
     return "Bool" if x.typ.width == 1 else f"BitVec {x.typ.width}"
 
 
@@ -75,6 +92,9 @@ class IRComposite(Concat):
     def __init__(self, parts: Sequence):
         self.parts: List[Expr] = [_node(p) for p in parts]
         self.typ = HDLType(sum(p.typ.width for p in self.parts))
+        ws = set().union(*(_leaf_widths(p) for p in self.parts)) if self.parts else set()   # parts only: a
+        if len(ws) > 1:                                                         # subclass may not be ready yet
+            raise ValueError(f"IRComposite: leaves of different widths {sorted(ws)}; a Lean list needs one element type")
 
     def __len__(self) -> int:
         return len(self.parts)
@@ -100,8 +120,11 @@ class IRComposite(Concat):
         return "[" + ", ".join(_lean_value(p, visit) for p in self.parts) + "]"
 
     def as_bitvec(self, visit: Visit) -> str:
-        """This node consumed as a bitvector (adder operand, output port): `pack w <flat bools>`."""
-        return f"pack {self.typ.width} ({self.lean(visit)}{'.flatten' * (self.depth() - 1)})"
+        """This node consumed as a bitvector (adder operand, output port): `pack w <flat bools>`, or
+        `packW k w <flat words>` for leaves of width `k`. Element 0 lands in the low bits, as in `Concat`."""
+        flat = f"{self.lean(visit)}{'.flatten' * (self.depth() - 1)}"
+        k = _leaf_width(self)
+        return f"pack {self.typ.width} ({flat})" if k == 1 else f"packW {k} {self.typ.width} ({flat})"
 
 
 class Iter(IRComposite):
@@ -191,7 +214,7 @@ class NDSlice(IRComposite):
 
     def __init__(self, base: IRComposite, spec: Sequence):
         self.base, self.spec = base, tuple(spec)
-        sel = _select(base, self.spec, base.depth())
+        sel = _select(base, self.spec, base.depth(), _leaf_width(base))
         self.scalar = isinstance(sel, Expr) and not isinstance(sel, IRComposite)
         super().__init__([sel] if self.scalar else list(sel))
 
@@ -202,21 +225,26 @@ class NDSlice(IRComposite):
         return _lean_spec(self.base.lean(visit), self.spec)
 
     def as_bitvec(self, visit: Visit) -> str:
-        return f"pack 1 ([{self.lean(visit)}])" if self.scalar else super().as_bitvec(visit)
+        if not self.scalar:
+            return super().as_bitvec(visit)
+        return f"pack 1 ([{self.lean(visit)}])" if self.typ.width == 1 else self.lean(visit)
 
 
-def _select(x, spec, d: int):
-    """Apply `spec` to the concrete structure `x` of depth `d`; mirrors the Lean `getD`/`map`/`drop`/`take`."""
+def _select(x, spec, d: int, k: int = 1):
+    """Apply `spec` to the concrete structure `x` of depth `d` and leaf width `k`; mirrors the Lean
+    `getD`/`map`/`drop`/`take`. An out-of-range leaf is the Lean `default`: a 0 bit, or the word `0#k`."""
     if isinstance(x, IRComposite):
         x = list(x)
     if not spec:
         return x
     s, rest = spec[0], spec[1:]
     if isinstance(s, slice):                                        # ':' or a:b — keeps the dimension
-        return [_select(e, rest, d - 1) for e in x[s]]
+        return [_select(e, rest, d - 1, k) for e in x[s]]
     if 0 <= s < len(x):
-        return _select(x[s], rest, d - 1)
-    return _select([], rest, d - 1) if d > 1 else Const(0, Bool())  # out of range → default
+        return _select(x[s], rest, d - 1, k)
+    if d > 1:
+        return _select([], rest, d - 1, k)                          # out of range → default
+    return Const(0, Bool()) if k == 1 else Const(0, UInt(k))
 
 
 def _lean_spec(t: str, spec) -> str:

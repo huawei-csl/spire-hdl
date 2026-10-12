@@ -28,6 +28,14 @@ def bitsToNat : List Bool → Nat
 /-- The Bool→BitVec crossing: a structured node consumed as a bitvector (adder operand, output port). -/
 def pack (w : Nat) (bs : List Bool) : BitVec w := BitVec.ofNat w (bitsToNat bs)
 
+/-- A flat list of `k`-bit words, element 0 lowest, as a number. -/
+def wordsToNat (k : Nat) : List (BitVec k) → Nat
+  | []      => 0
+  | x :: xs => x.toNat + 2 ^ k * wordsToNat k xs
+
+/-- A list of `k`-bit words consumed as one bitvector, element 0 in the low bits (as in `Concat`). -/
+def packW (k w : Nat) (xs : List (BitVec k)) : BitVec w := BitVec.ofNat w (wordsToNat k xs)
+
 -- the tracer emits the totalised `headD default` / `tail` form; these make `default` concrete for `simp`
 @[simp] theorem default_bool : (default : Bool) = false := rfl
 @[simp] theorem default_list {α : Type _} : (default : List α) = [] := rfl
