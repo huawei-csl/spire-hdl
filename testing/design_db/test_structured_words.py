@@ -38,6 +38,18 @@ def test_array_to_nested_list():
     assert len(m.to_list_first_level()) == 2 and all(isinstance(r, Array) for r in m.to_list_first_level())
 
 
+def test_ircomposite_takes_an_array_directly():
+    from spire.composite.fixed_point import FixedPoint, FixedPointType
+    net = Netlist("t", with_clock=False, with_reset=False)
+    a = _words(net, 4)
+    m = Array([Array(a[:2]), Array(a[2:])])
+    direct, via_list = IRComposite(m), IRComposite(m.to_nested_list())
+    assert direct.depth() == via_list.depth() == 2 and _lean_type(direct) == _lean_type(via_list)
+    assert direct.lean(lambda e: e.name) == via_list.lean(lambda e: e.name)
+    with pytest.raises(TypeError, match="no list form"):
+        IRComposite(Array([FixedPoint(FixedPointType(width_total=8, width_frac=4, signed=False), name="q")]))
+
+
 def test_word_leaves_are_typed_as_bitvectors():
     net = Netlist("t", with_clock=False, with_reset=False)
     a = _words(net, 4)

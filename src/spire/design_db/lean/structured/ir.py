@@ -15,7 +15,7 @@ node's parts *are* the hardware) and traced once for Lean (`stepAt<n>`). `over` 
 (`list[int]` → `List Nat`) or a structured list of elements (its own `over<n> i` def); the accumulator is an
 aggregate or a single bit. Leaves of a bit-array are Lean `Bool` (a 1-bit BitVec term `.getLsbD 0`); a
 structured node consumed *as a bitvector* renders as `pack w <flat bools>` (see `as_bitvec`). Leaves may also be
-words of one common width `k` (e.g. `IRComposite(arr.to_nested_list())` for a Spire `Array` of `UInt(k)`): they
+words of one common width `k` (e.g. `IRComposite(arr)` for a Spire `Array` of `UInt(k)`): they
 are Lean `BitVec k`, and the node consumed as a bitvector renders as `packW k w <flat words>`.
 """
 from __future__ import annotations
@@ -33,9 +33,16 @@ _fresh = itertools.count()      # lambda variables in emitted `map`s
 
 
 def _node(p) -> Expr:
-    """A part: nested Python lists become `IRComposite`s; anything else is (coerced to) an `Expr`."""
+    """A part: nested Python lists and Spire `Array`s become `IRComposite`s; anything else is (coerced to) an
+    `Expr`. Other composites (bundles, fixed-point numbers) have no list form and are refused."""
+    from spire.composite.array import Array          # lazy: the composite package imports the expression core
+    from spire.composite.base import HDLComposite
+    if isinstance(p, Array):
+        return IRComposite(p.to_nested_list())
     if isinstance(p, (list, tuple)):
         return IRComposite(p)
+    if isinstance(p, HDLComposite):
+        raise TypeError(f"IRComposite: a {type(p).__name__} element has no list form; use arrays of bit vectors")
     return p if isinstance(p, Expr) else as_expr(p)
 
 

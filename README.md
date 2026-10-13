@@ -81,6 +81,7 @@ Deeper guides for specific features:
 - **[FSM optimization](docs/README_fsm_optimization.md)** — `optimized_fsm` and `optimized_encoding` (state minimisation + encoding search)
 - **[Arithmetic generators](docs/README_arithmetic_generator.md)** — evaluation scripts and extra tooling notes
 - **[Design DB](docs/README_design_db.md)** — verification-gated library of subcircuit implementations with deterministic selection and splice (`@from_design_db`); component-level slots via `VerifiedComponent` (`model()` as the spec, `elaborate()` gated) and `build_context`
+- **[Structured IR](docs/README_structured_ir.md)** — arrays, slices and folds (`IRComposite`, `NDSlice`, `Fold`, `Scan`) that keep their shape in the Lean model of a Lean-gated slot
 - **[Model simulation benchmark](docs/README_model_bench.md)** — implementation graph vs `model()` under `build_context(variant="model")` on the matmul cores: per-vector and whole-run speedups
 - **[Tiled matmul accelerator](docs/README_output_stationary_matmul.md)** — parametrizable signed output-stationary matmul over a `T×T×T` core, with input/output RAMs and a `mode` + RAM-access interface
 - **[Custom Verilog](docs/README_custom_verilog.md)** — emit a raw Verilog block from a `CustomVerilogComponent`, with or without a Python sim model (blackbox)
