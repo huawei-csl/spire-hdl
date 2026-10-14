@@ -2,8 +2,9 @@
 
 A design's step logic is written *once* as a straight-line Python ``step(acc, k)`` composed from
 ``head`` / ``tail`` / ``cons`` / ``apply_at`` / ``take`` / ``drop`` / ``append`` / ``zip_with`` (plus the bit ops
-``^ & | ~`` on leaves). ``trace_term`` runs it once on placeholders: every combinator records the operation as a
-`symbolic.Term`, so the result is the step's body as a term. A `Fold`/`Scan` builds its hardware by evaluating that
+``^ & | ~`` on bit leaves and ``add`` / ``sub`` / ``mul`` on word leaves, the outermost with its result type).
+``trace_term`` runs it once on placeholders: every combinator records the operation as a `symbolic.Term`, so the
+result is the step's body as a term. A `Fold`/`Scan` builds its hardware by evaluating that
 term over the schedule (`symbolic.evaluate`) and its Lean model by printing it (`symbolic.lean`): one term, both
 outputs. A placeholder refuses plain-Python use (branching, comparing, measuring), since such a decision would be
 taken once at tracing and silently fixed for every schedule entry.
@@ -17,7 +18,7 @@ import itertools
 from pathlib import Path
 from typing import Callable
 
-from spire.design_db.lean.structured.symbolic import Term, as_term, lean, var
+from spire.design_db.lean.structured.symbolic import WORD_OPS, Term, as_term, lean, var
 
 
 class _Sym:
@@ -73,6 +74,8 @@ class _Sym:
 def _t(x):
     """The term of a traced value; plain values (ints, bools, lists) are left for `as_term`."""
     if isinstance(x, _Sym):
+        if x.term.op in WORD_OPS and x.term.args[2] is None:
+            raise TypeError("word arithmetic in a step needs its result type: add(x, y, UInt(w)) or SInt(w)")
         return x.term
     if isinstance(x, (list, tuple)):
         return [_t(e) for e in x]
@@ -96,6 +99,29 @@ def _reset_fresh() -> None:
 # Generic nested-array vocabulary, agnostic to the element type — the same `head`/`tail`/`cons` work at any
 # nesting level. Each records its Lean image; `symbolic.evaluate` gives it its meaning on concrete values.
 # ----------------------------------------------------------------------------------------------------
+
+def _word_op(op: str, x, y, t) -> "_Sym":
+    if t is not None and op == "wsub" and not t.signed:
+        raise TypeError("sub needs an SInt result type: Spire's unsigned - wraps")
+    raw = lambda v: v.term if isinstance(v, _Sym) else as_term(_t(v))     # an operand may be an unsized word op
+    return _Sym(Term(op, raw(x), raw(y), (t.width, bool(t.signed)) if t is not None else None))
+
+
+def add(x, y, t=None):
+    """Word sum ``x + y`` at the result type ``t`` (`UInt(w)` / `SInt(w)`; Lean `addUU w x y` / `addSS`). Without
+    ``t`` the sum is an operand of an enclosing word operation and takes its type."""
+    return _word_op("wadd", x, y, t)
+
+
+def sub(x, y, t=None):
+    """Word difference ``x - y`` (`subSS w x y`); the result type must be signed."""
+    return _word_op("wsub", x, y, t)
+
+
+def mul(x, y, t=None):
+    """Word product ``x * y`` (`mulUU w x y` / `mulSS`)."""
+    return _word_op("wmul", x, y, t)
+
 
 def head(xs):
     """First element of the array (`xs.headD default`)."""

@@ -8,9 +8,9 @@ yields both the netlist (by unrolling) and the Lean `stepAt` (by tracing).
     combinators.py    the generic array vocabulary (`head`/`tail`/`cons`/`apply_at`/`take`/`drop`/`append`/`zip_with`) + tracer
     Structured.lean   the generic Lean module the emitted model imports (`applyAt`, `pack`)
 """
-from spire.design_db.lean.structured.combinators import (append, apply_at, cons, drop, head, tail, take, trace_step,
-                                                          zip_with)
+from spire.design_db.lean.structured.combinators import (add, append, apply_at, cons, drop, head, mul, sub, tail,
+                                                          take, trace_step, zip_with)
 from spire.design_db.lean.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
 
 __all__ = ["IRComposite", "Fold", "Scan", "Iter", "NDSlice", "head", "tail", "cons", "apply_at", "take", "drop",
-           "append", "zip_with", "trace_step"]
+           "append", "zip_with", "add", "sub", "mul", "trace_step"]

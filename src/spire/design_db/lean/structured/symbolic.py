@@ -3,7 +3,10 @@
 The term is the single source of a structured step. `evaluate` gives it its meaning on concrete values, with the
 semantics of the Lean definitions it prints to (`applyAt` is the identity past the end, `Nat` division by zero is 0):
 that builds the hardware, one evaluation per schedule entry. `lean` prints it: that is the `stepAt` of the Lean
-model. Leaves are the hardware bits themselves, and the bit operators build Spire expressions.
+model. Leaves are the hardware bits themselves, and the bit operators build Spire expressions. Word arithmetic
+(`wadd`/`wsub`/`wmul`, each with an optional result type) evaluates to Spire's `+ - *` fitted to that type, and
+prints with the type's width pushed into every operation (`addUU w ...`): exact, since Spire's `+`, `*` and signed
+`-` do not wrap and the low `w` bits of a sum or product depend only on the low `w` bits of the operands.
 
 A small term language for step bodies only, separate from Spire's expression graph.
 """
@@ -12,7 +15,7 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict
 
-from spire.expr import Bool, Const
+from spire.expr import Bool, Const, Expr, SInt, UInt, as_expr, fit_width
 
 
 class StepError(ValueError):
@@ -55,8 +58,24 @@ _BIN = {"xor": "(xor {} {})", "and": "({} && {})", "or": "({} || {})", "add": "(
         "append": "({} ++ {})"}
 
 
+WORD_OPS = {"wadd": "add", "wsub": "sub", "wmul": "mul"}
+
+
+def _lean_word(t: Term, ws) -> str:
+    """Word arithmetic at the enclosing (width, signed) `ws`, as the bridge prints Spire's `+ - *` (`addUU`, ...)."""
+    if t.op in WORD_OPS:
+        w, s = t.args[2] or ws
+        x, y = _lean_word(t.args[0], (w, s)), _lean_word(t.args[1], (w, s))
+        return f"({WORD_OPS[t.op]}{'SS' if s else 'UU'} {w} {x} {y})"
+    if t.op == "lit":
+        return f"(BitVec.ofInt {ws[0]} ({t.args[0]}))" if ws[1] else f"(BitVec.ofNat {ws[0]} {t.args[0]})"
+    return lean(t)
+
+
 def lean(t: Term) -> str:
     o, a = t.op, t.args
+    if o in WORD_OPS:
+        return _lean_word(t, None)
     if o == "var" or o == "opaque":
         return a[0]
     if o == "lit":
@@ -79,7 +98,28 @@ def lean(t: Term) -> str:
 # ---- evaluation: Lean's semantics on concrete values ---------------------------------------------------------
 
 def _bit(v: Any):
+    if isinstance(v, Expr) and v.typ.width > 1:          # Lean prints these as Bool operations
+        raise StepError("^ & | ~ apply to single bits in a step; words use add / sub / mul")
     return Const(1 if v else 0, Bool()) if isinstance(v, bool) else v
+
+
+def _word(t: Term, sc: "_Scope", ws) -> Any:
+    """Hardware of word arithmetic: operands are words of the result type's signedness, or ints; a sized operation
+    is fitted to its type."""
+    if t.op in WORD_OPS:
+        w, s = t.args[2] or ws
+        x, y = _word(t.args[0], sc, (w, s)), _word(t.args[1], sc, (w, s))
+        if t.op == "wsub" and not s:
+            raise StepError("sub under an unsigned result type: Spire's unsigned - wraps")
+        v = x + y if t.op == "wadd" else x - y if t.op == "wsub" else x * y
+        return fit_width(as_expr(v), (SInt if s else UInt)(w)) if t.args[2] else v
+    v = _ev(t, sc)
+    if isinstance(v, int) and (v >= 0 or ws[1]):
+        return v
+    if not isinstance(v, Expr) or v.typ.width < 2 or bool(getattr(v.typ, "signed", False)) != ws[1]:
+        raise StepError(f"word arithmetic needs {'signed' if ws[1] else 'unsigned'} words of 2+ bits (or ints) as its "
+                        f"result type; got {v!r}")
+    return v
 
 
 class _Scope:
@@ -142,6 +182,8 @@ def _ev1(t: Term, sc: _Scope) -> Any:
         return [_ev(a[2], sc.inner(**{a[0]: x, a[1]: y})) for x, y in zip(xs, ys)]
     if o == "not":
         return ~_bit(_ev(a[0], sc))
+    if o in WORD_OPS:
+        return _word(t, sc, None)
     x, y = _ev(a[0], sc), _ev(a[1], sc)
     if o == "xor":
         return _bit(x) ^ _bit(y)

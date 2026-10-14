@@ -98,21 +98,83 @@ the schedule, instead of reasoning about the unrolled gates.
 | `take(n, xs)`, `drop(n, xs)` | prefix, suffix | `xs.take n`, `xs.drop n` |
 | `append(xs, ys)` | concatenation | `xs ++ ys` |
 | `zip_with(f, xs, ys)` | element-wise `f`, truncating to the shorter | `List.zipWith f xs ys` |
-| `^ & \| ~` | bit operations on leaves | `xor`, `&&`, `\|\|`, `!` |
+| `^ & \| ~` | bit operations on bit leaves | `xor`, `&&`, `\|\|`, `!` |
+| `add(c, mul(a, b), UInt(w))` | word arithmetic on word leaves, the outermost with its result type | `addUU w c (mulUU w a b)` |
 | `k + 1`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `/`, `%` |
 
 The schedule `over` is a list of integers (`List Nat`) or a structured list of elements. A step may not branch on,
 compare or measure its inputs in Python: the placeholders refuse `if`, `==`, `<`, `len`, iteration and indexing,
 since such a decision would be taken once at tracing and fixed for every schedule entry.
 
+The index `k` of an index schedule and arithmetic on it (`k + 1`, `k // 4`) are positions: plain `Nat` numbers that
+say where `apply_at`, `take` and `drop` work, computed while the circuit is built, never hardware. Words from the
+accumulator or from schedule elements are combined with `add` / `sub` / `mul`, never with `+ - *`.
+
+## Word arithmetic in steps
+
+`add(x, y, t)`, `sub(x, y, t)` and `mul(x, y, t)` combine data words; the result type `t` (`UInt(w)` or `SInt(w)`)
+is required on the outermost operation and optional on nested ones, which take the enclosing type.
+
+- **In hardware:** `add(c, mul(a, b), UInt(w))` builds a Spire multiplier and adder (with Spire's growing widths)
+  and fits the result to `w` bits, like `fit_width(c + a * b, UInt(w))` outside a step.
+- **In Lean:** it must be `BitVec` arithmetic with a width, `addUU w c (mulUU w a b)`. The result type's width is
+  used for every operation under it. This is exact: Spire's `+`, `*` and signed `-` never wrap, and the low `w` bits
+  of a sum or product depend only on the low `w` bits of the operands.
+
+Rules: `sub` needs an `SInt` result type (Spire's unsigned `-` wraps, so widening it afterwards would differ); word
+operands have the signedness of the result type (so do negative literals); `^ & | ~` stay for single bits.
+Violations are refused when the fold is built.
+
+**Example: a dot product.** The accumulator is a one-element list holding the running sum; each schedule entry carries
+one operand pair.
+
+```python
+from spire.design_db.lean.structured import Fold, IRComposite, add, cons, head, mul, tail
+from spire.expr import Const, UInt
+
+def mac(acc, e):                                   # acc: [s];  e: [a_l, b_l]
+    s, a, b = head(acc), head(e), head(tail(e))
+    return cons(add(s, mul(a, b), UInt(18)), [])
+
+dot = Fold(mac, IRComposite([Const(0, UInt(18))]), IRComposite([[a[l], b[l]] for l in range(K)]))
+out <<= dot[0]
+```
+
+In Lean:
+
+```lean
+def stepAt0 (k : List (BitVec 8)) (H : List (BitVec 18)) : List (BitVec 18) :=
+  ((addUU 18 (H.headD default) (mulUU 18 (k.headD default) ((k.tail).headD default))) :: [])
+```
+
+folded over the schedule, `(over0 i).foldl (fun acc k => stepAt0 k acc) (init0 i)`, from `[0#18]`. A proof can
+use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m` mod
+`2^18`".
+
+**Example: a matrix product by outer products.** Schedule entry `l` carries column `l` of `A` and row `l` of `B`;
+each step adds their outer product to the N x N accumulator.
+
+```python
+from spire.design_db.lean.structured import Fold, IRComposite, add, head, mul, tail, zip_with
+
+def outer(acc, e):                                 # e: (column l of A, row l of B)
+    col, row = head(e), head(tail(e))
+    return zip_with(lambda acc_row, x: zip_with(lambda c, y: add(c, mul(x, y), UInt(OW)), acc_row, row),
+                    acc, col)                      # acc[i][j] += A[i][l] * B[l][j]
+
+zeros = IRComposite([[Const(0, UInt(OW)) for _ in range(N)] for _ in range(N)])
+Y = Fold(outer, zeros, IRComposite([[A[:, l], B[l, :]] for l in range(K)]))
+```
+
+Both examples, a signed multiply-subtract, and the refusals are checked against the simulator in
+`testing/design_db/test_structured_word_steps.py`.
+
 ## Limits
 
 - **Static indices.** Indices are constants; a counter cannot select an element. Dynamic access needs hand-built
   selection logic, or an array state element (planned, see the task-level plan in RTLScout's `metadocuments`).
-- **No word arithmetic inside steps.** The step vocabulary has bit operations and index arithmetic only. A placeholder
-  carries no width while tracing, so word `+` and `*` cannot get Spire's widening semantics in Lean; word lists are
-  fine as data around folds, but a fold that accumulates words (e.g. a matmul over its inner dimension) needs typed
-  word operations in the term language first.
+- **Word arithmetic is `add` / `sub` / `mul` only.** Comparisons, shifts and division on words are not in the step
+  vocabulary, and `+ - *` on placeholders mean index arithmetic, since a placeholder carries no width.
 - **Combinational only.** Folds are refused in designs with registers (`NotImplementedError('structured folds in a
   sequential design')`).
 - **SAT-style checks.** `LeanExportOptions(flat=True)` lowers every structured node to plain concatenations, for
