@@ -5,8 +5,9 @@ semantics of the Lean definitions it prints to (`applyAt` is the identity past t
 that builds the hardware, one evaluation per schedule entry. `lean` prints it: that is the `stepAt` of the Lean
 model. Leaves are the hardware bits themselves, and the bit operators build Spire expressions. Word arithmetic
 (`wadd`/`wsub`/`wmul`, each with an optional result type) evaluates to Spire's `+ - *` fitted to that type, and
-prints with the type's width pushed into every operation (`addUU w ...`): exact, since Spire's `+`, `*` and signed
-`-` do not wrap and the low `w` bits of a sum or product depend only on the low `w` bits of the operands.
+prints as exact `Nat`/`Int` arithmetic on the leaves' values, truncated once at the result type
+(`BitVec.ofNat w (s.toNat + a.toNat * b.toNat)`): literally what Spire's widening arithmetic followed by the fit
+computes.
 
 A small term language for step bodies only, separate from Spire's expression graph.
 """
@@ -61,15 +62,24 @@ _BIN = {"xor": "(xor {} {})", "and": "({} && {})", "or": "({} || {})", "add": "(
 WORD_OPS = {"wadd": "add", "wsub": "sub", "wmul": "mul"}
 
 
-def _lean_word(t: Term, ws) -> str:
-    """Word arithmetic at the enclosing (width, signed) `ws`, as the bridge prints Spire's `+ - *` (`addUU`, ...)."""
+_WORD_SYM = {"wadd": "+", "wsub": "-", "wmul": "*"}
+
+
+def _lean_word(t: Term, signed) -> str:
+    """Word arithmetic as exact `Nat` (`Int` if signed) arithmetic on the leaves' values; an operation with a result
+    type truncates once, `BitVec.ofNat w (...)`, and reads back `.toNat` where it is an operand."""
+    # Proofs can ignore the truncation: by `foldl_ofNat_toNat` in Structured.lean, a fold of this form computes the
+    # exact `Nat` sum as long as no intermediate value reaches `2 ^ w`.
     if t.op in WORD_OPS:
-        w, s = t.args[2] or ws
-        x, y = _lean_word(t.args[0], (w, s)), _lean_word(t.args[1], (w, s))
-        return f"({WORD_OPS[t.op]}{'SS' if s else 'UU'} {w} {x} {y})"
+        s = t.args[2][1] if t.args[2] else signed
+        v = f"({_lean_word(t.args[0], s)} {_WORD_SYM[t.op]} {_lean_word(t.args[1], s)})"
+        if not t.args[2]:
+            return v
+        bv = f"(BitVec.{'ofInt' if s else 'ofNat'} {t.args[2][0]} {v})"
+        return bv if signed is None else f"({bv}.{'toInt' if signed else 'toNat'})"
     if t.op == "lit":
-        return f"(BitVec.ofInt {ws[0]} ({t.args[0]}))" if ws[1] else f"(BitVec.ofNat {ws[0]} {t.args[0]})"
-    return lean(t)
+        return f"({t.args[0]})"
+    return f"({lean(t)}.{'toInt' if signed else 'toNat'})"
 
 
 def lean(t: Term) -> str:

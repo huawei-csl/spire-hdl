@@ -99,7 +99,7 @@ the schedule, instead of reasoning about the unrolled gates.
 | `append(xs, ys)` | concatenation | `xs ++ ys` |
 | `zip_with(f, xs, ys)` | element-wise `f`, truncating to the shorter | `List.zipWith f xs ys` |
 | `^ & \| ~` | bit operations on bit leaves | `xor`, `&&`, `\|\|`, `!` |
-| `add(c, mul(a, b), UInt(w))` | word arithmetic on word leaves, the outermost with its result type | `addUU w c (mulUU w a b)` |
+| `add(c, mul(a, b), UInt(w))` | word arithmetic on word leaves, the outermost with its result type | `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` |
 | `k + 1`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `/`, `%` |
 
 The schedule `over` is a list of integers (`List Nat`) or a structured list of elements. A step may not branch on,
@@ -117,13 +117,19 @@ is required on the outermost operation and optional on nested ones, which take t
 
 - **In hardware:** `add(c, mul(a, b), UInt(w))` builds a Spire multiplier and adder (with Spire's growing widths)
   and fits the result to `w` bits, like `fit_width(c + a * b, UInt(w))` outside a step.
-- **In Lean:** it must be `BitVec` arithmetic with a width, `addUU w c (mulUU w a b)`. The result type's width is
-  used for every operation under it. This is exact: Spire's `+`, `*` and signed `-` never wrap, and the low `w` bits
-  of a sum or product depend only on the low `w` bits of the operands.
+- **In Lean:** the leaves' values are combined exactly in `Nat` (`Int` for a signed result type) and truncated once
+  at the result type: `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)`. That is literally what the hardware computes,
+  since Spire's `+`, `*` and signed `-` never wrap before the fit. A nested operation with its own result type
+  truncates in the middle, `(BitVec.ofNat w' (...)).toNat`.
 
 Rules: `sub` needs an `SInt` result type (Spire's unsigned `-` wraps, so widening it afterwards would differ); word
 operands have the signedness of the result type (so do negative literals); `^ & | ~` stay for single bits.
 Violations are refused when the fold is built.
+
+A proof about such a fold reasons in `Nat`: `Structured.foldl_ofNat_toNat` says that a `BitVec` accumulator updated
+by `ofNat w (g acc.toNat k)` equals the exact `Nat` fold of `g` as long as every intermediate value stays below
+`2^w`. A design proof shows that bound from the widths (for the dot product, `K · (2^8 − 1)^2 < 2^18`) and then
+never sees a modulo.
 
 **Example: a dot product.** The accumulator is a one-element list holding the running sum; each schedule entry carries
 one operand pair.
@@ -144,12 +150,12 @@ In Lean:
 
 ```lean
 def stepAt0 (k : List (BitVec 8)) (H : List (BitVec 18)) : List (BitVec 18) :=
-  ((addUU 18 (H.headD default) (mulUU 18 (k.headD default) ((k.tail).headD default))) :: [])
+  ((BitVec.ofNat 18 (((H.headD default).toNat) + (((k.headD default).toNat) * (((k.tail).headD default).toNat)))) :: [])
 ```
 
 folded over the schedule, `(over0 i).foldl (fun acc k => stepAt0 k acc) (init0 i)`, from `[0#18]`. A proof can
-use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m` mod
-`2^18`".
+use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m`", with `foldl_ofNat_toNat` and the bound
+`K · 255^2 < 2^18` in place of any modulo.
 
 **Example: a matrix product by outer products.** Schedule entry `l` carries column `l` of `A` and row `l` of `B`;
 each step adds their outer product to the N x N accumulator.

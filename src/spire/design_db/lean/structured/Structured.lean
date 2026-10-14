@@ -36,6 +36,21 @@ def wordsToNat (k : Nat) : List (BitVec k) → Nat
 /-- A list of `k`-bit words consumed as one bitvector, element 0 in the low bits (as in `Concat`). -/
 def packW (k w : Nat) (xs : List (BitVec k)) : BitVec w := BitVec.ofNat w (wordsToNat k xs)
 
+/-- A `BitVec` accumulator that a step updates by `ofNat w (g acc.toNat k)` (the form word arithmetic in a step
+    takes) is the exact `Nat` accumulator `g` as long as every intermediate value stays below `2 ^ w`: the `Nat`
+    view of a fold that never overflows. -/
+theorem foldl_ofNat_toNat {w : Nat} {ι : Type} (g : Nat → ι → Nat) :
+    ∀ (ks : List ι) (a : Nat), a < 2 ^ w →
+      (∀ i, i < ks.length → (ks.take (i + 1)).foldl g a < 2 ^ w) →
+      (ks.foldl (fun acc k => BitVec.ofNat w (g acc.toNat k)) (BitVec.ofNat w a)).toNat = ks.foldl g a
+  | [], a, ha, _ => by simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha]
+  | k :: ks, a, ha, hb => by
+    have h0 : g a k < 2 ^ w := by simpa using hb 0 (by simp)
+    have e : BitVec.ofNat w (g (BitVec.ofNat w a).toNat k) = BitVec.ofNat w (g a k) := by
+      simp [BitVec.toNat_ofNat, Nat.mod_eq_of_lt ha]
+    simp only [List.foldl_cons, e]
+    exact foldl_ofNat_toNat g ks (g a k) h0 (fun i hi => by simpa using hb (i + 1) (by simp; omega))
+
 -- the tracer emits the totalised `headD default` / `tail` form; these make `default` concrete for `simp`
 @[simp] theorem default_bool : (default : Bool) = false := rfl
 @[simp] theorem default_list {α : Type _} : (default : List α) = [] := rfl

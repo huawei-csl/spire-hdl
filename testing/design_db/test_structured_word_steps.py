@@ -1,6 +1,6 @@
 """Word arithmetic inside traced fold steps: `add(c, mul(a, b), UInt(w))` builds Spire's `+`/`*` fitted to `w` bits
-in hardware and prints as `addUU w c (mulUU w a b)` in Lean. Checked against a reference and against the simulator
-by `#eval` (needs `lake` on PATH); misuse is refused when the fold is built."""
+in hardware and prints as `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` in Lean. Checked against a reference and
+against the simulator by `#eval` (needs `lake` on PATH); misuse is refused when the fold is built."""
 from __future__ import annotations
 
 import random
@@ -65,7 +65,7 @@ def test_dot_product_fold(tmp_path):
     vectors = [{f"{x}{l}": rng.randrange(256) for x in "ab" for l in range(K)} for _ in range(20)]
     inputs = {f"{x}{l}": 8 for x in "ab" for l in range(K)}
     text, got = _check_lean(tmp_path, net, "DotCircuit", inputs, ["s"], vectors)
-    assert "addUU 18" in text and "mulUU 18" in text
+    assert "(BitVec.ofNat 18 (" in text and ".toNat) * (" in text and "addUU" not in text
     assert got == [[sum(v[f"a{l}"] * v[f"b{l}"] for l in range(K)) % 2 ** 18] for v in vectors]
 
 
@@ -110,7 +110,7 @@ def test_signed_multiply_subtract_fold(tmp_path):
     vectors = [{f"{x}{l}": rng.randrange(64) for x in "ab" for l in range(K)} for _ in range(20)]
     text, got = _check_lean(tmp_path, net, "SmacCircuit", {f"{x}{l}": 6 for x in "ab" for l in range(K)}, ["s"],
                             vectors)
-    assert "subSS 14" in text and "mulSS 14" in text
+    assert "(BitVec.ofInt 14 (" in text and ".toInt) - (" in text and ".toInt) * (" in text
     signed = lambda u, w: u - (1 << w) if u >= 1 << (w - 1) else u
     for v, (out,) in zip(vectors, got):
         assert out == -sum(signed(v[f"a{l}"], 6) * signed(v[f"b{l}"], 6) for l in range(K)) % 2 ** 14
