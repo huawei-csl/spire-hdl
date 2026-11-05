@@ -1,6 +1,7 @@
-"""Word arithmetic inside traced fold steps: `add(c, mul(a, b), UInt(w))` builds Spire's `+`/`*` fitted to `w` bits
-in hardware and prints as `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` in Lean. Checked against a reference and
-against the simulator by `#eval` (needs `lake` on PATH); misuse is refused when the fold is built."""
+"""Word arithmetic inside traced fold steps with Spire's own operators: `fit_width(c + a * b, UInt(w))` builds Spire's
+`+`/`*` fitted to `w` bits in hardware and prints as `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` in Lean. Checked
+against a reference and against the simulator by `#eval` (needs `lake` on PATH); misuse is refused when the fold is
+built."""
 from __future__ import annotations
 
 import random
@@ -11,9 +12,8 @@ import pytest
 
 from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, netlist_ports,
                                          netlist_to_lean, write_lean_project)
-from spire.design_db.lean.structured import Fold, IRComposite, add, cons, head, mul, sub, tail, zip_with
-from spire.design_db.lean.structured.symbolic import StepError
-from spire.expr import Const, SInt, UInt
+from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail, zip_with
+from spire.expr import Const, SInt, UInt, fit_width
 from spire.ir import Netlist
 from spire.simulator import Simulator
 
@@ -44,21 +44,22 @@ def _check_lean(tmp_path, net, module, inputs, outputs, vectors):
     return text, got
 
 
-def _mac_step(w, signed=False, minus=False):
-    t = (SInt if signed else UInt)(w)
-
+def _mac_step(t, minus=False):
     def step(acc, e):                                     # acc: [s];  e: [a_l, b_l]
         s, a, b = head(acc), head(e), head(tail(e))
-        return cons(sub(s, mul(a, b), t) if minus else add(s, mul(a, b), t), [])
+        return cons(fit_width(s - a * b if minus else s + a * b, t), [])
     return step
+
+
+def _pairs(net, w=8, signed=False, K=2):
+    t = SInt if signed else UInt
+    return IRComposite([[net.input(t(w), f"a{l}"), net.input(t(w), f"b{l}")] for l in range(K)])
 
 
 def test_dot_product_fold(tmp_path):
     K = 4
     net = Netlist("dot", with_clock=False, with_reset=False)
-    a = [net.input(UInt(8), f"a{l}") for l in range(K)]
-    b = [net.input(UInt(8), f"b{l}") for l in range(K)]
-    dot = Fold(_mac_step(18), IRComposite([Const(0, UInt(18))]), IRComposite([[a[l], b[l]] for l in range(K)]))
+    dot = Fold(_mac_step(UInt(18)), IRComposite([Const(0, UInt(18))]), _pairs(net, K=K))
     s = net.output(UInt(18), "s")
     s <<= dot[0]
     rng = random.Random(1)
@@ -77,7 +78,7 @@ def test_matmul_outer_product_fold(tmp_path):
 
     def step(acc, e):                                     # e: (column l of A, row l of B)
         col, row = head(e), head(tail(e))
-        return zip_with(lambda acc_row, x: zip_with(lambda c, y: add(c, mul(x, y), UInt(OW)), acc_row, row),
+        return zip_with(lambda acc_row, x: zip_with(lambda c, y: fit_width(c + x * y, UInt(OW)), acc_row, row),
                         acc, col)
 
     zeros = IRComposite([[Const(0, UInt(OW)) for _ in range(N)] for _ in range(N)])
@@ -100,10 +101,7 @@ def test_matmul_outer_product_fold(tmp_path):
 def test_signed_multiply_subtract_fold(tmp_path):
     K = 3
     net = Netlist("smac", with_clock=False, with_reset=False)
-    a = [net.input(SInt(6), f"a{l}") for l in range(K)]
-    b = [net.input(SInt(6), f"b{l}") for l in range(K)]
-    acc = Fold(_mac_step(14, signed=True, minus=True), IRComposite([Const(0, SInt(14))]),
-               IRComposite([[a[l], b[l]] for l in range(K)]))
+    acc = Fold(_mac_step(SInt(14), minus=True), IRComposite([Const(0, SInt(14))]), _pairs(net, 6, True, K))
     s = net.output(SInt(14), "s")
     s <<= acc[0]
     rng = random.Random(3)
@@ -116,25 +114,31 @@ def test_signed_multiply_subtract_fold(tmp_path):
         assert out == -sum(signed(v[f"a{l}"], 6) * signed(v[f"b{l}"], 6) for l in range(K)) % 2 ** 14
 
 
-def _pairs(net, w=8, signed=False, K=2):
-    t = SInt if signed else UInt
-    return IRComposite([[net.input(t(w), f"a{l}"), net.input(t(w), f"b{l}")] for l in range(K)])
+def test_shared_subexpression_is_one_gate(tmp_path):
+    """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
+    net = Netlist("sh", with_clock=False, with_reset=False)
+
+    def step(acc, e):
+        p = head(e) * head(tail(e))
+        return cons(fit_width(head(acc) + p + p, UInt(18)), [])
+
+    f = Fold(step, IRComposite([Const(0, UInt(18))]), _pairs(net, K=2))
+    s = net.output(UInt(18), "s")
+    s <<= f[0]
+    assert net.to_verilog().count("*") == 2                   # one multiplier per schedule entry
+    vectors = [{"a0": 200, "b0": 201, "a1": 3, "b1": 255}, {"a0": 255, "b0": 255, "a1": 255, "b1": 255}]
+    _, got = _check_lean(tmp_path, net, "ShCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    assert got == [[2 * (200 * 201 + 3 * 255)], [2 * 2 * 255 * 255 % 2 ** 18]]
 
 
 def test_misuse_is_refused():
     net = Netlist("t", with_clock=False, with_reset=False)
     over, init = _pairs(net), IRComposite([Const(0, UInt(18))])
-    with pytest.raises(TypeError, match="needs its result type"):                # no type on the outermost op
-        Fold(lambda acc, e: cons(add(head(acc), mul(head(e), head(tail(e)))), []), init, over)
-    with pytest.raises(TypeError, match="SInt result type"):                     # unsigned sub
-        Fold(lambda acc, e: cons(sub(head(acc), head(e), UInt(18)), []), init, over)
-    with pytest.raises(StepError, match="unsigned result type"):                 # unsized sub under an unsigned add
-        Fold(lambda acc, e: cons(add(head(acc), sub(head(e), 1), UInt(18)), []), init, over)
-    with pytest.raises(StepError, match="needs signed words"):                   # operands differ from the type
-        Fold(lambda acc, e: cons(add(head(acc), head(e), SInt(18)), []), IRComposite([Const(0, SInt(18))]),
-             _pairs(Netlist("u", with_clock=False, with_reset=False)))
-    with pytest.raises(StepError, match="single bits"):                          # bit operations on words
-        Fold(lambda acc, e: cons(head(acc) ^ head(e), []), init, over)
-    with pytest.raises(StepError, match="unsigned words"):                       # negative literal under UInt
-        Fold(lambda acc, e: cons(add(head(e), -1, UInt(8)), []), IRComposite([Const(0, UInt(8))]),
-             _pairs(Netlist("n", with_clock=False, with_reset=False)))
+    with pytest.raises(TypeError, match="fit it with fit_width"):               # the sum is 19 bits wide
+        Fold(lambda acc, e: cons(head(acc) + head(e) * head(tail(e)), []), init, over)
+    with pytest.raises(TypeError, match="- on signed words"):                   # Spire's unsigned - wraps
+        Fold(lambda acc, e: cons(fit_width(head(acc) - head(e), UInt(18)), []), init, over)
+    with pytest.raises(TypeError, match="not Op2 =="):                          # no comparisons in a step
+        Fold(lambda acc, e: cons(fit_width(head(acc) == head(e), UInt(18)), []), init, over)
+    with pytest.raises(TypeError, match="Python booleans"):                     # no branching on a leaf
+        Fold(lambda acc, e: cons(head(acc), []) if head(e) else acc, init, over)

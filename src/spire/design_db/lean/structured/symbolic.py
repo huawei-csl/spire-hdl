@@ -3,20 +3,22 @@
 The term is the single source of a structured step. `evaluate` gives it its meaning on concrete values, with the
 semantics of the Lean definitions it prints to (`applyAt` is the identity past the end, `Nat` division by zero is 0):
 that builds the hardware, one evaluation per schedule entry. `lean` prints it: that is the `stepAt` of the Lean
-model. Leaves are the hardware bits themselves, and the bit operators build Spire expressions. Word arithmetic
-(`wadd`/`wsub`/`wmul`, each with an optional result type) evaluates to Spire's `+ - *` fitted to that type, and
-prints as exact `Nat`/`Int` arithmetic on the leaves' values, truncated once at the result type
-(`BitVec.ofNat w (s.toNat + a.toNat * b.toNat)`): literally what Spire's widening arithmetic followed by the fit
-computes.
+model.
 
-A small term language for step bodies only, separate from Spire's expression graph.
+The term language covers the list structure only: `headD`, `tail`, `cons`, `applyAt`, `take`, `drop`, `append`,
+`zipWith`, and `Nat` arithmetic on schedule positions. Leaves are Spire expressions. While tracing, a leaf of the
+accumulator or of a schedule element is a `SymLeaf`, typed like the wire it stands for, and a step combines leaves
+with Spire's own operators and `fit_width`; such an expression is one `expr` term. Its hardware is the expression
+rebuilt on the entry's concrete leaves. Its Lean text is `Bool` algebra for bits, and for words the exact `Nat`/`Int`
+value of the leaves truncated once per `fit_width`, `BitVec.ofNat w (s.toNat + a.toNat * b.toNat)`: literally what
+Spire's widening arithmetic followed by the fit computes.
 """
 from __future__ import annotations
 
-import sys
+import operator
 from typing import Any, Dict
 
-from spire.expr import Bool, Const, Expr, SInt, UInt, as_expr, fit_width
+from spire.expr import Const, Expr, HDLType, Op1, Op2, Resize, Signal, fit_width
 
 
 class StepError(ValueError):
@@ -36,15 +38,32 @@ class Term:
         return lean(self)
 
 
+class SymLeaf(Expr):
+    """A leaf of the accumulator or of a schedule element while tracing: a Spire expression of the leaf's type with
+    no wire behind it, named by the list term that selects it (`(H.headD default)`). Spire's operators build
+    ordinary nodes over it; it never reaches emission."""
+
+    def __init__(self, typ: HDLType, term: Term):
+        self.typ, self.term = typ, term
+
+    def as_expr(self) -> Expr:                          # a leaf is never wrapped into a shared wire
+        return self
+
+    def to_verilog(self) -> str:
+        raise RuntimeError("a symbolic leaf of a traced step reached emission")
+
+
 def var(name: str) -> Term:
     return Term("var", name)
 
 
 def as_term(x: Any) -> Term:
-    """A value met while tracing: a term stays, an int or bool is a literal, a list a list literal; anything else
-    is opaque (printed as-is, never evaluated)."""
+    """A value met while tracing: a term stays, an int or bool is a literal, a list a list literal, a Spire
+    expression over symbolic leaves an `expr`; anything else is opaque (printed as-is, never evaluated)."""
     if isinstance(x, Term):
         return x
+    if isinstance(x, Expr):
+        return Term("expr", x) if _symbolic(x) else Term("opaque", str(x))
     if isinstance(x, bool) or isinstance(x, int):
         return Term("lit", x)
     if isinstance(x, (list, tuple)):
@@ -52,52 +71,54 @@ def as_term(x: Any) -> Term:
     return Term("opaque", str(x))
 
 
+_WORD, _BITS = ("+", "-", "*"), ("&", "|", "^")
+
+
+def _symbolic(e: Expr) -> bool:
+    """Whether `e` is built over symbolic leaves; refuses the nodes a step cannot print."""
+    if isinstance(e, SymLeaf):
+        return True
+    if isinstance(e, Const):
+        return False
+    if isinstance(e, Signal):                           # a wire Spire created while tracing: see its driver
+        return e._driver is not None and _symbolic(e._driver)
+    if isinstance(e, Resize):
+        kids, ok = (e.a,), True
+    elif isinstance(e, Op1):
+        kids, ok = (e.a,), e.op == "~"
+    elif isinstance(e, Op2):
+        kids, ok = (e.a, e.b), e.op in _WORD + _BITS and not (e.op == "-" and not e.typ.signed)
+    else:
+        kids, ok = (), False
+    sym = [_symbolic(k) for k in kids]
+    if any(sym) and not ok:
+        raise TypeError(f"a structured step supports + - * (- on signed words), & | ^ ~ and fit_width on its leaves; "
+                        f"not {type(e).__name__} {getattr(e, 'op', '')}".rstrip())
+    return any(sym)
+
+
 # ---- Lean text ------------------------------------------------------------------------------------------------------
 
-_BIN = {"xor": "(xor {} {})", "and": "({} && {})", "or": "({} || {})", "add": "({} + {})", "div": "({} / {})",
-        "mod": "({} % {})", "cons": "({} :: {})", "take": "({}.take {})", "drop": "({}.drop {})",
-        "append": "({} ++ {})"}
-
-
-WORD_OPS = {"wadd": "add", "wsub": "sub", "wmul": "mul"}
-
-
-_WORD_SYM = {"wadd": "+", "wsub": "-", "wmul": "*"}
-
-
-def _lean_word(t: Term, signed) -> str:
-    """Word arithmetic as exact `Nat` (`Int` if signed) arithmetic on the leaves' values; an operation with a result
-    type truncates once, `BitVec.ofNat w (...)`, and reads back `.toNat` where it is an operand."""
-    # Proofs can ignore the truncation: by `foldl_ofNat_toNat` in Structured.lean, a fold of this form computes the
-    # exact `Nat` sum as long as no intermediate value reaches `2 ^ w`.
-    if t.op in WORD_OPS:
-        s = t.args[2][1] if t.args[2] else signed
-        v = f"({_lean_word(t.args[0], s)} {_WORD_SYM[t.op]} {_lean_word(t.args[1], s)})"
-        if not t.args[2]:
-            return v
-        bv = f"(BitVec.{'ofInt' if s else 'ofNat'} {t.args[2][0]} {v})"
-        return bv if signed is None else f"({bv}.{'toInt' if signed else 'toNat'})"
-    if t.op == "lit":
-        return f"({t.args[0]})"
-    return f"({lean(t)}.{'toInt' if signed else 'toNat'})"
+_BIN = {"add": "({} + {})", "div": "({} / {})", "mod": "({} % {})", "cons": "({} :: {})", "take": "({}.take {})",
+        "drop": "({}.drop {})", "append": "({} ++ {})"}
+_BOOL = {"&": "({} && {})", "|": "({} || {})", "^": "(xor {} {})"}
+_BITVEC = {"&": "bitAnd", "|": "bitOr", "^": "bitXor"}
 
 
 def lean(t: Term) -> str:
     o, a = t.op, t.args
-    if o in WORD_OPS:
-        return _lean_word(t, None)
     if o == "var" or o == "opaque":
         return a[0]
     if o == "lit":
         return ("true" if a[0] else "false") if isinstance(a[0], bool) else str(a[0])
     if o == "list":
         return "[" + ", ".join(lean(e) for e in a[0]) + "]"
+    if o == "expr":
+        return _lean_expr(a[0])
     if o == "headD":
         return f"({lean(a[0])}.headD default)"
     if o == "tail":
         return f"({lean(a[0])}.tail)"
-    if o == "not":
-        return f"(!{lean(a[0])})"
     if o == "applyAt":                                  # k, binder, body, xs
         return f"(applyAt {lean(a[0])} (fun {a[1]} => {lean(a[2])}) {lean(a[3])})"
     if o == "zipWith":                                  # x binder, y binder, body, xs, ys
@@ -105,32 +126,47 @@ def lean(t: Term) -> str:
     return _BIN[o].format(lean(a[0]), lean(a[1]))
 
 
+def _lean_expr(e: Expr) -> str:
+    """A leaf expression as Lean: `Bool` algebra for a bit, a `BitVec` for a word."""
+    if isinstance(e, SymLeaf):
+        return lean(e.term)
+    if isinstance(e, Signal):
+        return _lean_expr(e._driver)
+    if isinstance(e, Const):
+        if e.typ.width == 1:
+            return "true" if e.value else "false"
+        w = e.typ.width
+        return f"(BitVec.ofInt {w} ({e.value}))" if e.typ.signed else f"(BitVec.ofNat {w} {e.value})"
+    if e.typ.width == 1:
+        if isinstance(e, Op1):
+            return f"(!{_lean_expr(e.a)})"
+        return _BOOL[e.op].format(_lean_expr(e.a), _lean_expr(e.b))
+    if isinstance(e, Op1):
+        return f"(bitNot ({_lean_expr(e.a)}))"
+    if isinstance(e, Op2) and e.op in _BITS:
+        return f"({_BITVEC[e.op]} {e.typ.width} ({_lean_expr(e.a)}) ({_lean_expr(e.b)}))"
+    inner = e.a if isinstance(e, Resize) else e        # a fit truncates (or extends) the value of what it wraps
+    return f"(BitVec.{'ofInt' if e.typ.signed else 'ofNat'} {e.typ.width} {_value(inner, e.typ.signed)})"
+
+
+def _value(e: Expr, signed: bool) -> str:
+    """The exact value of a word expression, as `Nat` or (if `signed`) `Int`: arithmetic stays exact, an extension
+    keeps the value, and anything else is read back from its bitvector."""
+    # Proofs can ignore the truncation: by `foldl_ofNat_toNat` in Structured.lean, a fold of this form computes the
+    # exact `Nat` sum as long as no intermediate value reaches `2 ^ w`.
+    if isinstance(e, Signal):
+        return _value(e._driver, signed)
+    if isinstance(e, Const):
+        return f"({e.value})"
+    if isinstance(e, Op2) and e.op in _WORD:
+        return f"({_value(e.a, signed)} {e.op} {_value(e.b, signed)})"
+    if isinstance(e, Resize) and e.to_width >= e.a.typ.width:
+        return _value(e.a, signed)
+    v = f"({_lean_expr(e)}.{'toInt' if e.typ.signed else 'toNat'})"
+    return f"(({v} : Int))" if signed and not e.typ.signed else v
+
+
 # ---- evaluation: Lean's semantics on concrete values ---------------------------------------------------------
-
-def _bit(v: Any):
-    if isinstance(v, Expr) and v.typ.width > 1:          # Lean prints these as Bool operations
-        raise StepError("^ & | ~ apply to single bits in a step; words use add / sub / mul")
-    return Const(1 if v else 0, Bool()) if isinstance(v, bool) else v
-
-
-def _word(t: Term, sc: "_Scope", ws) -> Any:
-    """Hardware of word arithmetic: operands are words of the result type's signedness, or ints; a sized operation
-    is fitted to its type."""
-    if t.op in WORD_OPS:
-        w, s = t.args[2] or ws
-        x, y = _word(t.args[0], sc, (w, s)), _word(t.args[1], sc, (w, s))
-        if t.op == "wsub" and not s:
-            raise StepError("sub under an unsigned result type: Spire's unsigned - wraps")
-        v = x + y if t.op == "wadd" else x - y if t.op == "wsub" else x * y
-        return fit_width(as_expr(v), (SInt if s else UInt)(w)) if t.args[2] else v
-    v = _ev(t, sc)
-    if isinstance(v, int) and (v >= 0 or ws[1]):
-        return v
-    if not isinstance(v, Expr) or v.typ.width < 2 or bool(getattr(v.typ, "signed", False)) != ws[1]:
-        raise StepError(f"word arithmetic needs {'signed' if ws[1] else 'unsigned'} words of 2+ bits (or ints) as its "
-                        f"result type; got {v!r}")
-    return v
-
 
 class _Scope:
     """Variables in scope, and the value of every term node already evaluated in it or in an enclosing scope: a node
@@ -143,20 +179,23 @@ class _Scope:
     def inner(self, **binders: Any) -> "_Scope":
         return _Scope({**self.vars, **binders}, self)
 
+    def memo(self, key: Any, build) -> Any:
+        s = self
+        while s is not None:
+            if key in s.done:
+                return s.done[key]
+            s = s.parent
+        self.done[key] = v = build()
+        return v
+
 
 def evaluate(t: Term, env: Dict[str, Any]) -> Any:
-    """Value of `t` with the variables of `env`: lists for arrays, Spire expressions for bits, ints for indices."""
+    """Value of `t` with the variables of `env`: lists for arrays, Spire expressions for leaves, ints for indices."""
     return _ev(t, _Scope(env))
 
 
 def _ev(t: Term, sc: _Scope) -> Any:
-    s = sc
-    while s is not None:
-        if id(t) in s.done:
-            return s.done[id(t)]
-        s = s.parent
-    sc.done[id(t)] = v = _ev1(t, sc)
-    return v
+    return sc.memo(id(t), lambda: _ev1(t, sc))
 
 
 def _ev1(t: Term, sc: _Scope) -> Any:
@@ -167,6 +206,8 @@ def _ev1(t: Term, sc: _Scope) -> Any:
         return a[0]
     if o == "list":
         return [_ev(e, sc) for e in a[0]]
+    if o == "expr":
+        return _hw(a[0], sc)
     if o == "opaque":
         raise StepError(f"step uses a value outside the traced vocabulary: {a[0]}")
     if o == "headD":
@@ -190,17 +231,7 @@ def _ev1(t: Term, sc: _Scope) -> Any:
     if o == "zipWith":
         xs, ys = _ev(a[3], sc), _ev(a[4], sc)
         return [_ev(a[2], sc.inner(**{a[0]: x, a[1]: y})) for x, y in zip(xs, ys)]
-    if o == "not":
-        return ~_bit(_ev(a[0], sc))
-    if o in WORD_OPS:
-        return _word(t, sc, None)
     x, y = _ev(a[0], sc), _ev(a[1], sc)
-    if o == "xor":
-        return _bit(x) ^ _bit(y)
-    if o == "and":
-        return _bit(x) & _bit(y)
-    if o == "or":
-        return _bit(x) | _bit(y)
     if o == "add":
         return x + y
     if o == "div":
@@ -208,6 +239,30 @@ def _ev1(t: Term, sc: _Scope) -> Any:
     if o == "mod":
         return x % y if y else x                        # Nat remainder: n % 0 = n
     raise StepError(f"unknown operation {o}")
+
+
+_OPS = {"+": operator.add, "-": operator.sub, "*": operator.mul, "&": operator.and_, "|": operator.or_,
+        "^": operator.xor}
+
+
+def _hw(e: Expr, sc: _Scope) -> Any:
+    """The leaf expression rebuilt on the entry's concrete leaves, through Spire's operators; a node the step used
+    twice yields one gate."""
+    if isinstance(e, SymLeaf):
+        return _ev(e.term, sc)
+    if isinstance(e, Const):
+        return e
+    if isinstance(e, Signal):
+        return _hw(e._driver, sc)
+
+    def build():
+        if isinstance(e, Op1):
+            return ~_hw(e.a, sc)
+        if isinstance(e, Resize):
+            a = _hw(e.a, sc)
+            return fit_width(a, HDLType(e.to_width, signed=a.typ.signed))
+        return _OPS[e.op](_hw(e.a, sc), _hw(e.b, sc))
+    return sc.memo(id(e), build)
 
 
 # ---- concrete values ----------------------------------------------------------------------------------------

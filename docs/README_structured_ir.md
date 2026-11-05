@@ -99,7 +99,7 @@ the schedule, instead of reasoning about the unrolled gates.
 | `append(xs, ys)` | concatenation | `xs ++ ys` |
 | `zip_with(f, xs, ys)` | element-wise `f`, truncating to the shorter | `List.zipWith f xs ys` |
 | `^ & \| ~` | bit operations on bit leaves | `xor`, `&&`, `\|\|`, `!` |
-| `add(c, mul(a, b), UInt(w))` | word arithmetic on word leaves, the outermost with its result type | `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` |
+| `fit_width(c + a * b, UInt(w))` | Spire's operators and `fit_width` on word leaves | `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` |
 | `k + 1`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `/`, `%` |
 
 The schedule `over` is a list of integers (`List Nat`) or a structured list of elements. A step may not branch on,
@@ -107,24 +107,28 @@ compare or measure its inputs in Python: the placeholders refuse `if`, `==`, `<`
 since such a decision would be taken once at tracing and fixed for every schedule entry.
 
 The index `k` of an index schedule and arithmetic on it (`k + 1`, `k // 4`) are positions: plain `Nat` numbers that
-say where `apply_at`, `take` and `drop` work, computed while the circuit is built, never hardware. Words from the
-accumulator or from schedule elements are combined with `add` / `sub` / `mul`, never with `+ - *`.
+say where `apply_at`, `take` and `drop` work, computed while the circuit is built, never hardware.
 
-## Word arithmetic in steps
+## Leaves are Spire expressions
 
-`add(x, y, t)`, `sub(x, y, t)` and `mul(x, y, t)` combine data words; the result type `t` (`UInt(w)` or `SInt(w)`)
-is required on the outermost operation and optional on nested ones, which take the enclosing type.
+While a step is traced, a leaf of the accumulator or of a schedule element (what `head` returns at the innermost
+level, or a `zip_with` binder) is a *symbolic leaf*: a Spire expression with the leaf's type and no wire behind it.
+Spire's own operators work on it as on any wire, with Spire's widening and `fit_width` (from `spire.expr`), so the
+leaf-level logic of a step is ordinary Spire code.
 
-- **In hardware:** `add(c, mul(a, b), UInt(w))` builds a Spire multiplier and adder (with Spire's growing widths)
-  and fits the result to `w` bits, like `fit_width(c + a * b, UInt(w))` outside a step.
-- **In Lean:** the leaves' values are combined exactly in `Nat` (`Int` for a signed result type) and truncated once
-  at the result type: `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)`. That is literally what the hardware computes,
-  since Spire's `+`, `*` and signed `-` never wrap before the fit. A nested operation with its own result type
-  truncates in the middle, `(BitVec.ofNat w' (...)).toNat`.
+- **In hardware:** `fit_width(c + a * b, UInt(w))` builds a Spire multiplier and adder (16 and 19 bits for 8-bit
+  operands and an 18-bit `c`) and fits the result to `w` bits, exactly as outside a step; the expression is rebuilt
+  on the concrete leaves of every schedule entry, and a node the step used twice is one gate.
+- **In Lean:** bits are `Bool` algebra (`xor`, `&&`, `||`, `!`). For words the leaves' values are combined exactly
+  in `Nat` (`Int` if the result is signed) and truncated once per `fit_width`:
+  `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)`. That is literally what the hardware computes, since Spire's `+`,
+  `*` and signed `-` never wrap before the fit. An inner `fit_width` truncates in the middle,
+  `(BitVec.ofNat w' (...)).toNat`; bitwise operations on words print as `bitAnd w` and the like.
 
-Rules: `sub` needs an `SInt` result type (Spire's unsigned `-` wraps, so widening it afterwards would differ); word
-operands have the signedness of the result type (so do negative literals); `^ & | ~` stay for single bits.
-Violations are refused when the fold is built.
+Rules: the leaves a step returns must have the accumulator's type (a fold cannot change its width; fit them);
+`-` needs signed words, since Spire's unsigned `-` wraps; only `+ - * & | ^ ~` and `fit_width` may be applied to
+leaves (no comparisons, shifts or muxes); a leaf cannot be used in Python control flow. Violations are refused when
+the fold is built.
 
 A proof about such a fold reasons in `Nat`: `Structured.foldl_ofNat_toNat` says that a `BitVec` accumulator updated
 by `ofNat w (g acc.toNat k)` equals the exact `Nat` fold of `g` as long as every intermediate value stays below
@@ -135,12 +139,12 @@ never sees a modulo.
 one operand pair.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, add, cons, head, mul, tail
-from spire.expr import Const, UInt
+from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail
+from spire.expr import Const, UInt, fit_width
 
 def mac(acc, e):                                   # acc: [s];  e: [a_l, b_l]
     s, a, b = head(acc), head(e), head(tail(e))
-    return cons(add(s, mul(a, b), UInt(18)), [])
+    return cons(fit_width(s + a * b, UInt(18)), [])
 
 dot = Fold(mac, IRComposite([Const(0, UInt(18))]), IRComposite([[a[l], b[l]] for l in range(K)]))
 out <<= dot[0]
@@ -161,11 +165,12 @@ use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m`", with `foldl_o
 each step adds their outer product to the N x N accumulator.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, add, head, mul, tail, zip_with
+from spire.design_db.lean.structured import Fold, IRComposite, head, tail, zip_with
+from spire.expr import Const, UInt, fit_width
 
 def outer(acc, e):                                 # e: (column l of A, row l of B)
     col, row = head(e), head(tail(e))
-    return zip_with(lambda acc_row, x: zip_with(lambda c, y: add(c, mul(x, y), UInt(OW)), acc_row, row),
+    return zip_with(lambda acc_row, x: zip_with(lambda c, y: fit_width(c + x * y, UInt(OW)), acc_row, row),
                     acc, col)                      # acc[i][j] += A[i][l] * B[l][j]
 
 zeros = IRComposite([[Const(0, UInt(OW)) for _ in range(N)] for _ in range(N)])
@@ -179,8 +184,8 @@ Both examples, a signed multiply-subtract, and the refusals are checked against 
 
 - **Static indices.** Indices are constants; a counter cannot select an element. Dynamic access needs hand-built
   selection logic, or an array state element (planned, see the task-level plan in RTLScout's `metadocuments`).
-- **Word arithmetic is `add` / `sub` / `mul` only.** Comparisons, shifts and division on words are not in the step
-  vocabulary, and `+ - *` on placeholders mean index arithmetic, since a placeholder carries no width.
+- **Leaf logic is `+ - * & | ^ ~` and `fit_width`.** Comparisons, shifts, division and muxes have no Lean form in a
+  step yet.
 - **Combinational only.** Folds are refused in designs with registers (`NotImplementedError('structured folds in a
   sequential design')`).
 - **SAT-style checks.** `LeanExportOptions(flat=True)` lowers every structured node to plain concatenations, for

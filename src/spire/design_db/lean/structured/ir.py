@@ -76,6 +76,18 @@ def _leaf_width(x) -> int:
     return ws.pop() if len(ws) == 1 else 1
 
 
+def _leaf_hdltype(x) -> HDLType:
+    """The Spire type of the leaves under a structured node (`Bool` for one without leaves)."""
+    if isinstance(x, IRComposite) and x.depth() > 0:
+        return next((_leaf_hdltype(p) for p in x.parts if _leaf_widths(p)), Bool())
+    return x.typ
+
+
+def _shape(x) -> tuple:
+    """A structured value's shape for the tracer: nesting depth and leaf type."""
+    return (x.depth() if isinstance(x, IRComposite) else 0), _leaf_hdltype(x)
+
+
 def _lean_type(x: Expr) -> str:
     """Lean type of a structured value or a leaf: nested `List …` for an aggregate, `Bool` for a bit,
     `BitVec k` for a word."""
@@ -101,7 +113,8 @@ class IRComposite(Concat):
         self.typ = HDLType(sum(p.typ.width for p in self.parts))
         ws = set().union(*(_leaf_widths(p) for p in self.parts)) if self.parts else set()   # parts only: a
         if len(ws) > 1:                                                         # subclass may not be ready yet
-            raise ValueError(f"IRComposite: leaves of different widths {sorted(ws)}; a Lean list needs one element type")
+            raise ValueError(f"IRComposite: leaves of different widths {sorted(ws)}; a Lean list needs one "
+                             "element type")
 
     def __len__(self) -> int:
         return len(self.parts)
@@ -148,7 +161,8 @@ class Iter(IRComposite):
         self.step, self.init = step, _node(init)
         indices = not isinstance(over, IRComposite) and all(isinstance(k, int) for k in over)
         self.over = [int(k) for k in over] if indices else _node(over)
-        self.term = trace_term(step)                    # the step's body, traced once: hardware and Lean both use it
+        elem = None if indices else (self.over.depth() - 1, _leaf_hdltype(self.over))
+        self.term = trace_term(step, _shape(self.init), elem)   # traced once: hardware and Lean both use it
         accs, acc = [self.init], to_list(self.init)
         for x in (self.over if indices else [to_list(p) for p in self.over]):
             acc = evaluate(self.term, {"H": acc, "k": x})
