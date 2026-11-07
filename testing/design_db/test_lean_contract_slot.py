@@ -227,9 +227,19 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
                       proof=candidate_proof(circuit, proof, bound=3))
     assert provenance(slot, r.design_id)['statement'] == f'Spec.Correct 3 {circuit}.machine'
     assert provenance(slot, r.design_id)['declared'] == {'WORST_CYCLES': 3}
-    again = insert_design(key, design('five', 'WORST_CYCLES = 5\n'), source='x', db=db,
-                          proof=candidate_proof(circuit, proof, bound=5))
-    assert again.deduped and again.design_id == r.design_id                          # same structure: not re-proved
+    # the same circuit with another bound is another claim: gated under new D<hash> names and stored on its own
+    with pytest.raises(VerificationFailed, match=r'Spec\.Correct 5 D[0-9a-f]{10}_Circuit\.machine') as e:
+        check_design(key, design('five', 'WORST_CYCLES = 5\n'), workdir=tmp_path / 'ws5', db=db)
+    circuit5, proof5 = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+    r5 = insert_design(key, design('five', 'WORST_CYCLES = 5\n'), source='agent:rtl-lean-proof', db=db,
+                       proof=candidate_proof(circuit5, proof5, bound=5))
+    assert circuit5 != circuit and not r5.deduped and r5.design_id != r.design_id
+    full = [json.loads((slot / 'designs' / i / 'provenance.json').read_text()) for i in (r.design_id, r5.design_id)]
+    assert full[0]['struct_hash'] == full[1]['struct_hash'] and full[0]['design_key'] != full[1]['design_key']
+    again = insert_design(key, design('three', 'WORST_CYCLES = 3\n'), source='y', db=db, proof='unused')
+    assert again.deduped and again.design_id == r.design_id                          # the same claim is a duplicate
+    golden = tmp_path / 'golden2.py'; golden.write_text(design_text('golden', 'WORST_CYCLES = 2\n'))
+    assert insert_design(key, golden, source='z', db=db, proof='unused').design_id == seed.name   # the golden's claim
 
 
 def test_state_addressing_gives_every_circuit_its_register_bits(tmp_path):

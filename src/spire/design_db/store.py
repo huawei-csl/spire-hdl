@@ -12,7 +12,7 @@ Layout (schema v1)::
                             #   are admitted spec layers (append-only)
         designs/<id>/       # verification-gated implementations (design.v, metrics.json, provenance.json)
         gate_log.jsonl      # append-only log of gate runs (insert + verify): ts, path, hash, AIG, verdict, reason
-        index.json          # roll-up {design_id -> {struct_hash, metrics, source, created, rediscoveries}}
+        index.json          # roll-up {design_id -> {struct_hash, design_key, metrics, source, created, rediscoveries}}
     <db root>/v1/manifest.json   # reverse index {registered name -> {spec_key, class, selection}}
 
 DB-root resolution (zero-config): explicit ``db=`` → ``$SPIREHDL_DB_PATH`` → nearest ``design_db/``
@@ -138,6 +138,7 @@ class DesignDB:
                     text = text[:-1] if text.endswith("\n") else text
                     struct_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
             index[ddir.name] = {"struct_hash": struct_hash,
+                                "design_key": prov.get("design_key") or struct_hash,   # dedup: structure (+ claim)
                                 "source": prov.get("source", ddir.name.rsplit(":", 1)[0]),
                                 "created": prov.get("created"),
                                 "rediscoveries": prov.get("rediscoveries", 0),

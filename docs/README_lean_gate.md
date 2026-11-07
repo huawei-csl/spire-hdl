@@ -342,5 +342,7 @@ the declared values (`verification.statement`, `verification.declared`), and the
 statement (`Spec.Correct 1000 GoldenCircuit.machine` gives `WORST_CYCLES = 1000`). A missing constant rejects
 the candidate before any build. With `state_addressing`, `<Circuit>.stateBits` and `<Circuit>.flipBit` name the
 candidate's own register bits: `Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit`.
-Structurally identical designs are still deduplicated: a resubmission of an admitted structure with a different
-declared value is not re-proved.
+Deduplication covers the claim: in such a slot a design's key is its structure plus the values it declares for
+the statement's constants. The same circuit with another value is gated and stored as a design of its own (its own
+`D{hash}` names, so changing the value renames the modules the proof refers to); the same circuit with the same value
+is a duplicate. `provenance.json` keeps `struct_hash` (the circuit) and adds `design_key` (circuit + claim).

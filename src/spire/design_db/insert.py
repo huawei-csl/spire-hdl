@@ -169,6 +169,27 @@ def _declared_constants(ns: Dict[str, Any]) -> Dict[str, int]:
             if re.fullmatch(r"[A-Z][A-Z0-9_]*", k) and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
 
 
+def _is_golden(d: DesignDB, spec_key: str, design_v: Path, netlist: Any) -> bool:
+    """The slot's own golden.v (seeding), as opposed to a candidate."""
+    return netlist is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text()
+
+
+def _design_key(d: DesignDB, spec_key: str, verification: Dict[str, Any], struct_hash: str, *, golden: bool,
+                constants: Optional[Dict[str, int]]) -> str:
+    """A design's identity: dedup key, design-id suffix and `D<hash>` Lean module names. Its structure — plus, in a
+    contract slot whose statement names constants (C2's WORST_CYCLES), the values it claims for them: the same circuit
+    with another bound is another claim, gated and stored on its own. Everywhere else the structure alone, as before.
+    The golden claims what its proof at freeze established; a missing value keys as null and the gate rejects it."""
+    from spire.design_db.verify_lean import GOLDEN_PROOF, shape_constants
+    names = shape_constants(verification["statement"]) if verification.get("statement") else []
+    if not names:
+        return struct_hash
+    values = (d.read_json(d.slot_dir(spec_key) / "lean" / f"{GOLDEN_PROOF}.json", {}).get("declared", {}) if golden
+              else constants or {})
+    claim = json.dumps({n: values.get(n) for n in names}, sort_keys=True)
+    return hashlib.sha256(f"{struct_hash}\n{claim}".encode("utf-8")).hexdigest()
+
+
 def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
     """``_materialize`` + the python-design dispatch: a ``.py`` path is elaborated (build() →
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
@@ -309,7 +330,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
     elif method in ("lean", "lean-sat"):
         from spire.design_db.verify_lean import golden_evidence, run_lean_gate
         auto = method == "lean-sat"
-        if netlist is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text():
+        if _is_golden(d, spec_key, design_v, netlist):
             return golden_evidence(d, spec_key)          # by definition, or proved at a contract freeze
         if netlist is None:
             raise VerificationFailed("Lean-gated slots accept spire-native designs only "
@@ -385,7 +406,9 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                                                          bool(verification.get("state_addressing")))
         aag_lines = _candidate_aag(design_v, tdir)
         _check_ports(aag_lines, spec.get("ports", []))
-        hash10 = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()[:10]
+        struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
+        hash10 = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
+                             constants=(python_src or {}).get("constants"))[:10]
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
@@ -446,17 +469,20 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         aag_lines = _candidate_aag(design_v, tdir)
         _check_ports(aag_lines, spec.get("ports", []))
         struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
+        design_key = _design_key(d, spec_key, verification, struct_hash,
+                                 golden=_is_golden(d, spec_key, design_v, netlist),
+                                 constants=(python_src or {}).get("constants"))
 
         index = d.derive_index(spec_key)             # designs/ is the source of truth
         for design_id, entry in index.items():
-            if entry.get("struct_hash") == struct_hash:
+            if entry.get("design_key") == design_key:
                 _bump_rediscovery(d, slot, design_id)
                 return InsertResult(design_id, True, entry.get("metrics", {}))
 
         # The gate: run the frozen verification (raises on anything but PASS).
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                                 hash10=struct_hash[:10], constants=(python_src or {}).get("constants"))
+                                 hash10=design_key[:10], constants=(python_src or {}).get("constants"))
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -478,7 +504,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         except Exception as exc:  # metric enrichment must never block a correct insert
             metrics["notes"] = f"transistor estimate unavailable: {exc}"
 
-        design_id = f"{source}:{struct_hash[:10]}"
+        design_id = f"{source}:{design_key[:10]}"
         final_dir = slot / "designs" / design_id
         tmp_dir = slot / "designs" / (design_id + ".tmp")
         if tmp_dir.exists():
@@ -489,6 +515,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         prov = {"schema": 1, "source": source, "created": now, "struct_hash": struct_hash,
                 "verification": {"method": method,
                                  "verdict": "PASS", "budget_s": budget}}
+        if design_key != struct_hash:         # contract slots with declared values: structure + claim
+            prov["design_key"] = design_key
         if python_src is not None:            # a .py insert: design.v IS its elaboration
             shutil.copyfile(python_src["entry"], tmp_dir / "design.py")
             for rel, srcp in sorted(python_src["closure"].items()):
