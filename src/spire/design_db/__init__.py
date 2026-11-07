@@ -27,6 +27,7 @@ from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, CECInapplicable, CECTi
                                     ProofFailed, ProofRejected, SlotUnverified, SpecRejected,
                                     VerificationError, VerificationFailed,
                                     cec_check, default_verification, detect_class)
-from spire.design_db.verify_lean import add_lean_module, add_spec, freeze_lean_verification, run_lean_gate  # noqa: F401
+from spire.design_db.verify_lean import (add_lean_module, add_spec, freeze_lean_contract,  # noqa: F401
+                                         freeze_lean_verification, run_lean_gate)
 from spire.design_db.verify_sim import (SimTimeout, check_stimulus,  # noqa: F401
                                         freeze_sim_verification, run_frozen_tb)

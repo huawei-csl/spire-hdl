@@ -86,7 +86,7 @@ def interface_to_lean(ports: Sequence[Port], *, module: str = 'Interface') -> st
                        '@[ext] structure Outputs where', *fields('output'), '', f'end {module}', ''])
 
 
-RESERVED_MODULES = {SEMANTICS_MODULE, STRUCTURED_MODULE, 'Interface', 'Spec', 'GoldenCircuit'}
+RESERVED_MODULES = {SEMANTICS_MODULE, STRUCTURED_MODULE, 'Interface', 'Spec', 'GoldenCircuit', 'GoldenCircuitProof'}
 FINAL_THEOREM = 'implements'
 
 

@@ -300,7 +300,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
         from spire.design_db.verify_lean import golden_evidence, run_lean_gate
         auto = method == "lean-sat"
         if netlist is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text():
-            return golden_evidence()                     # Spec is the golden's own definition
+            return golden_evidence(d, spec_key)          # by definition, or proved at a contract freeze
         if netlist is None:
             raise VerificationFailed("Lean-gated slots accept spire-native designs only "
                                      "(.py defining build(), Component or Netlist)")
@@ -495,7 +495,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             (tmp_dir / "lean" / "build.log").write_text(evidence["log"])
             prov["verification"]["depends_on"] = evidence["depends_on"]
             proofs = [n for n in evidence["files"] if n.endswith("Proof.lean")]
-            prov["verification"]["proof"] = f"lean/{proofs[0]}" if proofs else "golden (Spec is its definition)"
+            prov["verification"]["proof"] = evidence.get("proof") or \
+                (f"lean/{proofs[0]}" if proofs else "golden (Spec is its definition)")
         if provenance:
             prov.update(provenance)
         (tmp_dir / "metrics.json").write_text(_json(metrics))

@@ -4,6 +4,12 @@ admitted with kernel-checked proofs. The package never writes a proof.
 Freeze (`set-verification --lean`): generate Interface / GoldenCircuit / Spec from the golden model
 captured at registration, compile once, write verification.json. No author, no proof.
 
+Contract freeze (`set-verification --lean --from FOLDER`): the spec is not equivalence but a task plus a
+constraint, written by a human in the folder's `Spec.lean`. The folder's starting point becomes the golden, and
+the folder's `GoldenCircuitProof.lean` must prove `GoldenCircuitProof.implements` against the golden as
+translated here — once, at freeze; the slot keeps it (later proofs may import it). Candidates then prove
+`implements : Spec.Correct D<hash>_Circuit.machine` as in any slot.
+
 Spec layer (`add-spec NAME Spec.lean SpecProof.lean`): a nicer formulation `NAME.Correct`, admitted with
 `NAME.equiv : ∀ e, NAME.Correct e ↔ Spec.Correct e`. Append-only; earlier proofs stay valid because
 `Spec.Correct` never changes.
@@ -30,6 +36,8 @@ from spire.design_db.verify import VERIFICATION_SCHEMA, ProofFailed, ProofReject
 
 DEFAULT_LAKE_BUDGET_S = 600.0
 FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
+GOLDEN_PROOF = "GoldenCircuitProof"                    # contract slots: the starting point's proof, in lean/
+CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")   # contract slots: copied from the folder to the slot
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
 
 
@@ -89,14 +97,17 @@ def _check(workdir: Path, module: str, theorem: str, expected: str, err) -> Dict
 
 # --- registration capture + freeze -------------------------------------------------------------
 
-def golden_lean_capture(netlist, ports, clock: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+def golden_lean_capture(netlist, ports, clock: Optional[Dict[str, Any]] = None, *,
+                        state_addressing: bool = False) -> Optional[Dict[str, Any]]:
     """Called by register_slot: the golden's Lean circuit model, or None when the translator does not
-    cover it (the slot then cannot be Lean-gated). Clock/reset ports are not part of the model."""
+    cover it (the slot then cannot be Lean-gated). Clock/reset ports are not part of the model.
+    `state_addressing` adds `stateBits` / `flipBit` (a contract freeze whose folder asks for them)."""
     from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes, data_ports,
                                              is_sequential, netlist_to_lean)
     try:
         circuit = netlist_to_lean(netlist, options=LeanExportOptions(namespace="GoldenCircuit", source_name="golden",
-                                                                     ports=data_ports(ports, clock)))
+                                                                     ports=data_ports(ports, clock),
+                                                                     state_addressing=state_addressing))
     except (NotImplementedError, InterfaceMismatch, ValueError):
         return None
     return {"circuit": circuit, "sequential": is_sequential(netlist),
@@ -156,6 +167,111 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     return verification
 
 
+def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
+    """The parts of a benchmark folder that a contract freeze reads, and nothing else:
+
+    - `metadata.json`: `lean.dir` (the folder of the slot's Lean files), `lean.state_addressing` (optional, default
+      false: add `stateBits` / `flipBit` to the circuits) and `lean.starting_point_proof.theorem`
+      (`"GoldenCircuitProof.implements : <statement>"`);
+    - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
+    - `context/starting_point.py`, whose `build()` is the golden;
+    - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
+
+    The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
+    itself, and the proof has to build against that translation."""
+    from spire.design_db.lean.bridge import FINAL_THEOREM
+    folder = Path(folder).resolve()
+    meta_path = folder / "metadata.json"
+    if not meta_path.exists():
+        raise DesignDBError(f"{folder}: no metadata.json — not a benchmark folder")
+    lean = json.loads(meta_path.read_text()).get("lean") or {}
+    if not lean.get("dir"):
+        raise DesignDBError(f"{meta_path}: lean.dir is missing (the folder of the slot's Lean files)")
+    theorem = (lean.get("starting_point_proof") or {}).get("theorem", "")
+    name, sep, statement = theorem.partition(" : ")
+    if not sep or name.strip() != f"{GOLDEN_PROOF}.{FINAL_THEOREM}" or not statement.strip():
+        raise DesignDBError(f"{meta_path}: lean.starting_point_proof.theorem must read "
+                            f"'{GOLDEN_PROOF}.{FINAL_THEOREM} : <statement>', got {theorem!r}")
+    paths = {"Spec.lean": folder / lean["dir"] / "Spec.lean",
+             f"{GOLDEN_PROOF}.lean": folder / lean["dir"] / f"{GOLDEN_PROOF}.lean",
+             "starting_point.py": folder / "context" / "starting_point.py",
+             **{n: folder / n for n in CONTRACT_FILES}}
+    missing = [str(p.relative_to(folder)) for p in paths.values() if not p.exists()]
+    if missing:
+        raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
+    return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
+            "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
+
+
+def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
+                         lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False,
+                         keep_dir: Optional[Path] = None, db: Optional[str | Path] = None) -> Dict[str, Any]:
+    """Register and freeze a contract slot from a benchmark folder (see `read_contract_folder` for what is read).
+    The starting point becomes the golden; the folder's `Spec.lean` is the spec; its `GoldenCircuitProof.lean`
+    must prove the metadata's statement against the golden as translated here, with only allowed axioms. Everything
+    is checked before anything is written: on failure, or with `dry_run`, the DB is unchanged. Returns the
+    verification record plus `spec_key`; the caller seeds the golden (its evidence: the proof's axioms)."""
+    from spire.design_db.insert import _elaborate_python
+    from spire.design_db.keys import golden_and_key
+    from spire.design_db.lean.bridge import (FINAL_THEOREM, LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports,
+                                             interface_to_lean)
+    from spire.design_db.store import register_slot
+    src = read_contract_folder(folder)
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_ctr_") as td:
+        _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
+    net = info["netlist"]
+    _verilog, ports, key = golden_and_key(net)
+    d = DesignDB.open(db)
+    existing = d.read_json(d.slot_dir(key) / "verification.json", None)
+    if existing is not None and existing.get("method", "cec") != "cec":
+        raise DesignDBError(f"slot {key[:12]}… already has a frozen verification (immutable)")
+    clk, rst = getattr(net, "clk", None), getattr(net, "rst", None)
+    clock = {"clk": clk.name if clk is not None else None, "rst": rst.name if rst is not None else None}
+    capture = golden_lean_capture(net, ports, clock, state_addressing=src["state_addressing"])
+    if capture is None:
+        raise DesignDBError("the starting point is not translatable to Lean — this slot cannot be Lean-gated")
+    text = {n: p.read_text() for n, p in src["paths"].items()}
+    files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
+             "Interface.lean": interface_to_lean(data_ports(ports, clock)), "GoldenCircuit.lean": capture["circuit"],
+             "Spec.lean": text["Spec.lean"], f"{GOLDEN_PROOF}.lean": text[f"{GOLDEN_PROOF}.lean"]}
+    theorem = f"{GOLDEN_PROOF}.{FINAL_THEOREM}"
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
+        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
+        log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
+                     "the spec or the starting point's proof does not compile")
+        axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",
+                    "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
+                    "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
+                    "semantics_sha": _sha(files["SpireSemantics.lean"]),
+                    "structured_sha": _sha(files["Structured.lean"]),
+                    "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
+                    "state_addressing": src["state_addressing"],
+                    "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
+                               "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
+                    "author": author, "frozen": now_ts()}
+    if dry_run:
+        return {**verification, "spec_key": key, "dry_run": True, "log": log}
+    register_slot(net, db=db)
+    slot = d.slot_dir(key)
+    d.write_json(slot / "golden_lean.json", capture)              # the golden as frozen (with stateBits if asked)
+    record = {"theorem": theorem, "statement": src["statement"], "axioms": axioms, "author": author,
+              "admitted": verification["frozen"]}
+    tmp, final = slot / "lean.tmp", slot / "lean"
+    shutil.rmtree(tmp, ignore_errors=True)
+    _publish(tmp, {**files, f"{GOLDEN_PROOF}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"})
+    (tmp / "specs").mkdir()
+    shutil.rmtree(final, ignore_errors=True)
+    os.replace(tmp, final)
+    for n in CONTRACT_FILES:
+        (slot / n).unlink(missing_ok=True)
+    _publish(slot, {n: text[n] for n in CONTRACT_FILES})
+    if not (slot / "starting_point.py").exists():                 # seed_original stores it as the golden's source
+        d.atomic_write_text(slot / "starting_point.py", text["starting_point.py"])
+    d.write_json(slot / "verification.json", verification)
+    return {**verification, "spec_key": key}
+
+
 # --- context: everything a proof may import ------------------------------------------------------
 
 def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
@@ -164,6 +280,8 @@ def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
     if not all((lean / n).exists() for n in FROZEN):
         raise DesignDBError("slot has no frozen Lean oracle — run set-verification --lean first")
     files = {n: (lean / n).read_text() for n in FROZEN}
+    if (lean / f"{GOLDEN_PROOF}.lean").exists():                 # contract slots: the starting point's lemmas
+        files[f"{GOLDEN_PROOF}.lean"] = (lean / f"{GOLDEN_PROOF}.lean").read_text()
     for p in sorted((lean / "specs").glob("*.lean")):
         files[p.name] = p.read_text()
     for p in sorted((lean / "modules").glob("*.lean")):          # admitted library modules (add_lean_module)
@@ -283,6 +401,12 @@ def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = 
     return record
 
 
-def golden_evidence() -> Dict[str, Any]:
-    """The golden satisfies Spec by definition; seeding it stores no proof."""
-    return {"files": {}, "axioms": {}, "log": "golden: Spec.Correct holds by definition\n", "depends_on": []}
+def golden_evidence(d: Optional[DesignDB] = None, spec_key: Optional[str] = None) -> Dict[str, Any]:
+    """The golden's evidence when it is seeded; either way the seeded design stores no proof file. An equivalence
+    slot's golden satisfies Spec by definition. A contract slot's golden was proved at freeze
+    (`lean/GoldenCircuitProof.json`): its axioms are the evidence."""
+    record = d.read_json(d.slot_dir(spec_key) / "lean" / f"{GOLDEN_PROOF}.json", None) if d is not None else None
+    if record is None:
+        return {"files": {}, "axioms": {}, "log": "golden: Spec.Correct holds by definition\n", "depends_on": []}
+    return {"files": {}, "axioms": record["axioms"], "log": f"golden: {record['theorem']} checked at freeze\n",
+            "depends_on": [GOLDEN_PROOF], "proof": f"slot lean/{GOLDEN_PROOF}.lean (checked at freeze)"}

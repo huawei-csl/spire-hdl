@@ -287,3 +287,42 @@ tier's cycle-accurate semantics. Spec layers for sequential slots quantify over 
 
 Tested with a MAC accumulator (`acc' = clear ? 0 : (en ? acc + a·b : acc)`) against three rewrites:
 restructured logic (admitted), hi/lo register split (admitted), registered product (rejected).
+
+## Contract slots (spec = task + constraint)
+
+Trace equivalence forbids every change of timing. A **contract slot** instead states what a design must do,
+in a `Spec.lean` written by a human: a task (for example "at the first `done`, memory holds X·W, in every
+environment the protocol allows") plus a constraint (a credit limit, a response bound, …). Any schedule that
+meets it is admitted. The golden is then only the starting point and needs a proof like every later design.
+
+Such a slot is frozen from a benchmark folder, in one command that also registers it:
+
+```bash
+spire db set-verification --lean --from accel_contracts/c1_credit [--author A] [--budget S] [--check] [--workspace DIR]
+```
+
+It reads only these parts of the folder:
+
+| Part | Use |
+|---|---|
+| `metadata.json` → `lean.dir` | the folder holding the slot's Lean files, e.g. `lean/slot` |
+| `<lean.dir>/Spec.lean` | the spec, frozen as `lean/Spec.lean`; must define `Spec.Correct` |
+| `<lean.dir>/GoldenCircuitProof.lean` | the starting point's proof, frozen as `lean/GoldenCircuitProof.lean` |
+| `metadata.json` → `lean.starting_point_proof.theorem` | what that proof must prove: `"GoldenCircuitProof.implements : <statement>"` |
+| `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's translation |
+| `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
+| `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
+
+The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read. Spire translates the golden itself,
+and `GoldenCircuitProof.lean` must build against that translation, so a folder cannot slip in a different
+circuit. Checked before anything is written: `Spec`, `Structured` and `GoldenCircuitProof` build, and
+`GoldenCircuitProof.implements` has exactly the statement from the metadata with only allowed axioms. On
+failure, or with `--check`, the DB is unchanged.
+
+The slot then holds `lean/GoldenCircuitProof.lean` and its record `lean/GoldenCircuitProof.json` (statement,
+axioms) next to the usual frozen files; `verification.json` adds `golden_proof_sha`, `state_addressing` and
+`source` (folder, metadata hash, hashes of the copied files). Seeding stores the golden without a proof file;
+its evidence is the recorded axioms. Every workspace includes `GoldenCircuitProof.lean`, so a candidate's
+proof may `import GoldenCircuitProof` and reuse the starting point's lemmas. A candidate proves
+`implements : Spec.Correct D{hash}_Circuit.machine` as in any sequential slot (statements with further
+arguments are not supported yet).

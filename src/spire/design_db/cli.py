@@ -212,6 +212,10 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
     """Configure (and, for sim tiers, freeze) a slot's verification oracle — the method every
     later insert/verify for this slot is judged by. Fail-and-choose, never an auto-fallback."""
     from spire.design_db.verify import DEFAULT_CEC_BUDGET_S, VERIFICATION_SCHEMA
+    if args.from_folder is not None:
+        return _set_verification_from(args)
+    if args.slot is None:
+        raise DesignDBError("--slot is required (or --lean --from FOLDER, which registers the slot)")
     if args.check and args.stimulus is None and not args.lean:
         raise DesignDBError("--check requires --stimulus <file> or --lean (dry run, nothing frozen)")
     if args.workspace is not None and not args.lean:
@@ -270,6 +274,21 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
             sim_budget_s=args.budget if args.budget is not None else 300.0,
             stimulus_author=args.author, db=args.db)
     return _print_frozen(args, key, verification)
+
+
+def _set_verification_from(args: argparse.Namespace) -> int:
+    """`set-verification --lean --from FOLDER`: register and freeze a contract slot from a benchmark folder."""
+    if not args.lean or args.cec or args.auto or args.stimulus is not None or args.lean_sat:
+        raise DesignDBError("--from goes with --lean only")
+    if args.slot is not None:
+        raise DesignDBError("--from registers the slot from the folder's starting point; drop --slot")
+    from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_contract
+    _open(args.db, create=True)
+    verification = freeze_lean_contract(
+        args.from_folder, author=args.author, db=args.db, dry_run=args.check, keep_dir=_opt_path(args.workspace),
+        lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
+    verification.pop("log", None)
+    return _print_frozen(args, verification.pop("spec_key"), verification)
 
 
 def _print_frozen(args: argparse.Namespace, key: str, verification: dict) -> int:
@@ -340,8 +359,8 @@ def main(argv: Optional[list] = None) -> int:
                        help="choose (and, for sim tiers, freeze) a slot's verification oracle — "
                             "the method every later insert/verify is judged by (explicit; "
                             "no auto-fallback; combinational defaults to CEC at registration)")
-    _common(p); p.add_argument("--slot", required=True,
-                               help="manifest name, spec_key, or unique key prefix")
+    _common(p); p.add_argument("--slot", default=None,
+                               help="manifest name, spec_key, or unique key prefix (required unless --from)")
     p.add_argument("--cec", action="store_true", help="Tier-0 CEC (combinational only)")
     p.add_argument("--auto", action="store_true", help="freeze the Tier-1 auto sim harness")
     p.add_argument("--stimulus", default=None, metavar="FILE",
@@ -352,6 +371,12 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--lean", action="store_true",
                    help="freeze the Lean oracle: Spec = equivalence to the golden (model captured at registration); "
                         "add nicer, proven-equivalent specs later with `add-spec`")
+    p.add_argument("--from", default=None, metavar="FOLDER", dest="from_folder",
+                   help="with --lean: a contract slot from a benchmark folder — registers the slot "
+                        "(golden: context/starting_point.py, its build()) and freezes the folder's own spec. "
+                        "Reads only <lean.dir>/Spec.lean and GoldenCircuitProof.lean, which must prove "
+                        "lean.starting_point_proof.theorem (checked here, once); lean.state_addressing; and copies "
+                        "description.md, tb.sv, vectors.dat into the slot. lean.* are metadata.json entries")
     p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
                    help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "
                         "bv_decide template (kernel-checked SAT-as-CEC) — no proof authored or accepted; combinational")
