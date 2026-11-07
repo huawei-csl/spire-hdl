@@ -16,6 +16,7 @@ import pytest
 
 from spire.design_db import (DesignDB, ProofFailed, VerificationFailed, check_design, freeze_lean_contract,
                              insert_design, seed_original)
+from spire.design_db import TestbenchDisagrees as Disagrees   # a `Test…` name would be collected by pytest
 from spire.design_db.cli import main as cli
 from spire.design_db.lean.bridge import design_modules
 from spire.design_db.store import DesignDBError
@@ -62,7 +63,7 @@ end Spec
 
 GOLDEN_PROOF_BOUND = GOLDEN_PROOF.replace(
     'theorem implements : Spec.Correct GoldenCircuit.machine := fun s i j h => clear_empties s i j h',
-    'theorem implements : Spec.Correct 2 GoldenCircuit.machine := ⟨by decide, fun s i j h => clear_empties s i j h⟩')
+    'theorem implements : Spec.Correct 13 GoldenCircuit.machine := ⟨by decide, fun s i j h => clear_empties s i j h⟩')
 
 # C3-like: the spec names the circuit's register bits, which only a state-addressed translation provides
 SPEC_BITS = '''import SpireSemantics
@@ -124,7 +125,8 @@ COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', '
 
 def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
-                statement: str | None = None, state_addressing: bool | None = None) -> Path:
+                statement: str | None = None, state_addressing: bool | None = None,
+                checks: list | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -132,6 +134,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['statement'] = statement
     if state_addressing is not None:
         lean['state_addressing'] = state_addressing
+    if checks is not None:
+        lean['testbench_checks'] = checks
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -174,6 +178,10 @@ def provenance(slot: Path, design_id: str) -> dict:
     return json.loads((slot / 'designs' / design_id / 'provenance.json').read_text())['verification']
 
 
+def metrics(slot: Path, design_id: str) -> dict:
+    return json.loads((slot / 'designs' / design_id / 'metrics.json').read_text())
+
+
 def test_contract_slot_from_a_folder(tmp_path):
     folder = make_folder(tmp_path / 'mac_clear'); db = tmp_path / 'db'
     assert cli(['db', 'set-verification', '--db', str(db), '--lean', '--from', str(folder), '--check']) == 0
@@ -206,6 +214,9 @@ def test_contract_slot_from_a_folder(tmp_path):
     circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
     r = insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof), db=db)
     assert not r.deduped                                                  # not trace-equivalent, but meets the contract
+    tb = metrics(slot, r.design_id)['testbench']                          # the testbench ran after the proof
+    assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max'], tb['checks']) == (30, 4, 7.5, 9, {})
+    assert metrics(slot, seed.name)['testbench']['cycles'] == 30          # and on the golden at seeding
 
 
 @pytest.mark.parametrize('proof, match', [
@@ -235,48 +246,66 @@ def test_folder_checks_come_before_any_build(tmp_path):
     with pytest.raises(DesignDBError, match="does not have the slot's shape"):     # the golden must fit the shape
         freeze_lean_contract(make_folder(tmp_path / 'i', statement='Spec.Correct <WORST_CYCLES> <Circuit>.machine'),
                              db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='testbench_checks entry'):                 # -G overrides only
+        freeze_lean_contract(make_folder(tmp_path / 'j', checks=[{'name': 'x', 'args': ['-CFLAGS=-O0']}]),
+                             db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='not constants of the statement'):
+        freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
+                             db=tmp_path / 'db')
 
 
 def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     shape = 'Spec.Correct <WORST_CYCLES> <Circuit>.machine'
+    checks = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]   # longest run: 13 cycles
     folder = make_folder(tmp_path / 'bound', spec=SPEC_BOUND, proof=GOLDEN_PROOF_BOUND, statement=shape,
-                         theorem='GoldenCircuitProof.implements : Spec.Correct 2 GoldenCircuit.machine')
+                         theorem='GoldenCircuitProof.implements : Spec.Correct 13 GoldenCircuit.machine', checks=checks)
     db = tmp_path / 'db'
     v = freeze_lean_contract(folder, db=db); key = v['spec_key']
     seed_original(key, db=db)                                                          # the CLI seeds on its own
     slot = DesignDB.open(db).slot_dir(key)
-    assert v['statement'] == shape
-    assert json.loads((slot / 'lean' / 'GoldenCircuitProof.json').read_text())['declared'] == {'WORST_CYCLES': 2}
+    assert v['statement'] == shape and v['testbench_checks'] == checks
+    assert json.loads((slot / 'lean' / 'GoldenCircuitProof.json').read_text())['declared'] == {'WORST_CYCLES': 13}
     [seed] = (slot / 'designs').glob('original:*')
-    assert provenance(slot, seed.name)['statement'] == 'Spec.Correct 2 GoldenCircuit.machine'
-    assert provenance(slot, seed.name)['declared'] == {'WORST_CYCLES': 2}
+    assert provenance(slot, seed.name)['statement'] == 'Spec.Correct 13 GoldenCircuit.machine'
+    assert provenance(slot, seed.name)['declared'] == {'WORST_CYCLES': 13}
+    assert metrics(slot, seed.name)['testbench']['checks']['adversary'] == {
+        'args': ['-GENV=2'], 'cycles_max': 13, 'limit': 13, 'pass': True}
 
-    def design(name, constants=''):
-        f = tmp_path / f'{name}.py'; f.write_text(design_text('retimed', constants)); return f
+    def design(value=None):
+        f = tmp_path / f'retimed_{value}.py'
+        f.write_text(design_text('retimed', '' if value is None else f'WORST_CYCLES = {value}\n')); return f
+
+    def modules(value):
+        """The D<hash> names a workspace hands out: they depend on the declared value (step 5c)."""
+        with pytest.raises(VerificationFailed, match=rf'Spec\.Correct {value} D[0-9a-f]{{10}}_Circuit\.machine') as e:
+            check_design(key, design(value), workdir=tmp_path / f'ws{value}', db=db)
+        return design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+
     with pytest.raises(VerificationFailed, match='must declare WORST_CYCLES'):         # before any build
-        check_design(key, design('undeclared'), workdir=tmp_path / 'ws0', db=db)
-    with pytest.raises(VerificationFailed, match=r'Spec\.Correct 3 D[0-9a-f]{10}_Circuit\.machine') as e:
-        check_design(key, design('three', 'WORST_CYCLES = 3\n'), workdir=tmp_path / 'ws', db=db)
-    circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+        check_design(key, design(), workdir=tmp_path / 'ws', db=db)
     with pytest.raises(ProofFailed):                                                   # 0 cycles cannot be proved
-        insert_design(key, design('zero', 'WORST_CYCLES = 0\n'), source='x', db=db,
-                      proof=candidate_proof(circuit, proof, bound=0))
-    r = insert_design(key, design('three', 'WORST_CYCLES = 3\n'), source='agent:rtl-lean-proof', db=db,
-                      proof=candidate_proof(circuit, proof, bound=3))
-    assert provenance(slot, r.design_id)['statement'] == f'Spec.Correct 3 {circuit}.machine'
-    assert provenance(slot, r.design_id)['declared'] == {'WORST_CYCLES': 3}
+        insert_design(key, design(0), source='x', db=db, proof=candidate_proof(*modules(0), bound=0))
+    with pytest.raises(Disagrees, match="check 'adversary'.*longest run 13 cycles, limit 3"):
+        insert_design(key, design(3), source='x', db=db, proof=candidate_proof(*modules(3), bound=3))
+    circuit, proof = modules(13)
+    r = insert_design(key, design(13), source='agent:rtl-lean-proof', db=db, proof=candidate_proof(circuit, proof, 13))
+    assert provenance(slot, r.design_id)['statement'] == f'Spec.Correct 13 {circuit}.machine'
+    assert provenance(slot, r.design_id)['declared'] == {'WORST_CYCLES': 13}
+    tb = metrics(slot, r.design_id)['testbench']
+    assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max']) == (30, 4, 7.5, 9)   # frozen default
+    assert tb['checks']['adversary']['pass'] and tb['checks']['adversary']['limit'] == 13
+    errors = [json.loads(line).get('error') for line in (slot / 'gate_log.jsonl').read_text().splitlines()]
+    assert 'TestbenchDisagrees' in errors and 'ProofFailed' in errors
+
     # the same circuit with another bound is another claim: gated under new D<hash> names and stored on its own
-    with pytest.raises(VerificationFailed, match=r'Spec\.Correct 5 D[0-9a-f]{10}_Circuit\.machine') as e:
-        check_design(key, design('five', 'WORST_CYCLES = 5\n'), workdir=tmp_path / 'ws5', db=db)
-    circuit5, proof5 = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
-    r5 = insert_design(key, design('five', 'WORST_CYCLES = 5\n'), source='agent:rtl-lean-proof', db=db,
-                       proof=candidate_proof(circuit5, proof5, bound=5))
-    assert circuit5 != circuit and not r5.deduped and r5.design_id != r.design_id
-    full = [json.loads((slot / 'designs' / i / 'provenance.json').read_text()) for i in (r.design_id, r5.design_id)]
+    r20 = insert_design(key, design(20), source='agent:rtl-lean-proof', db=db,
+                        proof=candidate_proof(*modules(20), bound=20))
+    assert not r20.deduped and r20.design_id != r.design_id
+    full = [json.loads((slot / 'designs' / i / 'provenance.json').read_text()) for i in (r.design_id, r20.design_id)]
     assert full[0]['struct_hash'] == full[1]['struct_hash'] and full[0]['design_key'] != full[1]['design_key']
-    again = insert_design(key, design('three', 'WORST_CYCLES = 3\n'), source='y', db=db, proof='unused')
+    again = insert_design(key, design(13), source='y', db=db, proof='unused')
     assert again.deduped and again.design_id == r.design_id                          # the same claim is a duplicate
-    golden = tmp_path / 'golden2.py'; golden.write_text(design_text('golden', 'WORST_CYCLES = 2\n'))
+    golden = tmp_path / 'golden13.py'; golden.write_text(design_text('golden', 'WORST_CYCLES = 13\n'))
     assert insert_design(key, golden, source='z', db=db, proof='unused').design_id == seed.name   # the golden's claim
 
 
@@ -303,3 +332,24 @@ def test_state_addressing_gives_every_circuit_its_register_bits(tmp_path):
              f'  ⟨by simp [{c}.stateBits], fun s => by simp [{c}.flipBit, {c}.stateBits]⟩\nend {p}\n')
     r = insert_design(v['spec_key'], retimed, source='agent:rtl-lean-proof', proof=proof, db=tmp_path / 'db')
     assert provenance(slot, r.design_id)['statement'] == f'Spec.Correct {c}.machine {c}.stateBits {c}.flipBit'
+
+
+def test_a_proven_design_that_fails_the_testbench_is_rejected(tmp_path):
+    """STRICT also checks one product right after the clear, which the contract does not require: the retimed MAC
+    has a valid proof but fails it. The gate rejects it as a disagreement between proof and testbench; the
+    starting point passes, and a starting point failing a check refuses the slot."""
+    strict = [{'name': 'strict', 'args': ['-GSTRICT=1']}]
+    v = freeze_lean_contract(make_folder(tmp_path / 'strict', checks=strict), db=tmp_path / 'db')
+    key, slot = v['spec_key'], DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
+    retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    with pytest.raises(VerificationFailed, match='no proof given') as e:
+        check_design(key, retimed, workdir=tmp_path / 'ws', db=tmp_path / 'db')
+    circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+    with pytest.raises(Disagrees, match="proof and testbench disagree.*check 'strict'"):
+        insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof),
+                      db=tmp_path / 'db')
+    assert not list((slot / 'designs').iterdir())
+    tight = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': 12}]
+    with pytest.raises(DesignDBError, match="the starting point fails the slot's testbench check 'adversary'"):
+        freeze_lean_contract(make_folder(tmp_path / 'tight', checks=tight), db=tmp_path / 'db2')
+    assert slots(tmp_path / 'db2') == []
