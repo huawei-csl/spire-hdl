@@ -398,7 +398,7 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     result = {"verdict": "PASS", "method": method}
     if evidence:
         result["axioms"] = evidence["axioms"]
-        if evidence.get("declared"):
+        if evidence.get("declared") is not None:
             result["statement"], result["declared"] = evidence["statement"], evidence["declared"]
     if workdir is not None:
         result["workspace"] = str(workdir)
@@ -509,7 +509,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             (tmp_dir / "lean" / "axioms.json").write_text(_json(evidence["axioms"]))
             (tmp_dir / "lean" / "build.log").write_text(evidence["log"])
             prov["verification"]["depends_on"] = evidence["depends_on"]
-            if evidence.get("declared"):      # contract slots: the statement proved, with the values it claims
+            if evidence.get("declared") is not None:   # contract slots: the statement proved, the values it claims
                 prov["verification"]["statement"] = evidence["statement"]
                 prov["verification"]["declared"] = evidence["declared"]
             proofs = [n for n in evidence["files"] if n.endswith("Proof.lean")]

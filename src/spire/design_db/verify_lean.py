@@ -410,7 +410,7 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     shape = verification.get("statement")                           # contract slots: the frozen shape
     statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
         final_statement(circuit_mod, sequential=_sequential(spec))
-    declared = {n: (constants or {})[n] for n in shape_constants(shape)} if shape else {}
+    declared = {n: (constants or {})[n] for n in shape_constants(shape)} if shape else None   # contract slots only
     files = {f"{circuit_mod}.lean": circuit}
     if auto:
         if proof is not None:
