@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import VerificationError, VerificationFailed
@@ -251,6 +251,48 @@ def _parse_summary(out: str) -> Tuple[int, int, bool]:
         raise VerificationError("simulation produced no TB_SUMMARY:\n" + out[-800:])
     total, errors = int(m.group(1)), int(m.group(2))
     return total, errors, errors == 0 and "PASS" in out
+
+
+# --- contract slots: the folder's own testbench -----------------------------------------------
+
+# The vanilla RTLScout flow's Verilator flags (rtlscout/correctness.py): the same cycle counts as in the agent image.
+_TB_FLAGS = ["--sv", "-Wall", "-Wno-DECLFILENAME", "-Wno-WIDTHEXPAND", "-Wno-UNUSEDSIGNAL", "--Wno-EOFNEWLINE",
+             "-Wno-BLKSEQ", "-Wno-fatal", "--timescale", "1ns/10ps"]
+TB_PARAM = re.compile(r"-G[A-Za-z_][A-Za-z0-9_]*=[0-9]+")          # the only arguments a check may pass
+_TB_COUNT = re.compile(r"^TB_(CYCLES|READS|WRITES) total=(\d+)", re.M)
+_TB_RUNSTATS = re.compile(r"^TB_RUNSTATS runs=(\d+) mean=([0-9.]+) max=(\d+)", re.M)
+
+
+def run_contract_tb(tb_dir: Path, design_v: Path, workdir: Path, *, args: Sequence[str] = (),
+                    budget_s: float = DEFAULT_SIM_BUDGET_S) -> Dict[str, Any]:
+    """Run a contract slot's testbench (`tb.sv` + `vectors.dat` in `tb_dir`, `module tb` instantiating the task's
+    module) on a design, with the vanilla flow's Verilator flags; `args` are `-G<param>=<int>` overrides only.
+    Returns {pass, cycles (TB_CYCLES), reads, writes, runs, cycles_mean, cycles_max (TB_RUNSTATS), log}; a count the
+    testbench does not print is None. The verdict is TB_SUMMARY with no errors and PASS."""
+    if shutil.which("verilator") is None:
+        raise VerificationError("verilator not found on PATH — a contract slot's gate runs the slot's testbench")
+    bad = [a for a in args if not TB_PARAM.fullmatch(a)]
+    if bad:
+        raise VerificationError(f"testbench arguments must be -G<param>=<int> overrides, got {bad}")
+    workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
+    for name in ("tb.sv", "vectors.dat"):
+        shutil.copyfile(Path(tb_dir) / name, workdir / name)
+    shutil.copyfile(design_v, workdir / "design.v")
+    build = _sub(["verilator", "--binary", "--top-module", "tb", "-o", "simv", *_TB_FLAGS, *args, "design.v", "tb.sv"],
+                 workdir, budget_s, "verilator build")
+    if build.returncode != 0:
+        raise VerificationFailed("the slot's testbench does not build with this design (module name and ports as in "
+                                 "the task):\n" + (build.stdout + build.stderr)[-800:])
+    run = _sub([str(workdir / "obj_dir" / "simv")], workdir, budget_s, "testbench")
+    out = run.stdout + run.stderr
+    if run.returncode != 0 and "TB_SUMMARY" not in out:
+        raise VerificationError(f"testbench crashed (rc={run.returncode}):\n" + (out[-800:] or "(no output)"))
+    _total, _errors, ok = _parse_summary(out)
+    counts = {k.lower(): int(v) for k, v in _TB_COUNT.findall(out)}
+    stats = _TB_RUNSTATS.search(out)
+    return {"pass": ok, "cycles": counts.get("cycles"), "reads": counts.get("reads"), "writes": counts.get("writes"),
+            "runs": int(stats.group(1)) if stats else None, "cycles_mean": float(stats.group(2)) if stats else None,
+            "cycles_max": int(stats.group(3)) if stats else None, "log": out[-1500:]}
 
 
 # --- freeze + gate check --------------------------------------------------------------------

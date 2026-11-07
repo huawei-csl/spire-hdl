@@ -311,6 +311,7 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.starting_point_proof.theorem` | what that proof must prove: `"GoldenCircuitProof.implements : <statement>"` |
 | `metadata.json` → `lean.statement` | optional; the shape of every candidate's statement, default `Spec.Correct <Circuit>.machine` (`.eval` if combinational) |
 | `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's and every candidate's translation |
+| `metadata.json` → `lean.testbench_checks` | optional; extra testbench runs, see *The testbench* below |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -346,3 +347,21 @@ Deduplication covers the claim: in such a slot a design's key is its structure p
 the statement's constants. The same circuit with another value is gated and stored as a design of its own (its own
 `D{hash}` names, so changing the value renames the modules the proof refers to); the same circuit with the same value
 is a duplicate. `provenance.json` keeps `struct_hash` (the circuit) and adds `design_key` (circuit + claim).
+
+**The testbench.** After a passing proof, in `insert` and `verify`, and for the golden at freeze and at seeding,
+the gate runs the slot's `tb.sv` (+ `vectors.dat`) on the design with Verilator, using the vanilla RTLScout flow's
+flags (so the cycles match the agent image's). The testbench follows the rtlscout contract: `module tb`
+instantiates the task's module, prints `TB_CYCLES total=…` (optionally `TB_READS`, `TB_WRITES`,
+`TB_RUNSTATS runs=… mean=… max=…`), `TB_SUMMARY total=… errors=…` and `PASS`. Its frozen defaults give the
+cycles, stored in `metrics.json` as a `testbench` block (`cycles`, `reads`, `writes`, `runs`, `cycles_mean`,
+`cycles_max`, `checks`; not a measurement system, so selection ignores it until a cost uses it). Each entry of
+`lean.testbench_checks` reruns it with `-G<param>=<int>` overrides and, with `max_cycles` (a number or a statement
+constant), holds the longest run to that limit:
+
+```json
+"testbench_checks": [{"name": "adversary", "args": ["-GENV=2"], "max_cycles": "<WORST_CYCLES>"}]
+```
+
+The proof covers every environment and the testbench samples some, so a proven design that fails the testbench
+or a check points at the spec, the translation or the testbench: it is rejected as `TestbenchDisagrees` and logged
+as such. At freeze the same failure on the starting point refuses the slot. Requires `verilator` on PATH.

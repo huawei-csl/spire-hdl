@@ -10,6 +10,9 @@ the folder's `GoldenCircuitProof.lean` must prove `GoldenCircuitProof.implements
 translated here — once, at freeze; the slot keeps it (later proofs may import it). The folder also fixes the
 statement's shape, e.g. `Spec.Correct <WORST_CYCLES> <Circuit>.machine`: `<Circuit>` is the candidate's circuit
 module, `<NAME>` a whole-number constant its design.py declares (the bound it claims and is charged for).
+After a passing proof the gate also runs the slot's testbench (`tb.sv`, copied from the folder): its frozen
+defaults give the cycles the cost uses, and the folder's checks (e.g. C2's adversary within `<WORST_CYCLES>`) must
+hold; a proven design that fails it is rejected as TestbenchDisagrees.
 
 Spec layer (`add-spec NAME Spec.lean SpecProof.lean`): a nicer formulation `NAME.Correct`, admitted with
 `NAME.equiv : ∀ e, NAME.Correct e ↔ Spec.Correct e`. Append-only; earlier proofs stay valid because
@@ -33,7 +36,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
-from spire.design_db.verify import VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, VerificationFailed
+from spire.design_db.verify import (VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, TestbenchDisagrees,
+                                    VerificationFailed)
 
 DEFAULT_LAKE_BUDGET_S = 600.0
 FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
@@ -218,7 +222,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     - `metadata.json`: `lean.dir` (the folder of the slot's Lean files), `lean.state_addressing` (optional, default
       false: add `stateBits` / `flipBit` to the circuits), `lean.statement` (optional, the shape of every
       candidate's statement, default `Spec.Correct <Circuit>.machine`, `.eval` if combinational) and
-      `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`);
+      `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`) and
+      `lean.testbench_checks` (optional: extra testbench runs, `{"name", "args": ["-G<param>=<int>", …],
+      "max_cycles": <int> | "<NAME>"}`, the longest run held to the limit; without max_cycles the run must pass);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -248,7 +254,67 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     shape = lean.get("statement")
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
+            "checks": _testbench_checks(lean.get("testbench_checks") or [], meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
+
+
+def _testbench_checks(checks: Any, where: Path) -> List[Dict[str, Any]]:
+    """Validate `lean.testbench_checks`: a list of {name, args (-G overrides), max_cycles (optional)}."""
+    from spire.design_db.verify_sim import TB_PARAM
+    out = []
+    for c in checks if isinstance(checks, list) else [None]:
+        ok = (isinstance(c, dict) and set(c) <= {"name", "args", "max_cycles"} and isinstance(c.get("name"), str)
+              and re.fullmatch(r"[a-z][a-z0-9_]*", c["name"]) is not None and isinstance(c.get("args"), list)
+              and all(isinstance(a, str) and TB_PARAM.fullmatch(a) for a in c["args"])
+              and ("max_cycles" not in c or (isinstance(c["max_cycles"], int) and c["max_cycles"] >= 0)
+                   or (isinstance(c["max_cycles"], str) and re.fullmatch(r"<[A-Z][A-Z0-9_]*>", c["max_cycles"]))))
+        if not ok:
+            raise DesignDBError(f"{where}: lean.testbench_checks entry {c!r}: expected "
+                                '{"name": "adversary", "args": ["-GENV=2"], "max_cycles": 1000 | "<WORST_CYCLES>"}')
+        out.append({k: c[k] for k in ("name", "args", "max_cycles") if k in c})
+    if len({c["name"] for c in out}) != len(out):
+        raise DesignDBError(f"{where}: lean.testbench_checks names must be distinct")
+    return out
+
+
+def run_testbench(tb_dir: Path, design_v: Path, workdir: Path, *, checks: Sequence[Dict[str, Any]],
+                  declared: Dict[str, int], err=TestbenchDisagrees, what: str = "the design",
+                  budget_s: Optional[float] = None) -> Dict[str, Any]:
+    """The contract testbench on one design: its frozen defaults (the cycles the cost uses), then every check with
+    its overrides and limit (`<NAME>` → the design's declared value). Raises `err` on a failure; returns the
+    `metrics.json` testbench block: cycles, reads, writes, runs, cycles_mean, cycles_max, checks."""
+    from spire.design_db.verify_sim import DEFAULT_SIM_BUDGET_S, run_contract_tb
+    budget = budget_s if budget_s is not None else DEFAULT_SIM_BUDGET_S
+    base = run_contract_tb(tb_dir, design_v, workdir / "tb", budget_s=budget)
+    if not base["pass"]:
+        raise err(f"{what} fails the slot's testbench (frozen settings):\n{base['log']}")
+    block = {k: base[k] for k in ("cycles", "reads", "writes", "runs", "cycles_mean", "cycles_max")}
+    block["checks"] = {}
+    for c in checks:
+        limit = c.get("max_cycles")
+        if isinstance(limit, str):
+            limit = declared[limit[1:-1]]
+        r = run_contract_tb(tb_dir, design_v, workdir / f"tb_{c['name']}", args=c["args"], budget_s=budget)
+        ok = r["pass"] and (limit is None or (r["cycles_max"] is not None and r["cycles_max"] <= limit))
+        block["checks"][c["name"]] = {"args": c["args"], "cycles_max": r["cycles_max"], "limit": limit, "pass": ok}
+        if not ok:
+            raise err(f"{what} fails the slot's testbench check {c['name']!r} ({' '.join(c['args'])}): "
+                      + (f"longest run {r['cycles_max']} cycles, limit {limit}" if r["pass"] else "FAIL")
+                      + f"\n{r['log']}")
+    return block
+
+
+def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *,
+                       declared: Dict[str, int]) -> Optional[Dict[str, Any]]:
+    """The gate's testbench stage, after a passing proof (and for the golden at seeding): None for every slot that
+    is not a contract slot; else `run_testbench` against the slot's tb.sv and frozen checks. A failure here means the
+    proof and the testbench disagree (TestbenchDisagrees)."""
+    slot = d.slot_dir(spec_key)
+    verification = d.read_json(slot / "verification.json", {})
+    if not verification.get("source") or not (slot / "tb.sv").exists():
+        return None
+    return run_testbench(slot, design_v, workdir, checks=verification.get("testbench_checks") or [],
+                         declared=declared, what="the proven design (proof and testbench disagree)")
 
 
 def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
@@ -268,7 +334,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_ctr_") as td:
         _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
     net = info["netlist"]
-    _verilog, ports, key = golden_and_key(net)
+    golden_verilog, ports, key = golden_and_key(net)
     d = DesignDB.open(db)
     existing = d.read_json(d.slot_dir(key) / "verification.json", None)
     if existing is not None and existing.get("method", "cec") != "cec":
@@ -280,6 +346,10 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         raise DesignDBError("the starting point is not translatable to Lean — this slot cannot be Lean-gated")
     shape = src["shape"] or f"Spec.Correct <Circuit>.{'machine' if capture['sequential'] else 'eval'}"
     declared = _shape_values(shape, src["statement"])              # e.g. the starting point's WORST_CYCLES
+    unknown = [c["max_cycles"] for c in src["checks"]
+               if isinstance(c.get("max_cycles"), str) and c["max_cycles"][1:-1] not in declared]
+    if unknown:
+        raise DesignDBError(f"lean.testbench_checks limits {unknown} are not constants of the statement {shape!r}")
     text = {n: p.read_text() for n, p in src["paths"].items()}
     files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
              "Interface.lean": interface_to_lean(data_ports(ports, clock)), "GoldenCircuit.lean": capture["circuit"],
@@ -290,6 +360,9 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
                      "the spec or the starting point's proof does not compile")
         axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
+        golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
+        run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
+                      what="the starting point", budget_s=None)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
@@ -297,6 +370,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "structured_sha": _sha(files["Structured.lean"]),
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
                     "statement": shape, "state_addressing": src["state_addressing"],
+                    "testbench_checks": src["checks"],
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
                     "author": author, "frozen": now_ts()}

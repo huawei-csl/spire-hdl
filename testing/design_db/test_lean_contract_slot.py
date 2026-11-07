@@ -3,10 +3,12 @@ folder and freezes the folder's own spec instead of golden equivalence. Here, ov
 lean_matmul_helper: "a cycle with clear high leaves y = 0 in the next cycle". The starting point's proof is checked
 once, at freeze; the retimed MAC, which is not trace-equivalent to the golden, is admitted because it meets the
 contract. Variants: a bound the design declares in its statement (C2-like), and the circuit's register bits
-(C3-like, state addressing). Requires `lake` (marked `lean`, CI deselects it)."""
+(C3-like, state addressing). After the proof the gate runs the slot's testbench (TB below). Requires `lake` (marked
+`lean`, CI deselects it) and `verilator`."""
 from __future__ import annotations
 import json
 import re
+import shutil
 import sys
 from pathlib import Path
 
@@ -18,7 +20,8 @@ from spire.design_db.cli import main as cli
 from spire.design_db.lean.bridge import design_modules
 from spire.design_db.store import DesignDBError
 
-pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
+pytestmark = [pytest.mark.lean,  # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
+              pytest.mark.skipif(shutil.which('verilator') is None, reason='contract slots run their testbench')]
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
@@ -81,8 +84,42 @@ theorem implements : Spec.Correct GoldenCircuit.machine GoldenCircuit.stateBits 
 end GoldenCircuitProof
 '''
 
-COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', 'tb.sv': 'module tb; endmodule\n',
-          'vectors.dat': '0 1\n'}
+# The slot's testbench, in the rtlscout contract (TB_CYCLES, TB_RUNSTATS, TB_SUMMARY, PASS): per run, reset, accumulate
+# for K cycles, clear, and check y = 0 in the cycle after the clear; a run takes K + 2 cycles, K = 4 + run (ENV = 1,
+# the frozen default) or 8 + run (ENV = 2). STRICT = 1 also checks that one product after the clear lands in y one
+# cycle later: the golden does, the retimed MAC (product registered first) does not, and the contract allows both.
+TB = """module tb #(parameter int ENV = 1, parameter int STRICT = 0, parameter int RUNS = 4);
+  logic clk = 0, rst = 1, en = 0, clear = 0;
+  logic signed [7:0] a = 0, b = 0;
+  wire signed [23:0] y;
+  mac dut (.clk(clk), .rst(rst), .a(a), .b(b), .en(en), .clear(clear), .y(y));
+  always #5 clk = ~clk;
+  int total = 0, errors = 0, checks = 0, longest = 0;
+  initial begin
+    for (int r = 0; r < RUNS; r++) begin
+      int k, c;
+      k = (ENV == 2 ? 8 : 4) + r; c = 0;
+      rst = 1; @(negedge clk); rst = 0;
+      for (int j = 0; j < k; j++) begin a = 8'(j + 1); b = 8'(r + 2); en = 1; @(negedge clk); c++; end
+      en = 0; clear = 1; @(negedge clk); c++;
+      clear = 0; checks++; if (y !== 24'sd0) errors++;
+      if (STRICT != 0) begin
+        a = 8'sd3; b = 8'sd5; en = 1; @(negedge clk); en = 0;
+        checks++; if (y !== 24'sd15) errors++;
+      end
+      @(negedge clk); c++;
+      total += c; if (c > longest) longest = c;
+    end
+    $display("TB_CYCLES total=%0d", total);
+    $display("TB_RUNSTATS runs=%0d mean=%0.2f max=%0d", RUNS, real'(total) / RUNS, longest);
+    $display("TB_SUMMARY total=%0d errors=%0d", checks, errors);
+    if (errors == 0) $display("PASS"); else $display("FAIL");
+    $finish;
+  end
+endmodule
+"""
+
+COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', 'tb.sv': TB, 'vectors.dat': '0 1\n'}
 
 
 def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
@@ -105,8 +142,9 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
 
 
 def design_text(name: str, constants: str = '') -> str:
+    """A design file for one MAC variant, its module named `mac` as the testbench expects."""
     return (f'import sys\nsys.path.insert(0, {str(HERE)!r})\nfrom lean_matmul_helper import mac_components\n'
-            f'{constants}def build():\n    return mac_components()[{name!r}]()\n')
+            f'{constants}def build():\n    net = mac_components()[{name!r}]()\n    net.name = "mac"\n    return net\n')
 
 
 def candidate_proof(circuit: str, proof: str, bound: int | None = None) -> str:

@@ -46,6 +46,12 @@ class ProofRejected(VerificationFailed):
     """Lean tier: the proof built but does not establish the spec, or uses disallowed axioms."""
 
 
+class TestbenchDisagrees(VerificationFailed):
+    """Contract slots: the proof passed, but the slot's own testbench fails the design or one of its checks. The proof
+    covers every environment and the testbench samples some, so this points at the spec, the translation or the
+    testbench, not at the design; the design is rejected and the disagreement is logged as such."""
+
+
 class SpecRejected(VerificationError):
     """Lean tier: a spec layer's `equiv` proof does not build or does not establish equivalence to Spec."""
 

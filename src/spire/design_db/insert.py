@@ -331,19 +331,28 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
         from spire.design_db.verify_lean import golden_evidence, run_lean_gate
         auto = method == "lean-sat"
         if _is_golden(d, spec_key, design_v, netlist):
-            return golden_evidence(d, spec_key)          # by definition, or proved at a contract freeze
+            evidence = golden_evidence(d, spec_key)       # by definition, or proved at a contract freeze
+            return _with_testbench(d, spec_key, design_v, tdir, evidence)
         if netlist is None:
             raise VerificationFailed("Lean-gated slots accept spire-native designs only "
                                      "(.py defining build(), Component or Netlist)")
         if not auto and proof is None and lean_workdir is None:
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
-        return run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
-                             budget_s=budget, auto=auto, constants=constants, db=db)
+        evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
+                                 budget_s=budget, auto=auto, constants=constants, db=db)
+        return _with_testbench(d, spec_key, design_v, tdir, evidence)
     else:
         from spire.design_db.verify_sim import run_frozen_tb
         run_frozen_tb(spec_key, design_v, tdir / "sim", db=db, budget_s=budget)
     return None
+
+
+def _with_testbench(d: DesignDB, spec_key: str, design_v: Path, tdir: Path, evidence: Dict[str, Any]) -> Dict[str, Any]:
+    """Contract slots: after the proof, the slot's testbench (cycles for the cost, checks); TestbenchDisagrees."""
+    from spire.design_db.verify_lean import contract_testbench
+    block = contract_testbench(d, spec_key, design_v, tdir / "testbench", declared=evidence.get("declared") or {})
+    return {**evidence, "testbench": block} if block is not None else evidence
 
 
 def _bump_rediscovery(d: DesignDB, slot: Path, design_id: str) -> None:
@@ -423,6 +432,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
         result["axioms"] = evidence["axioms"]
         if evidence.get("declared") is not None:
             result["statement"], result["declared"] = evidence["statement"], evidence["declared"]
+        if evidence.get("testbench") is not None:
+            result["testbench"] = evidence["testbench"]
     if workdir is not None:
         result["workspace"] = str(workdir)
     return result
@@ -503,6 +514,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                 "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}}
         except Exception as exc:  # metric enrichment must never block a correct insert
             metrics["notes"] = f"transistor estimate unavailable: {exc}"
+        if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
+            metrics["testbench"] = evidence["testbench"]          # area): selection ignores it until a cost uses it
 
         design_id = f"{source}:{design_key[:10]}"
         final_dir = slot / "designs" / design_id
