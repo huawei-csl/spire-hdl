@@ -183,7 +183,7 @@ Decorator arguments:
 
 | Argument | Meaning |
 |---|---|
-| `objective=` | Objective to minimize: `area`, `delay`, `adp`, `edap`, or a combinator. |
+| `objective=` | Objective to minimize: `area`, `delay`, `adp`, `edap`, `arp`, `warp`, or a combinator. |
 | `metric=` | Measurement system to use, such as `aig`, `transistors`, or `asap7`. |
 | `pin=` | Exact `design_id` to splice. Missing pins raise. |
 | `fill=` | Optional miss hook. Called once, then selection is retried. |
@@ -366,9 +366,13 @@ pick_design(key, pin="spire:1a2b3c4d5e")
 pareto_front(key)
 ```
 
-Built-in objective axes are `area`, `delay`, `adp`, and `edap`. `adp` is derived as
+Built-in objective axes are `area`, `delay`, `adp`, `edap`, `arp` and `warp`. `adp` is derived as
 `area * delay` when a metric system maps `area` and `delay` but not `adp`. Other axes are available
-only when the metric system defines them.
+only when the metric system defines them. `arp` and `warp` are for task-level (contract) slots:
+`area * cycles * delay`, with the area and delay of the metric system and the cycles the gate recorded
+for the design, not per system: `arp` the testbench's mean cycles per run (`testbench.cycles_mean`),
+`warp` the worst-case cycles (`worst_cycles.value`, the design's proved `WORST_CYCLES` in a Lean slot).
+A design without those cycles is not eligible for the objective.
 
 ### Metric systems
 

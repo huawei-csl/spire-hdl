@@ -3,7 +3,11 @@
 Selection never generates anything: it reads the metric vectors the insert gate stamped and picks a
 ``design_id``. The measurement system (``metric``) resolves deterministically when not given:
 technology PPA (once ``db score`` ran) → ``transistors`` → ``aig``. Objectives can be a plain metric
-name (``"area" | "delay" | "adp" | "edap"``, argmin) or one of the combinators below.
+name (``"area" | "delay" | "adp" | "edap" | "arp" | "warp"``, argmin) or one of the combinators below.
+
+``arp`` and ``warp`` are for task-level (contract) slots: area × cycles × delay, the area and delay of the measurement
+system, the cycles the gate recorded for the design (`design_cycles`): ``arp`` the testbench's mean cycles per run,
+``warp`` the worst-case cycles (proved in a Lean slot).
 """
 from __future__ import annotations
 
@@ -12,7 +16,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from spire.design_db.store import DesignDB, DesignDBError
 
-OBJECTIVES = ("area", "delay", "adp", "edap")
+OBJECTIVES = ("area", "delay", "adp", "edap", "arp", "warp")
+CYCLE_OBJECTIVES = ("arp", "warp")
 
 ObjectiveSpec = Union[str, "constrained", "weighted", "lexicographic"]
 
@@ -108,7 +113,21 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
         a = metric_value(metrics, "area", system)
         delay = metric_value(metrics, "delay", system)
         return a * delay if a is not None and delay is not None else None
+    if objective in CYCLE_OBJECTIVES:                        # derived: area · cycles · delay
+        a = metric_value(metrics, "area", system)
+        delay = metric_value(metrics, "delay", system)
+        cycles = design_cycles(metrics, objective)
+        return a * cycles * delay if None not in (a, delay, cycles) else None
     return None
+
+
+def design_cycles(metrics: Dict[str, Any], objective: str) -> Optional[float]:
+    """The cycles of a cycle objective, not per measurement system (the gate records them in ``metrics.json``):
+    ``arp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp`` the worst-case cycles
+    (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot). None when the design has none."""
+    if objective == "arp":
+        return (metrics.get("testbench") or {}).get("cycles_mean")
+    return (metrics.get("worst_cycles") or {}).get("value")
 
 
 def _score(metrics: Dict[str, Any], objective: ObjectiveSpec, system: str) -> Optional[Tuple]:

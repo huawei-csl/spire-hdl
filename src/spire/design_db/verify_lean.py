@@ -224,7 +224,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       candidate's statement, default `Spec.Correct <Circuit>.machine`, `.eval` if combinational) and
       `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`) and
       `lean.testbench_checks` (optional: extra testbench runs, `{"name", "args": ["-G<param>=<int>", …],
-      "max_cycles": <int> | "<NAME>"}`, the longest run held to the limit; without max_cycles the run must pass);
+      "max_cycles": <int> | "<NAME>"}`, the longest run held to the limit; without max_cycles the run must pass) and
+      `lean.objective` (optional: the slot's cost, `arp` or `warp`; `warp` needs `<WORST_CYCLES>` in the statement);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -255,7 +256,16 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": _testbench_checks(lean.get("testbench_checks") or [], meta_path),
+            "objective": _objective(lean.get("objective"), meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
+
+
+def _objective(objective: Any, where: Path) -> Optional[str]:
+    """Validate `lean.objective`: the slot's cost, one of select.CYCLE_OBJECTIVES (or absent)."""
+    from spire.design_db.select import CYCLE_OBJECTIVES
+    if objective is not None and objective not in CYCLE_OBJECTIVES:
+        raise DesignDBError(f"{where}: lean.objective must be one of {CYCLE_OBJECTIVES}, got {objective!r}")
+    return objective
 
 
 def _testbench_checks(checks: Any, where: Path) -> List[Dict[str, Any]]:
@@ -350,6 +360,9 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                if isinstance(c.get("max_cycles"), str) and c["max_cycles"][1:-1] not in declared]
     if unknown:
         raise DesignDBError(f"lean.testbench_checks limits {unknown} are not constants of the statement {shape!r}")
+    if src["objective"] == "warp" and "WORST_CYCLES" not in declared:
+        raise DesignDBError(f"lean.objective 'warp' needs the worst-case cycles a design proves: <WORST_CYCLES> in the "
+                            f"statement, got {shape!r}")
     text = {n: p.read_text() for n, p in src["paths"].items()}
     files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
              "Interface.lean": interface_to_lean(data_ports(ports, clock)), "GoldenCircuit.lean": capture["circuit"],
@@ -370,7 +383,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "structured_sha": _sha(files["Structured.lean"]),
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
                     "statement": shape, "state_addressing": src["state_addressing"],
-                    "testbench_checks": src["checks"],
+                    "testbench_checks": src["checks"], "objective": src["objective"],
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
                     "author": author, "frozen": now_ts()}

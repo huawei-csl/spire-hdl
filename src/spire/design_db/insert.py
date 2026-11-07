@@ -515,7 +515,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         except Exception as exc:  # metric enrichment must never block a correct insert
             metrics["notes"] = f"transistor estimate unavailable: {exc}"
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
-            metrics["testbench"] = evidence["testbench"]          # area): selection ignores it until a cost uses it
+            metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp`
+        if evidence and "WORST_CYCLES" in (evidence.get("declared") or {}):   # the cycles of `warp`: proved
+            metrics["worst_cycles"] = {"value": evidence["declared"]["WORST_CYCLES"], "kind": "proved"}
 
         design_id = f"{source}:{design_key[:10]}"
         final_dir = slot / "designs" / design_id

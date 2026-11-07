@@ -312,6 +312,7 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.statement` | optional; the shape of every candidate's statement, default `Spec.Correct <Circuit>.machine` (`.eval` if combinational) |
 | `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's and every candidate's translation |
 | `metadata.json` → `lean.testbench_checks` | optional; extra testbench runs, see *The testbench* below |
+| `metadata.json` → `lean.objective` | optional; the slot's cost, `arp` or `warp` (see *The cost* below) |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -365,3 +366,10 @@ constant), holds the longest run to that limit:
 The proof covers every environment and the testbench samples some, so a proven design that fails the testbench
 or a check points at the spec, the translation or the testbench: it is rejected as `TestbenchDisagrees` and logged
 as such. At freeze the same failure on the starting point refuses the slot. Requires `verilator` on PATH.
+
+**The cost.** Two selection objectives, each area × cycles × delay with the area and delay of the measurement
+system: `arp` takes the testbench's mean cycles per run (`metrics.json` → `testbench.cycles_mean`), `warp` the
+worst-case cycles (`metrics.json` → `worst_cycles`, `{"value": …, "kind": "proved"}`, written when the design
+declares `WORST_CYCLES` and proved its statement). `lean.objective` names the slot's cost and is frozen in
+`verification.json` (`objective`), for the tools that run agents on the slot; `warp` needs `<WORST_CYCLES>` in the
+statement. A design without the cycles is not eligible: in a Lean slot only C2-style designs have a `warp`.
