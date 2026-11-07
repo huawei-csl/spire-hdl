@@ -14,6 +14,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -157,8 +158,15 @@ def _elaborate_python(py: Path, tdir: Path, lean_ports=None, state_addressing: b
     text = net.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
-    info = {"entry": py, "closure": _local_import_closure(py), "netlist": net}
+    info = {"entry": py, "closure": _local_import_closure(py), "netlist": net, "constants": _declared_constants(ns)}
     return target, info
+
+
+def _declared_constants(ns: Dict[str, Any]) -> Dict[str, int]:
+    """A design file's module-level whole-number constants in UPPER_CASE (e.g. `WORST_CYCLES = 640`): the values a
+    contract slot's statement may name (`<WORST_CYCLES>`)."""
+    return {k: v for k, v in ns.items()
+            if re.fullmatch(r"[A-Z][A-Z0-9_]*", k) and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
 
 
 def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
@@ -292,10 +300,10 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
 def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Path,
               budget: float, db: Optional[str | Path], *, netlist: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
-              hash10: str = "") -> Optional[Dict[str, Any]]:
+              hash10: str = "", constants: Optional[Dict[str, int]] = None) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
-    returns its evidence (circuit, proof, axioms, log, imports) for storage with the design; the
-    Lean project lives in `lean_workdir` (kept) or a temp dir."""
+    returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
+    Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values."""
     if method == "cec":
         cec_check(design_v, d.slot_dir(spec_key) / "golden.v", tdir / "cec", budget_s=budget)
     elif method in ("lean", "lean-sat"):
@@ -310,7 +318,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
         return run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
-                             budget_s=budget, auto=auto, db=db)
+                             budget_s=budget, auto=auto, constants=constants, db=db)
     else:
         from spire.design_db.verify_sim import run_frozen_tb
         run_frozen_tb(spec_key, design_v, tdir / "sim", db=db, budget_s=budget)
@@ -373,14 +381,15 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     verification, method, budget = _resolve_verification(d, spec_key, spec, budget_s)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_chk_") as td:
         tdir = Path(td)
-        design_v, _python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
-                                                          bool(verification.get("state_addressing")))
+        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
+                                                         bool(verification.get("state_addressing")))
         aag_lines = _candidate_aag(design_v, tdir)
         _check_ports(aag_lines, spec.get("ports", []))
         hash10 = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()[:10]
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                                 lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10)
+                                 lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
+                                 constants=(python_src or {}).get("constants"))
         except VerificationError as exc:
             if not (method == "lean" and proof is None):     # no proof yet: a workspace hand-out, not a verdict
                 _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
@@ -389,6 +398,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     result = {"verdict": "PASS", "method": method}
     if evidence:
         result["axioms"] = evidence["axioms"]
+        if evidence.get("declared"):
+            result["statement"], result["declared"] = evidence["statement"], evidence["declared"]
     if workdir is not None:
         result["workspace"] = str(workdir)
     return result
@@ -445,7 +456,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         # The gate: run the frozen verification (raises on anything but PASS).
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                                 hash10=struct_hash[:10])
+                                 hash10=struct_hash[:10], constants=(python_src or {}).get("constants"))
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -498,6 +509,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             (tmp_dir / "lean" / "axioms.json").write_text(_json(evidence["axioms"]))
             (tmp_dir / "lean" / "build.log").write_text(evidence["log"])
             prov["verification"]["depends_on"] = evidence["depends_on"]
+            if evidence.get("declared"):      # contract slots: the statement proved, with the values it claims
+                prov["verification"]["statement"] = evidence["statement"]
+                prov["verification"]["declared"] = evidence["declared"]
             proofs = [n for n in evidence["files"] if n.endswith("Proof.lean")]
             prov["verification"]["proof"] = evidence.get("proof") or \
                 (f"lean/{proofs[0]}" if proofs else "golden (Spec is its definition)")

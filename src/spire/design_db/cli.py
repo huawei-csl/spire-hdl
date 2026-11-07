@@ -375,7 +375,9 @@ def main(argv: Optional[list] = None) -> int:
                    help="with --lean: a contract slot from a benchmark folder — registers the slot "
                         "(golden: context/starting_point.py, its build()) and freezes the folder's own spec. "
                         "Reads only <lean.dir>/Spec.lean and GoldenCircuitProof.lean, which must prove "
-                        "lean.starting_point_proof.theorem (checked here, once); lean.state_addressing; and copies "
+                        "lean.starting_point_proof.theorem (checked here, once); lean.statement, the shape of every "
+                        "candidate's statement (e.g. 'Spec.Correct <WORST_CYCLES> <Circuit>.machine', <NAME> a "
+                        "constant the candidate's design.py declares); lean.state_addressing; and copies "
                         "description.md, tb.sv, vectors.dat into the slot. lean.* are metadata.json entries")
     p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
                    help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "

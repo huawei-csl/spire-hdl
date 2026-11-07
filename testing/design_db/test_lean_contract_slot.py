@@ -70,24 +70,26 @@ COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', '
 
 def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
-                state_addressing: bool | None = None) -> Path:
+                statement: str | None = None, state_addressing: bool | None = None, golden: str = 'golden') -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
+    if statement is not None:
+        lean['statement'] = statement
     if state_addressing is not None:
         lean['state_addressing'] = state_addressing
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
-    (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
+    (root / 'context' / 'starting_point.py').write_text(design_text(golden))
     for name, text in COPIED.items():
         (root / name).write_text(text)
     return root
 
 
-def design_text(name: str) -> str:
+def design_text(name: str, constants: str = '') -> str:
     return (f'import sys\nsys.path.insert(0, {str(HERE)!r})\nfrom lean_matmul_helper import mac_components\n'
-            f'def build():\n    return mac_components()[{name!r}]()\n')
+            f'{constants}def build():\n    return mac_components()[{name!r}]()\n')
 
 
 def candidate_proof(circuit: str, proof: str) -> str:
@@ -169,12 +171,12 @@ def test_folder_checks_come_before_any_build(tmp_path):
 
 
 def test_state_addressing_gives_the_golden_its_register_bits(tmp_path):
-    theorem = ('GoldenCircuitProof.implements : '
-               'Spec.Correct GoldenCircuit.machine GoldenCircuit.stateBits GoldenCircuit.flipBit')
-    plain = make_folder(tmp_path / 'plain', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem)
+    shape = 'Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit'
+    theorem = 'GoldenCircuitProof.implements : ' + shape.replace('<Circuit>', 'GoldenCircuit')
+    plain = make_folder(tmp_path / 'plain', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem, statement=shape)
     with pytest.raises(DesignDBError, match='does not compile'):           # no stateBits without the flag
         freeze_lean_contract(plain, db=tmp_path / 'db', dry_run=True)
-    folder = make_folder(tmp_path / 'bits', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem,
+    folder = make_folder(tmp_path / 'bits', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem, statement=shape,
                          state_addressing=True)
     v = freeze_lean_contract(folder, db=tmp_path / 'db')
     slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])

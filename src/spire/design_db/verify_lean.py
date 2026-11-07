@@ -7,8 +7,9 @@ captured at registration, compile once, write verification.json. No author, no p
 Contract freeze (`set-verification --lean --from FOLDER`): the spec is not equivalence but a task plus a
 constraint, written by a human in the folder's `Spec.lean`. The folder's starting point becomes the golden, and
 the folder's `GoldenCircuitProof.lean` must prove `GoldenCircuitProof.implements` against the golden as
-translated here — once, at freeze; the slot keeps it (later proofs may import it). Candidates then prove
-`implements : Spec.Correct D<hash>_Circuit.machine` as in any slot.
+translated here — once, at freeze; the slot keeps it (later proofs may import it). The folder also fixes the
+statement's shape, e.g. `Spec.Correct <WORST_CYCLES> <Circuit>.machine`: `<Circuit>` is the candidate's circuit
+module, `<NAME>` a whole-number constant its design.py declares (the bound it claims and is charged for).
 
 Spec layer (`add-spec NAME Spec.lean SpecProof.lean`): a nicer formulation `NAME.Correct`, admitted with
 `NAME.equiv : ∀ e, NAME.Correct e ↔ Spec.Correct e`. Append-only; earlier proofs stay valid because
@@ -39,6 +40,8 @@ FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCir
 GOLDEN_PROOF = "GoldenCircuitProof"                    # contract slots: the starting point's proof, in lean/
 CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")   # contract slots: copied from the folder to the slot
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
+_STATEMENT = re.compile(r"Spec\.Correct(?: (?:<Circuit>\.[A-Za-z_][A-Za-z0-9_]*|<[A-Z][A-Z0-9_]*>))+")
+_PLACEHOLDER = re.compile(r"<Circuit>|<([A-Z][A-Z0-9_]*)>")
 
 
 def _sha(text: str) -> str:
@@ -93,6 +96,48 @@ def _check(workdir: Path, module: str, theorem: str, expected: str, err) -> Dict
         return check_theorems(workdir, [TheoremCheck(module=module, theorem=theorem, expected_type=expected)])
     except ProofCheckError as exc:
         raise err(str(exc)[-2000:]) from None
+
+
+# --- contract statements -------------------------------------------------------------------------
+
+def check_statement_shape(shape: str) -> str:
+    """A contract slot's statement shape: `Spec.Correct` applied to `<Circuit>.<name>` (a definition of the candidate's
+    generated circuit module, at least one) and `<NAME>` (a whole-number constant declared in the candidate's
+    design.py)."""
+    if not _STATEMENT.fullmatch(shape) or "<Circuit>." not in shape:
+        raise DesignDBError(f"statement shape {shape!r}: expected `Spec.Correct` followed by `<Circuit>.<name>` and "
+                            "`<NAME>` arguments, e.g. 'Spec.Correct <WORST_CYCLES> <Circuit>.machine'")
+    return shape
+
+
+def shape_constants(shape: str) -> List[str]:
+    """The `<NAME>` constants a statement shape names, in order, each once."""
+    return list(dict.fromkeys(m.group(1) for m in _PLACEHOLDER.finditer(shape) if m.group(1)))
+
+
+def fill_statement(shape: str, circuit_mod: str, constants: Dict[str, int]) -> str:
+    """The statement one candidate must prove: `<Circuit>` → its circuit module, `<NAME>` → its declared value."""
+    missing = [n for n in shape_constants(shape) if n not in constants]
+    if missing:
+        raise VerificationFailed(f"design.py must declare {', '.join(f'{n} = <whole number ≥ 0>' for n in missing)}: "
+                                 f"the slot's statement {shape!r} names it")
+    return _PLACEHOLDER.sub(lambda m: circuit_mod if m.group(1) is None else str(constants[m.group(1)]), shape)
+
+
+def _shape_values(shape: str, statement: str) -> Dict[str, int]:
+    """The constants that a concrete statement about `GoldenCircuit` fills into `shape`; DesignDBError if it does not
+    have that shape."""
+    pattern, pos, seen = [], 0, set()
+    for m in _PLACEHOLDER.finditer(shape):
+        pattern.append(re.escape(shape[pos:m.start()]))
+        name = m.group(1)
+        pattern.append("GoldenCircuit" if name is None else f"(?P={name})" if name in seen else f"(?P<{name}>[0-9]+)")
+        seen.add(name); pos = m.end()
+    pattern.append(re.escape(shape[pos:]))
+    match = re.fullmatch("".join(pattern), statement)
+    if match is None:
+        raise DesignDBError(f"the starting point's statement {statement!r} does not have the slot's shape {shape!r}")
+    return {n: int(match.group(n)) for n in shape_constants(shape)}
 
 
 # --- registration capture + freeze -------------------------------------------------------------
@@ -171,8 +216,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     """The parts of a benchmark folder that a contract freeze reads, and nothing else:
 
     - `metadata.json`: `lean.dir` (the folder of the slot's Lean files), `lean.state_addressing` (optional, default
-      false: add `stateBits` / `flipBit` to the circuits) and `lean.starting_point_proof.theorem`
-      (`"GoldenCircuitProof.implements : <statement>"`);
+      false: add `stateBits` / `flipBit` to the circuits), `lean.statement` (optional, the shape of every
+      candidate's statement, default `Spec.Correct <Circuit>.machine`, `.eval` if combinational) and
+      `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -199,7 +245,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     missing = [str(p.relative_to(folder)) for p in paths.values() if not p.exists()]
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
+    shape = lean.get("statement")
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
+            "shape": check_statement_shape(shape) if shape is not None else None,
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
 
@@ -230,6 +278,8 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     capture = golden_lean_capture(net, ports, clock, state_addressing=src["state_addressing"])
     if capture is None:
         raise DesignDBError("the starting point is not translatable to Lean — this slot cannot be Lean-gated")
+    shape = src["shape"] or f"Spec.Correct <Circuit>.{'machine' if capture['sequential'] else 'eval'}"
+    declared = _shape_values(shape, src["statement"])              # e.g. the starting point's WORST_CYCLES
     text = {n: p.read_text() for n, p in src["paths"].items()}
     files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
              "Interface.lean": interface_to_lean(data_ports(ports, clock)), "GoldenCircuit.lean": capture["circuit"],
@@ -246,7 +296,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "semantics_sha": _sha(files["SpireSemantics.lean"]),
                     "structured_sha": _sha(files["Structured.lean"]),
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
-                    "state_addressing": src["state_addressing"],
+                    "statement": shape, "state_addressing": src["state_addressing"],
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
                     "author": author, "frozen": now_ts()}
@@ -255,8 +305,8 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     register_slot(net, db=db)
     slot = d.slot_dir(key)
     d.write_json(slot / "golden_lean.json", capture)              # the golden as frozen (with stateBits if asked)
-    record = {"theorem": theorem, "statement": src["statement"], "axioms": axioms, "author": author,
-              "admitted": verification["frozen"]}
+    record = {"theorem": theorem, "statement": src["statement"], "declared": declared, "axioms": axioms,
+              "author": author, "admitted": verification["frozen"]}
     tmp, final = slot / "lean.tmp", slot / "lean"
     shutil.rmtree(tmp, ignore_errors=True)
     _publish(tmp, {**files, f"{GOLDEN_PROOF}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"})
@@ -332,16 +382,19 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 # --- gate ----------------------------------------------------------------------------------------
 
 def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
-                  auto: bool = False, db: Optional[str | Path] = None) -> Dict[str, Any]:
+                  auto: bool = False, constants: Optional[Dict[str, int]] = None,
+                  db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
-    D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write. Returns
-    {files, axioms, log, depends_on}; raises ProofFailed / ProofRejected / VerificationFailed."""
+    D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write. `constants`: the candidate's
+    declared values (design.py), filled into a contract slot's statement shape. Returns
+    {files, axioms, log, depends_on, statement, declared}; raises ProofFailed / ProofRejected / VerificationFailed."""
     from spire.design_db.lean.bridge import (FINAL_THEOREM, InterfaceMismatch, LeanExportOptions, data_ports, design_modules,
                                              final_statement, is_sequential, lean_imports, netlist_to_lean,
                                              rename_pre_translation)
     d = DesignDB.open(db)
     slot_dir, spec = _slot(d, spec_key)
-    addressed = bool(d.read_json(slot_dir / "verification.json", {}).get("state_addressing"))   # stateBits, flipBit
+    verification = d.read_json(slot_dir / "verification.json", {})
+    addressed = bool(verification.get("state_addressing"))         # contract slots: stateBits, flipBit
     ctx = _context(d, spec_key)
     circuit_mod, proof_mod = design_modules(hash10)
     pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
@@ -354,7 +407,10 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
     if is_sequential(netlist) != _sequential(spec):
         raise VerificationFailed("candidate and slot differ in being sequential (registers) vs combinational")
-    statement = final_statement(circuit_mod, sequential=_sequential(spec))
+    shape = verification.get("statement")                           # contract slots: the frozen shape
+    statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
+        final_statement(circuit_mod, sequential=_sequential(spec))
+    declared = {n: (constants or {})[n] for n in shape_constants(shape)} if shape else {}
     files = {f"{circuit_mod}.lean": circuit}
     if auto:
         if proof is not None:
@@ -370,7 +426,8 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     work = _project(workdir, {**ctx, **files})
     log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check")
     axioms = _check(work, proof_mod, f"{proof_mod}.{FINAL_THEOREM}", statement, ProofRejected)
-    return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"])}
+    return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
+            "statement": statement, "declared": declared}
 
 
 
@@ -411,4 +468,5 @@ def golden_evidence(d: Optional[DesignDB] = None, spec_key: Optional[str] = None
     if record is None:
         return {"files": {}, "axioms": {}, "log": "golden: Spec.Correct holds by definition\n", "depends_on": []}
     return {"files": {}, "axioms": record["axioms"], "log": f"golden: {record['theorem']} checked at freeze\n",
-            "depends_on": [GOLDEN_PROOF], "proof": f"slot lean/{GOLDEN_PROOF}.lean (checked at freeze)"}
+            "depends_on": [GOLDEN_PROOF], "proof": f"slot lean/{GOLDEN_PROOF}.lean (checked at freeze)",
+            "statement": record["statement"], "declared": record.get("declared", {})}

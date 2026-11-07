@@ -309,7 +309,8 @@ It reads only these parts of the folder:
 | `<lean.dir>/Spec.lean` | the spec, frozen as `lean/Spec.lean`; must define `Spec.Correct` |
 | `<lean.dir>/GoldenCircuitProof.lean` | the starting point's proof, frozen as `lean/GoldenCircuitProof.lean` |
 | `metadata.json` → `lean.starting_point_proof.theorem` | what that proof must prove: `"GoldenCircuitProof.implements : <statement>"` |
-| `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's translation |
+| `metadata.json` → `lean.statement` | optional; the shape of every candidate's statement, default `Spec.Correct <Circuit>.machine` (`.eval` if combinational) |
+| `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's and every candidate's translation |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -320,9 +321,26 @@ circuit. Checked before anything is written: `Spec`, `Structured` and `GoldenCir
 failure, or with `--check`, the DB is unchanged.
 
 The slot then holds `lean/GoldenCircuitProof.lean` and its record `lean/GoldenCircuitProof.json` (statement,
-axioms) next to the usual frozen files; `verification.json` adds `golden_proof_sha`, `state_addressing` and
-`source` (folder, metadata hash, hashes of the copied files). Seeding stores the golden without a proof file;
-its evidence is the recorded axioms. Every workspace includes `GoldenCircuitProof.lean`, so a candidate's
-proof may `import GoldenCircuitProof` and reuse the starting point's lemmas. A candidate proves
-`implements : Spec.Correct D{hash}_Circuit.machine` as in any sequential slot (statements with further
-arguments are not supported yet).
+declared values, axioms) next to the usual frozen files; `verification.json` adds `statement` (the shape),
+`golden_proof_sha`, `state_addressing` and `source` (folder, metadata hash, hashes of the copied files). Seeding
+stores the golden without a proof file; its evidence is the recorded axioms. Every workspace includes
+`GoldenCircuitProof.lean`, so a candidate's proof may `import GoldenCircuitProof` and reuse the starting point's
+lemmas.
+
+**The statement.** The shape is `Spec.Correct` applied to `<Circuit>.<name>` and `<NAME>` arguments. The gate
+fills `<Circuit>` with the candidate's circuit module and `<NAME>` with a whole-number constant the candidate's
+`design.py` declares at module level. A bounded-response contract, for example:
+
+```text
+lean.statement   Spec.Correct <WORST_CYCLES> <Circuit>.machine
+design.py        WORST_CYCLES = 640
+the candidate    theorem implements : Spec.Correct 640 D{hash}_Circuit.machine
+```
+
+The design claims its own bound and must prove it; the admitted design's provenance records the statement and
+the declared values (`verification.statement`, `verification.declared`), and the golden's come from its proved
+statement (`Spec.Correct 1000 GoldenCircuit.machine` gives `WORST_CYCLES = 1000`). A missing constant rejects
+the candidate before any build. With `state_addressing`, `<Circuit>.stateBits` and `<Circuit>.flipBit` name the
+candidate's own register bits: `Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit`.
+Structurally identical designs are still deduplicated: a resubmission of an admitted structure with a different
+declared value is not re-proved.
