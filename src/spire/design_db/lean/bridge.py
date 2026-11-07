@@ -146,6 +146,7 @@ class LeanExportOptions:
     semantics_import: str = SEMANTICS_MODULE
     ports: Optional[Sequence[Port]] = None        # if given, the netlist must match exactly
     flat: bool = False                            # lower structured nodes to plain concatenations (SAT-style checks)
+    state_addressing: bool = False                # sequential only: also emit `stateBits` and `flipBit` (see below)
 
 
 def _sflag(e) -> bool:
@@ -316,8 +317,9 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
         order.append(e)
     _rec = sys.getrecursionlimit(); sys.setrecursionlimit(max(_rec, 100000))
     try:
-        for i in bound_ids:
-            place(objs[i])
+        for i in ref:                       # discovery order, not set order: ids are addresses, so set
+            if i in bound_ids:              # order (and the w, w_2, ... names) changed from run to run
+                place(objs[i])
     finally:
         sys.setrecursionlimit(_rec)
     used = set(reserved)
@@ -328,6 +330,26 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
             k += 1; n = f'{base}_{k}'
         used.add(n); v.bound[id(e)] = n
     return [f"{indent}let {v.bound[id(e)]} := {v.emit_rhs(e)}" for e in order]
+
+
+def _state_addressing(st: Sequence[Tuple[str, object]]) -> List[str]:
+    """`stateBits` and `flipBit` of a sequential translation (`LeanExportOptions.state_addressing`): the register
+    bits in declaration order, bit 0 = LSB of the first register. Not behaviour (the machine never uses them): they
+    let a proposition about the state, such as a single-bit upset, name a bit of any candidate's state. Generated
+    here, never by the candidate, so such a proposition covers every register. (`flip` would clash with Lean's
+    `_root_.flip` in any proof that opens the circuit's namespace.)"""
+    lines = ['/-- Register bits of the state (GENERATED: the sum of the register widths). -/',
+             f"def stateBits : Nat := {sum(r.typ.width for _, r in st)}", '',
+             '/-- Invert register bit `k`: registers in declaration order, bit 0 = LSB of the first register;',
+             '    `k ≥ stateBits` leaves the state unchanged. (GENERATED) -/',
+             'def flipBit (s : State) (k : Nat) : State :=']
+    lo = 0
+    for ix, (n, r) in enumerate(st):
+        w = r.typ.width; idx = 'k' if lo == 0 else f'(k - {lo})'
+        lines.append(f"  {'if' if ix == 0 else 'else if'} k < {lo + w} then "
+                     f"{{ s with {n} := s.{n} ^^^ BitVec.twoPow {w} {idx} }}")
+        lo += w
+    return lines + ['  else s', '']
 
 
 def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
@@ -371,6 +393,7 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
     out_lets = _shared_lets(outputs, v, reserved)
     return '\n'.join(head + [
         '@[ext] structure State where', *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in st], '',
+        *(_state_addressing(st) if options.state_addressing else []),
         'def init : State :=', '  {', *fields(st, init), '  }', '',
         'def next (s : State) (i : Inputs) : State :=', *next_lets, '  {', *next_body, '  }', '',
         'def out (s : State) (i : Inputs) : Outputs :=', *out_lets, '  {', *fields(outs, v.visit), '  }', '',
