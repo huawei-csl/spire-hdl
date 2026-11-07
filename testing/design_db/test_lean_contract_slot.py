@@ -1,0 +1,181 @@
+"""design_db Lean tier, contract slots: `set-verification --lean --from FOLDER` registers a slot from a benchmark
+folder and freezes the folder's own spec instead of golden equivalence. Here, over the clocked MAC of
+lean_matmul_helper: "a cycle with clear high leaves y = 0 in the next cycle". The starting point's proof is checked
+once, at freeze; the retimed MAC, which is not trace-equivalent to the golden, is admitted because it meets the
+contract. Requires `lake` (marked `lean`, CI deselects it)."""
+from __future__ import annotations
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+from spire.design_db import DesignDB, VerificationFailed, check_design, freeze_lean_contract, insert_design
+from spire.design_db.cli import main as cli
+from spire.design_db.lean.bridge import design_modules
+from spire.design_db.store import DesignDBError
+
+pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+SPEC = '''import SpireSemantics
+import Interface
+open SpireSemantics Interface
+namespace Spec
+/-- A cycle with `clear` high leaves `y = 0` in the next cycle, from any state and for any inputs. -/
+def Correct {σ : Type} (m : Machine Inputs Outputs σ) : Prop :=
+  ∀ s i j, i.clear = 1#1 → (m.out (m.next s i) j).y = 0#24
+end Spec
+'''
+
+GOLDEN_PROOF = '''import GoldenCircuit
+import Spec
+import Std.Tactic.BVDecide
+open SpireSemantics Interface
+namespace GoldenCircuitProof
+theorem clear_empties (s : GoldenCircuit.State) (i j : Inputs) (h : i.clear = 1#1) :
+    (GoldenCircuit.out (GoldenCircuit.next s i) j).y = 0#24 := by
+  simp only [GoldenCircuit.out, GoldenCircuit.next]
+  spire_unfold
+  bv_decide
+theorem implements : Spec.Correct GoldenCircuit.machine := fun s i j h => clear_empties s i j h
+end GoldenCircuitProof
+'''
+
+# C3-like: the spec names the circuit's register bits, which only a state-addressed translation provides
+SPEC_BITS = '''import SpireSemantics
+import Interface
+open SpireSemantics Interface
+namespace Spec
+/-- The circuit has register bits, and a bit index past them leaves the state unchanged. -/
+def Correct {σ : Type} (_m : Machine Inputs Outputs σ) (n : Nat) (flipBit : σ → Nat → σ) : Prop :=
+  0 < n ∧ ∀ s, flipBit s n = s
+end Spec
+'''
+
+GOLDEN_PROOF_BITS = '''import GoldenCircuit
+import Spec
+open SpireSemantics Interface
+namespace GoldenCircuitProof
+theorem implements : Spec.Correct GoldenCircuit.machine GoldenCircuit.stateBits GoldenCircuit.flipBit :=
+  ⟨by simp [GoldenCircuit.stateBits], fun s => by simp [GoldenCircuit.flipBit, GoldenCircuit.stateBits]⟩
+end GoldenCircuitProof
+'''
+
+COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', 'tb.sv': 'module tb; endmodule\n',
+          'vectors.dat': '0 1\n'}
+
+
+def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
+                theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
+                state_addressing: bool | None = None) -> Path:
+    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
+    (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
+    lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
+    if state_addressing is not None:
+        lean['state_addressing'] = state_addressing
+    (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
+    (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
+    (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
+    (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
+    for name, text in COPIED.items():
+        (root / name).write_text(text)
+    return root
+
+
+def design_text(name: str) -> str:
+    return (f'import sys\nsys.path.insert(0, {str(HERE)!r})\nfrom lean_matmul_helper import mac_components\n'
+            f'def build():\n    return mac_components()[{name!r}]()\n')
+
+
+def candidate_proof(circuit: str, proof: str) -> str:
+    """The contract for a candidate; it imports the starting point's proof to show the module is in the workspace."""
+    return f'''import {circuit}
+import Spec
+import GoldenCircuitProof
+import Std.Tactic.BVDecide
+open SpireSemantics Interface
+namespace {proof}
+theorem implements : Spec.Correct {circuit}.machine := by
+  intro s i j h
+  simp only [{circuit}.machine, {circuit}.out, {circuit}.next]
+  spire_unfold
+  bv_decide
+end {proof}
+'''
+
+
+def slots(db: Path) -> list:
+    return sorted(p.parent for p in (Path(db) / 'v1').glob('*/verification.json'))
+
+
+def test_contract_slot_from_a_folder(tmp_path):
+    folder = make_folder(tmp_path / 'mac_clear'); db = tmp_path / 'db'
+    assert cli(['db', 'set-verification', '--db', str(db), '--lean', '--from', str(folder), '--check']) == 0
+    assert slots(db) == []                                                # dry run: checked, nothing written
+    assert cli(['db', 'set-verification', '--db', str(db), '--lean', '--from', str(folder)]) == 0
+    [slot] = slots(db)
+    lean = slot / 'lean'
+    assert (lean / 'Spec.lean').read_text() == SPEC and (lean / 'GoldenCircuitProof.lean').read_text() == GOLDEN_PROOF
+    record = json.loads((lean / 'GoldenCircuitProof.json').read_text())
+    assert record['statement'] == 'Spec.Correct GoldenCircuit.machine'
+    assert any('bv_decide' in a for a in record['axioms']['GoldenCircuitProof.implements'])
+    assert all((slot / n).read_text() == t for n, t in COPIED.items())
+    assert (slot / 'starting_point.py').read_text() == design_text('golden')
+    v = json.loads((slot / 'verification.json').read_text())
+    assert v['method'] == 'lean' and v['state_addressing'] is False and v['source']['folder'] == str(folder.resolve())
+    assert set(v['source']['files_sha']) == set(COPIED) and v['golden_proof_sha']
+    [seed] = (slot / 'designs').glob('original:*')                        # the golden, its evidence the proof's axioms
+    prov = json.loads((seed / 'provenance.json').read_text())
+    assert prov['verification']['proof'].startswith('slot lean/GoldenCircuitProof.lean')
+    assert 'GoldenCircuitProof.implements' in json.loads((seed / 'lean' / 'axioms.json').read_text())
+    assert not list((seed / 'lean').glob('*.lean'))
+    assert cli(['db', 'set-verification', '--db', str(db), '--lean', '--from', str(folder)]) == 1   # immutable
+
+    key = slot.name
+    retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    with pytest.raises(VerificationFailed, match=r'Spec\.Correct D[0-9a-f]{10}_Circuit\.machine') as e:
+        check_design(key, retimed, workdir=tmp_path / 'ws', db=db)
+    assert (tmp_path / 'ws' / 'GoldenCircuitProof.lean').exists()       # the starting point's lemmas are importable
+    circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+    r = insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof), db=db)
+    assert not r.deduped                                                  # not trace-equivalent, but meets the contract
+
+
+@pytest.mark.parametrize('proof, match', [
+    (GOLDEN_PROOF.replace('theorem implements : Spec.Correct',
+                          'theorem implements : True := trivial\ntheorem unused : Spec.Correct'),
+     'does not establish'),
+    (GOLDEN_PROOF.replace('fun s i j h => clear_empties s i j h', 'by sorry'), 'disallowed axioms'),
+], ids=['other-statement', 'sorry'])
+def test_a_wrong_starting_point_proof_writes_nothing(tmp_path, proof, match):
+    folder = make_folder(tmp_path / 'f', proof=proof)
+    with pytest.raises(DesignDBError, match=match):
+        freeze_lean_contract(folder, db=tmp_path / 'db')
+    assert slots(tmp_path / 'db') == [] and not list((tmp_path / 'db' / 'v1').glob('*/lean'))
+
+
+def test_folder_checks_come_before_any_build(tmp_path):
+    folder = make_folder(tmp_path / 'f', theorem='GoldenCircuitProof.golden : Spec.Correct GoldenCircuit.machine')
+    with pytest.raises(DesignDBError, match='must read'):
+        freeze_lean_contract(folder, db=tmp_path / 'db')
+    folder = make_folder(tmp_path / 'g'); (folder / 'tb.sv').unlink()
+    with pytest.raises(DesignDBError, match='missing tb.sv'):
+        freeze_lean_contract(folder, db=tmp_path / 'db')
+    assert cli(['db', 'set-verification', '--db', str(tmp_path / 'db'), '--from', str(tmp_path / 'g')]) == 1  # no lean
+
+
+def test_state_addressing_gives_the_golden_its_register_bits(tmp_path):
+    theorem = ('GoldenCircuitProof.implements : '
+               'Spec.Correct GoldenCircuit.machine GoldenCircuit.stateBits GoldenCircuit.flipBit')
+    plain = make_folder(tmp_path / 'plain', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem)
+    with pytest.raises(DesignDBError, match='does not compile'):           # no stateBits without the flag
+        freeze_lean_contract(plain, db=tmp_path / 'db', dry_run=True)
+    folder = make_folder(tmp_path / 'bits', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem,
+                         state_addressing=True)
+    v = freeze_lean_contract(folder, db=tmp_path / 'db')
+    slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
+    assert v['state_addressing'] is True and 'def flipBit' in (slot / 'lean' / 'GoldenCircuit.lean').read_text()
+    assert 'def flipBit' in json.loads((slot / 'golden_lean.json').read_text())['circuit']
