@@ -340,14 +340,16 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
                                              final_statement, is_sequential, lean_imports, netlist_to_lean,
                                              rename_pre_translation)
     d = DesignDB.open(db)
-    _slot_dir, spec = _slot(d, spec_key)
+    slot_dir, spec = _slot(d, spec_key)
+    addressed = bool(d.read_json(slot_dir / "verification.json", {}).get("state_addressing"))   # stateBits, flipBit
     ctx = _context(d, spec_key)
     circuit_mod, proof_mod = design_modules(hash10)
     pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
     try:
         circuit = rename_pre_translation(pre, circuit_mod, hash10) if pre is not None else \
             netlist_to_lean(netlist, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
-                                                               ports=data_ports(spec["ports"], spec.get("clock"))))
+                                                               ports=data_ports(spec["ports"], spec.get("clock")),
+                                                               state_addressing=addressed))
     except (NotImplementedError, InterfaceMismatch, ValueError) as exc:
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
     if is_sequential(netlist) != _sequential(spec):

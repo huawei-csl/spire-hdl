@@ -103,11 +103,12 @@ def _local_import_closure(entry: Path) -> Dict[str, Path]:
     return closure
 
 
-def _pre_translate(net, ports) -> None:
+def _pre_translate(net, ports, state_addressing: bool = False) -> None:
     """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the netlist
     for `run_lean_gate`. Emission runs a structural CSE that merges identical slices across folds (a constant second-
     row bit of one heap for another's), value-preserving for Verilog but leaving a model that no longer mirrors the
-    design's structure. A translation error is left for the gate to report."""
+    design's structure. A translation error is left for the gate to report. `state_addressing`: the slot's flag, as in
+    the gate's own translation."""
     if ports is None:
         return
     from spire.design_db.lean.bridge import PRE_NAMESPACE, PRE_SOURCE, LeanExportOptions, _all_exprs, netlist_to_lean
@@ -116,12 +117,13 @@ def _pre_translate(net, ports) -> None:
         return
     try:
         net._structured_lean = netlist_to_lean(net, options=LeanExportOptions(namespace=PRE_NAMESPACE,
-                                                                             source_name=PRE_SOURCE, ports=ports))
+                                                                             source_name=PRE_SOURCE, ports=ports,
+                                                                             state_addressing=state_addressing))
     except Exception:
         pass
 
 
-def _elaborate_python(py: Path, tdir: Path, lean_ports=None) -> tuple:
+def _elaborate_python(py: Path, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
     """Elaborate a python design file — it must define ``build() -> Component/Netlist`` — into a
     Verilog file inside ``tdir``. The generated Verilog is what the gate verifies and what the DB
     stores as the canonical ``design.v``; the python is stored alongside as the *source* (correct
@@ -151,7 +153,7 @@ def _elaborate_python(py: Path, tdir: Path, lean_ports=None) -> tuple:
         sys.path.remove(entry_dir)
     from spire.design_db.keys import normalize
     net = normalize(module)
-    _pre_translate(net, lean_ports)
+    _pre_translate(net, lean_ports, state_addressing)
     text = net.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
@@ -159,20 +161,20 @@ def _elaborate_python(py: Path, tdir: Path, lean_ports=None) -> tuple:
     return target, info
 
 
-def _materialize_any(design: Any, tdir: Path, lean_ports=None) -> tuple:
+def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
     """``_materialize`` + the python-design dispatch: a ``.py`` path is elaborated (build() →
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
     netlist|None)`` — the netlist is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
     (a Lean slot's port list) asks for the structured Lean model before emission, see `_pre_translate`."""
     if isinstance(design, (str, Path)) and "\n" not in str(design) \
             and str(design).endswith(".py"):
-        target, info = _elaborate_python(Path(design), tdir, lean_ports)
+        target, info = _elaborate_python(Path(design), tdir, lean_ports, state_addressing)
         return target, info, info.pop("netlist")
     net = None
     if hasattr(design, "_ports") or hasattr(design, "to_netlist"):
         from spire.design_db.keys import normalize
         net = normalize(design)
-        _pre_translate(net, lean_ports)
+        _pre_translate(net, lean_ports, state_addressing)
     return _materialize(design, tdir), None, net
 
 
@@ -368,10 +370,11 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     spec = d.read_json(d.slot_dir(spec_key) / "spec.json", None)
     if spec is None:
         raise DesignDBError(f"unknown slot {spec_key[:12]}… — register it first")
-    _verification, method, budget = _resolve_verification(d, spec_key, spec, budget_s)
+    verification, method, budget = _resolve_verification(d, spec_key, spec, budget_s)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_chk_") as td:
         tdir = Path(td)
-        design_v, _python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method))
+        design_v, _python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
+                                                          bool(verification.get("state_addressing")))
         aag_lines = _candidate_aag(design_v, tdir)
         _check_ports(aag_lines, spec.get("ports", []))
         hash10 = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()[:10]
@@ -425,7 +428,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
     with tempfile.TemporaryDirectory(prefix="spire_ddb_") as td:
         tdir = Path(td)
-        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method))
+        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
+                                                         bool(verification.get("state_addressing")))
 
         # Structural dedup key (also feeds the intrinsic metrics + the port check).
         aag_lines = _candidate_aag(design_v, tdir)

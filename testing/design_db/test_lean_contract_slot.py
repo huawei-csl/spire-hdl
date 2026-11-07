@@ -139,6 +139,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     with pytest.raises(VerificationFailed, match=r'Spec\.Correct D[0-9a-f]{10}_Circuit\.machine') as e:
         check_design(key, retimed, workdir=tmp_path / 'ws', db=db)
     assert (tmp_path / 'ws' / 'GoldenCircuitProof.lean').exists()       # the starting point's lemmas are importable
+    assert 'stateBits' not in next((tmp_path / 'ws').glob('D*_Circuit.lean')).read_text()   # no flag, no bits
     circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
     r = insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof), db=db)
     assert not r.deduped                                                  # not trace-equivalent, but meets the contract
@@ -179,3 +180,8 @@ def test_state_addressing_gives_the_golden_its_register_bits(tmp_path):
     slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
     assert v['state_addressing'] is True and 'def flipBit' in (slot / 'lean' / 'GoldenCircuit.lean').read_text()
     assert 'def flipBit' in json.loads((slot / 'golden_lean.json').read_text())['circuit']
+    retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    with pytest.raises(VerificationFailed, match='no proof given'):
+        check_design(v['spec_key'], retimed, workdir=tmp_path / 'ws', db=tmp_path / 'db')
+    circuit = next((tmp_path / 'ws').glob('D*_Circuit.lean')).read_text()
+    assert 'def stateBits : Nat := 40' in circuit and 'def flipBit' in circuit   # the candidate's own 24 + 16 bits

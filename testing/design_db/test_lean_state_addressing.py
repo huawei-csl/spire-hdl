@@ -57,6 +57,35 @@ def test_combinational_translation_is_unaffected():
     assert _translate(net, state_addressing=True) == _translate(net)
 
 
+def test_structured_pre_translation_follows_the_slot_flag(tmp_path):
+    """A structured design is translated before Verilog emission (`insert._pre_translate`); in a state-addressed slot
+    that translation, too, carries `stateBits` and `flipBit`, so it matches the gate's own."""
+    import runpy
+    from spire.design_db.insert import _materialize_any
+    from spire.design_db.keys import normalize
+    from spire.design_db.lean.bridge import data_ports
+    design = tmp_path / "design.py"
+    design.write_text('''
+from spire.expr import Register, UInt
+from spire.ir import Netlist
+from spire.design_db.lean.structured import IRComposite
+
+
+def build():
+    net = Netlist("t", with_clock=True, with_reset=True)
+    a = net.input(UInt(4), "a")
+    r = Register(UInt(4), init=0, name="r")
+    r <<= IRComposite([a[k] ^ r[k] for k in range(4)])
+    y = net.output(UInt(4), "y")
+    y <<= r
+    return net
+''')
+    ports = data_ports(netlist_ports(normalize(runpy.run_path(str(design))["build"]())), {"clk": "clk", "rst": "rst"})
+    plain = _materialize_any(design, tmp_path, ports)[2]._structured_lean
+    addressed = _materialize_any(design, tmp_path, ports, state_addressing=True)[2]._structured_lean
+    assert "stateBits" not in plain and "def stateBits : Nat := 4" in addressed
+
+
 @pytest.mark.lean
 def test_flipbit_inverts_exactly_the_addressed_bit(tmp_path):
     """`flipBit s k` on random states against a Python model of the layout (declaration order, LSB first)."""
