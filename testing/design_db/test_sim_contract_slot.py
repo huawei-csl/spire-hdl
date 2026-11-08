@@ -1,0 +1,128 @@
+"""design_db contract slots, simulation arm: `set-verification --testbench --from FOLDER` registers a slot from a
+benchmark folder and judges every design by the folder's own testbench (frozen defaults plus sim.testbench_checks)
+and its python checks (scripts run on the design file in Spire's simulator), no proof. Over the clocked MAC of
+lean_matmul_helper (see mac_contract_helper). Requires `verilator`; no lake."""
+from __future__ import annotations
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pytest
+
+from spire.design_db import (DesignDB, VerificationFailed, freeze_sim_contract, insert_design, pick_design,
+                             seed_original)
+from spire.design_db.cli import main as cli
+from spire.design_db.store import DesignDBError
+
+pytestmark = pytest.mark.skipif(shutil.which('verilator') is None, reason='the slot runs its testbench')
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, design_text  # noqa: E402
+
+ADVERSARY = [{'name': 'adversary', 'args': ['-GENV=2']}]                       # longest run 13 cycles
+CLEAR = [{'name': 'clear', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['--runs=3']}]
+
+
+def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
+                objective: str | None = 'warp', extra: dict | None = None) -> Path:
+    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the simulation freeze reads."""
+    (root / 'context').mkdir(parents=True)
+    sim = {k: v for k, v in (('objective', objective), ('testbench_checks', checks), ('python_checks', python))
+           if v is not None}
+    (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'sim': {**sim, **(extra or {})}}, indent=2))
+    (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
+    (root / 'check_clear.py').write_text(CHECK_CLEAR)
+    (root / 'always_fail.py').write_text('print("FAIL")\n')
+    for name, text in COPIED.items():
+        (root / name).write_text(text)
+    return root
+
+
+def slots(db: Path) -> list:
+    return sorted(p.parent for p in (Path(db) / 'v1').glob('*/verification.json'))
+
+
+def metrics(slot: Path, design_id: str) -> dict:
+    return json.loads((slot / 'designs' / design_id / 'metrics.json').read_text())
+
+
+def test_sim_contract_slot_from_a_folder(tmp_path):
+    folder = make_folder(tmp_path / 'mac_clear'); db = tmp_path / 'db'
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder), '--check']) == 0
+    assert slots(db) == []                                                     # dry run: checked, nothing written
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
+    [slot] = slots(db); key = slot.name
+    v = json.loads((slot / 'verification.json').read_text())
+    assert v['method'] == 'testbench' and v['objective'] == 'warp' and v['testbench_checks'] == ADVERSARY
+    assert v['python_checks'] == CLEAR and set(v['source']['files_sha']) == {*COPIED, 'harness/check_clear.py'}
+    assert all((slot / n).read_text() == t for n, t in COPIED.items())
+    assert (slot / 'harness' / 'check_clear.py').read_text() == CHECK_CLEAR and not (slot / 'lean').exists()
+    assert not list(slot.rglob('__pycache__'))                                 # the checks write no bytecode
+    [seed] = (slot / 'designs').glob('original:*')                             # the golden, judged by the checks
+    m = metrics(slot, seed.name)
+    assert (m['testbench']['cycles'], m['testbench']['cycles_mean'], m['testbench']['cycles_max']) == (30, 7.5, 9)
+    assert m['testbench']['checks']['adversary'] == {'args': ['-GENV=2'], 'cycles_max': 13, 'limit': None,
+                                                     'pass': True}
+    assert m['testbench']['checks']['clear'] == {'script': 'check_clear.py', 'pass': True,
+                                                 'summary': {'clear': {'runs': 3, 'errors': 0}}}
+    assert m['worst_cycles'] == {'value': 13, 'kind': 'observed'}             # the longest run over both runs
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 1  # immutable
+
+    retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    r = insert_design(key, retimed, source='agent:rtl-sim', db=db)            # no proof: the testbench judges
+    assert not r.deduped and metrics(slot, r.design_id)['worst_cycles']['kind'] == 'observed'
+    bad = tmp_path / 'no_clear.py'; bad.write_text(NO_CLEAR)
+    with pytest.raises(VerificationFailed, match="fails the slot's testbench"):
+        insert_design(key, bad, source='x', db=db)
+    from lean_matmul_helper import mac_components                            # a design not in the slot yet,
+    net = mac_components()['swap'](); net.name = 'mac'                        # as Verilog: python checks need
+    verilog = tmp_path / 'swap.v'; verilog.write_text(net.to_verilog())        # the design file
+    with pytest.raises(VerificationFailed, match=r"insert it as a \.py file"):
+        insert_design(key, verilog, source='y', db=db)
+    errors = [json.loads(line).get('error') for line in (slot / 'gate_log.jsonl').read_text().splitlines()]
+    assert errors.count('VerificationFailed') == 2
+    mods = tmp_path / 'mods'; mods.mkdir()                                     # a design with its own helper module:
+    (mods / 'mac_parts.py').write_text(design_text('split'))                   # the python check imports it too
+    (mods / 'design.py').write_text('from mac_parts import build  # noqa: F401\n')
+    split = insert_design(key, mods / 'design.py', source='agent:rtl-sim', db=db)
+    assert (slot / 'designs' / split.design_id / 'source' / 'mac_parts.py').exists()   # stored for a rerun
+    assert pick_design(key, objective='warp', metric='aig', db=db) is not None
+
+
+def test_the_starting_point_must_pass_everything(tmp_path):
+    tight = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': 12}]
+    with pytest.raises(DesignDBError, match="the starting point fails the slot's testbench check 'adversary'"):
+        freeze_sim_contract(make_folder(tmp_path / 'a', checks=tight), db=tmp_path / 'db')
+    failing = [{'name': 'broken', 'script': 'always_fail.py', 'files': ['always_fail.py']}]
+    with pytest.raises(DesignDBError, match="the starting point fails the slot's check 'broken'"):
+        freeze_sim_contract(make_folder(tmp_path / 'b', python=failing), db=tmp_path / 'db')
+    assert slots(tmp_path / 'db') == []
+    v = freeze_sim_contract(make_folder(tmp_path / 'c', checks=None, python=None, objective=None), db=tmp_path / 'db')
+    seed_original(v['spec_key'], db=tmp_path / 'db')                          # the bare testbench is enough
+    slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
+    [seed] = (slot / 'designs').glob('original:*')
+    assert metrics(slot, seed.name)['worst_cycles'] == {'value': 9, 'kind': 'observed'}
+
+
+@pytest.mark.parametrize('sim, match', [
+    ({'testbench_checks': [{'name': 'x', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]},
+     'no declared values'),
+    ({'python_checks': [{'name': 'x', 'script': 'gone.py', 'files': ['gone.py']}]}, 'missing'),
+    ({'python_checks': [{'name': 'x', 'script': 'check_clear.py', 'files': ['env.py']}]}, 'python_checks entry'),
+    ({'python_checks': [{'name': 'x', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['; rm']}]},
+     'python_checks entry'),
+    ({'objective': 'edap'}, 'sim.objective must be one of'),
+], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective'])
+def test_folder_errors_come_before_any_run(tmp_path, sim, match):
+    with pytest.raises(DesignDBError, match=match):
+        freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim), db=tmp_path / 'db')
+
+
+def test_cli_flags(tmp_path):
+    folder = make_folder(tmp_path / 'f'); db = str(tmp_path / 'db')
+    assert cli(['db', 'set-verification', '--db', db, '--slot', 'x', '--testbench']) == 1          # needs --from
+    assert cli(['db', 'set-verification', '--db', db, '--lean', '--testbench', '--from', str(folder)]) == 1
+    assert cli(['db', 'set-verification', '--db', db, '--testbench', '--from', str(folder),
+                '--workspace', str(tmp_path / 'ws')]) == 1
+    assert slots(tmp_path / 'db') == []
