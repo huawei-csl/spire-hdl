@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from spire.design_db import (DesignDB, ProofFailed, VerificationFailed, check_design, freeze_lean_contract,
-                             insert_design, seed_original)
+                             insert_design, pick_design, seed_original)
 from spire.design_db import TestbenchDisagrees as Disagrees   # a `Test…` name would be collected by pytest
 from spire.design_db.cli import main as cli
 from spire.design_db.lean.bridge import design_modules
@@ -126,7 +126,7 @@ COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', '
 def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
                 statement: str | None = None, state_addressing: bool | None = None,
-                checks: list | None = None) -> Path:
+                checks: list | None = None, objective: str | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -136,6 +136,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['state_addressing'] = state_addressing
     if checks is not None:
         lean['testbench_checks'] = checks
+    if objective is not None:
+        lean['objective'] = objective
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -199,6 +201,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     assert v['method'] == 'lean' and v['state_addressing'] is False and v['source']['folder'] == str(folder.resolve())
     assert set(v['source']['files_sha']) == set(COPIED) and v['golden_proof_sha']
     assert v['statement'] == 'Spec.Correct <Circuit>.machine'             # the default shape
+    assert v['objective'] is None
     [seed] = (slot / 'designs').glob('original:*')                        # the golden, its evidence the proof's axioms
     assert provenance(slot, seed.name)['proof'].startswith('slot lean/GoldenCircuitProof.lean')
     assert 'GoldenCircuitProof.implements' in json.loads((seed / 'lean' / 'axioms.json').read_text())
@@ -217,6 +220,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     tb = metrics(slot, r.design_id)['testbench']                          # the testbench ran after the proof
     assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max'], tb['checks']) == (30, 4, 7.5, 9, {})
     assert metrics(slot, seed.name)['testbench']['cycles'] == 30          # and on the golden at seeding
+    assert 'worst_cycles' not in metrics(slot, r.design_id)              # no declared bound, no warp
 
 
 @pytest.mark.parametrize('proof, match', [
@@ -249,6 +253,10 @@ def test_folder_checks_come_before_any_build(tmp_path):
     with pytest.raises(DesignDBError, match='testbench_checks entry'):                 # -G overrides only
         freeze_lean_contract(make_folder(tmp_path / 'j', checks=[{'name': 'x', 'args': ['-CFLAGS=-O0']}]),
                              db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='lean.objective must be one of'):
+        freeze_lean_contract(make_folder(tmp_path / 'l', objective='edap'), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="'warp' needs the worst-case cycles"):           # no <WORST_CYCLES>
+        freeze_lean_contract(make_folder(tmp_path / 'm', objective='warp'), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match='not constants of the statement'):
         freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
                              db=tmp_path / 'db')
@@ -258,12 +266,13 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     shape = 'Spec.Correct <WORST_CYCLES> <Circuit>.machine'
     checks = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]   # longest run: 13 cycles
     folder = make_folder(tmp_path / 'bound', spec=SPEC_BOUND, proof=GOLDEN_PROOF_BOUND, statement=shape,
-                         theorem='GoldenCircuitProof.implements : Spec.Correct 13 GoldenCircuit.machine', checks=checks)
+                         theorem='GoldenCircuitProof.implements : Spec.Correct 13 GoldenCircuit.machine', checks=checks,
+                         objective='warp')
     db = tmp_path / 'db'
     v = freeze_lean_contract(folder, db=db); key = v['spec_key']
     seed_original(key, db=db)                                                          # the CLI seeds on its own
     slot = DesignDB.open(db).slot_dir(key)
-    assert v['statement'] == shape and v['testbench_checks'] == checks
+    assert v['statement'] == shape and v['testbench_checks'] == checks and v['objective'] == 'warp'
     assert json.loads((slot / 'lean' / 'GoldenCircuitProof.json').read_text())['declared'] == {'WORST_CYCLES': 13}
     [seed] = (slot / 'designs').glob('original:*')
     assert provenance(slot, seed.name)['statement'] == 'Spec.Correct 13 GoldenCircuit.machine'
@@ -294,6 +303,8 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     tb = metrics(slot, r.design_id)['testbench']
     assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max']) == (30, 4, 7.5, 9)   # frozen default
     assert tb['checks']['adversary']['pass'] and tb['checks']['adversary']['limit'] == 13
+    assert metrics(slot, r.design_id)['worst_cycles'] == {'value': 13, 'kind': 'proved'}    # the cycles of warp
+    assert metrics(slot, seed.name)['worst_cycles'] == {'value': 13, 'kind': 'proved'}
     errors = [json.loads(line).get('error') for line in (slot / 'gate_log.jsonl').read_text().splitlines()]
     assert 'TestbenchDisagrees' in errors and 'ProofFailed' in errors
 
@@ -307,6 +318,7 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     assert again.deduped and again.design_id == r.design_id                          # the same claim is a duplicate
     golden = tmp_path / 'golden13.py'; golden.write_text(design_text('golden', 'WORST_CYCLES = 13\n'))
     assert insert_design(key, golden, source='z', db=db, proof='unused').design_id == seed.name   # the golden's claim
+    assert pick_design(key, objective='warp', metric='aig', db=db).design_id != r20.design_id     # 13 beats 20
 
 
 def test_state_addressing_gives_every_circuit_its_register_bits(tmp_path):
