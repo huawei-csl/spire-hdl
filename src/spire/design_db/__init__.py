@@ -19,7 +19,7 @@ from spire.design_db.insert import (InsertResult, check_design, insert_design,  
 from spire.design_db.keys import CANONICAL_TOP, golden_and_key, normalize, port_spec, spec_key  # noqa: F401
 from spire.design_db.overrides import PINS_ENV, selection_overrides  # noqa: F401
 from spire.design_db.select import (SelectionResult, constrained, lexicographic,  # noqa: F401
-                                    metric_value, pareto_front, resolve_metric, pick_design,
+                                    metric_value, pareto_front, pick_design, rank_designs, resolve_metric,
                                     weighted)
 from spire.design_db.store import (DB_DIRNAME, DB_ENV, DesignDB, DesignDBError,  # noqa: F401
                                    register_slot, resolve_db_root)

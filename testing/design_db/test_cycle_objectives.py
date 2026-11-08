@@ -7,7 +7,8 @@ import json
 import pytest
 
 from spire.design_db import DesignDB, pick_design
-from spire.design_db.select import design_cycles, metric_value
+from spire.design_db.cli import main
+from spire.design_db.select import design_cycles, metric_value, rank_designs
 
 KEY = "c" * 64
 
@@ -51,3 +52,17 @@ def test_selection_by_arp_and_warp(db):
     assert pick_design(KEY, objective="arp", metric="aig", db=db).design_id == "agent:b"     # 8 000
     assert pick_design(KEY, objective="warp", metric="aig", db=db).design_id == "agent:a"    # 30 000
     assert pick_design(KEY, objective="area", metric="aig", db=db).design_id == "agent:d"    # unchanged
+
+
+def test_ranking_by_a_cycle_objective(db, capsys):
+    r = rank_designs(KEY, "arp", metric="aig", db=db)
+    assert r["metric"] == "aig" and [row["design_id"] for row in r["ranking"]] == ["agent:b", "agent:a", "agent:c"]
+    assert r["ranking"][0] == {"design_id": "agent:b", "source": "agent", "arp": 8000.0, "area": 200, "delay": 10,
+                               "cycles": 4.0}
+    assert r["unmeasured"] == ["agent:d"]                                            # no testbench block
+    assert rank_designs(KEY, "warp", metric="aig", db=db)["unmeasured"] == ["agent:c", "agent:d"]
+    with pytest.raises(Exception, match="not available"):
+        rank_designs(KEY, "arp", metric="asap7", db=db)                             # nothing scored there yet
+    assert main(["db", "show", KEY, "--objective", "warp", "--metric", "aig", "--db", str(db)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [row["design_id"] for row in out["ranking"]["ranking"]] == ["agent:a", "agent:b"]

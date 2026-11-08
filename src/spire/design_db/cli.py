@@ -1,6 +1,7 @@
 """``spire db`` — the human/agent window into the design DB.
 
-Subcommands (S2): ``init | ls | show <name-or-key> [--pareto] | insert <design.v> --slot <key>``.
+Subcommands (S2): ``init | ls | show <name-or-key> [--pareto] [--objective O] [--metric M] |
+insert <design.v> --slot <key>``.
 ``show`` prints JSON so agents and humans share the same interface. ``verify`` arrives with the
 sim tiers (S3).
 """
@@ -12,6 +13,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
+from spire.design_db.select import OBJECTIVES
 from spire.design_db.store import DB_ENV, DesignDB, DesignDBError, fmt_ts_local, resolve_db_root
 from spire.design_db.verify import VerificationError
 
@@ -89,7 +91,10 @@ def _cmd_show(args: argparse.Namespace) -> int:
     }
     if args.pareto:
         from spire.design_db.select import pareto_front
-        out["pareto"] = pareto_front(key, db=args.db)
+        out["pareto"] = pareto_front(key, metric=args.metric, db=args.db)
+    if args.objective:
+        from spire.design_db.select import rank_designs
+        out["ranking"] = rank_designs(key, args.objective, metric=args.metric, db=args.db)
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 
@@ -332,6 +337,11 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("show", help="dump one slot as JSON")
     _common(p); p.add_argument("slot", help="manifest name, spec_key, or unique key prefix")
     p.add_argument("--pareto", action="store_true", help="include the area/delay Pareto front")
+    p.add_argument("--objective", default=None, choices=OBJECTIVES,
+                   help="include every design ranked by this objective, lowest first (e.g. arp, warp)")
+    p.add_argument("--metric", default=None, metavar="SYSTEM",
+                   help="measurement system for --pareto/--objective, e.g. asap7 (default: a technology once "
+                        "scored, else transistors, else aig)")
     p.set_defaults(func=_cmd_show)
 
     p = sub.add_parser("insert", help="insert a design through the verification gate — spire "

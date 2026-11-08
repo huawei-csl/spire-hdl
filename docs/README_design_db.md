@@ -371,8 +371,11 @@ Built-in objective axes are `area`, `delay`, `adp`, `edap`, `arp` and `warp`. `a
 only when the metric system defines them. `arp` and `warp` are for task-level (contract) slots:
 `area * cycles * delay`, with the area and delay of the metric system and the cycles the gate recorded
 for the design, not per system: `arp` the testbench's mean cycles per run (`testbench.cycles_mean`),
-`warp` the worst-case cycles (`worst_cycles.value`, the design's proved `WORST_CYCLES` in a Lean slot).
-A design without those cycles is not eligible for the objective.
+`warp` the worst-case cycles (`worst_cycles.value`, the design's proved `WORST_CYCLES` in a Lean slot,
+the longest run observed in a simulation slot). A design without those cycles is not eligible for the
+objective. `rank_designs(key, "arp", metric="asap7")` (CLI: `spire db show <slot> --objective arp
+--metric asap7`) lists every design ranked by one objective, with its area, delay and cycles, and the
+designs it cannot be computed for (`unmeasured`, e.g. not yet scored on that system).
 
 ### Metric systems
 
@@ -661,6 +664,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `selection_overrides({slot: design_id, ...})` / `$SPIREHDL_DB_PINS` | Temporary what-if pins. |
 | `$SPIREHDL_DB_SELECTION_LOG` | Compile-scoped JSONL log of decorator splices. |
 | `pareto_front(spec_key, objectives=("area", "delay"), *, metric=None, db=None)` | Non-dominated set. |
+| `rank_designs(spec_key, objective, *, metric=None, db=None)` | Every design ranked by one objective (lowest first) with area, delay and, for `arp`/`warp`, cycles; plus the `unmeasured` ones. |
 | `constrained / weighted / lexicographic` | Objective combinators. |
 | `resolve_db_root(db=None, *, create=True)` / `DesignDB` | DB-root resolution and low-level store access. |
 | `cec_check(design_v, golden_v, workdir, *, budget_s=...)` | Standalone Tier-0 CEC. |
@@ -688,6 +692,7 @@ spire db init
 spire db ls
 spire db ls --json
 spire db show adder8 --pareto
+spire db show accel --objective arp --metric asap7
 
 spire db verify cand.py --slot adder8
 spire db verify cand.v --slot adder8
@@ -735,7 +740,7 @@ Most operations exist on both sides; the gaps are deliberate:
 |---|---|---|
 | `spire db init` | `resolve_db_root(create=True)` | |
 | `spire db ls` | — | Compose from `DesignDB` primitives (manifest + `read_index`); see *Inspecting a slot from Python*. |
-| `spire db show` | — | Same primitives; `--pareto` corresponds to `pareto_front()`. |
+| `spire db show` | — | Same primitives; `--pareto` corresponds to `pareto_front()`, `--objective` to `rank_designs()`; `--metric` picks the measurement system for both. |
 | `spire db insert` | `insert_design()` | |
 | `spire db seed` | `seed_original()` | |
 | `spire db verify` | `check_design()` | |

@@ -124,7 +124,8 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
 def design_cycles(metrics: Dict[str, Any], objective: str) -> Optional[float]:
     """The cycles of a cycle objective, not per measurement system (the gate records them in ``metrics.json``):
     ``arp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp`` the worst-case cycles
-    (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot). None when the design has none."""
+    (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot, the longest run observed in a simulation
+    slot). None when the design has none."""
     if objective == "arp":
         return (metrics.get("testbench") or {}).get("cycles_mean")
     return (metrics.get("worst_cycles") or {}).get("value")
@@ -244,3 +245,31 @@ def pareto_front(spec_key: str, objectives: Sequence[str] = ("area", "delay"), *
                           **dict(zip(objectives, vals))})
     front.sort(key=lambda r: (r[objectives[0]], r["design_id"]))
     return front
+
+
+def rank_designs(spec_key: str, objective: str, *, metric: Optional[str] = None,
+                 db: Optional[Any] = None) -> Dict[str, Any]:
+    """Every admitted design of a slot ranked by one plain objective under one measurement system, lowest first, with
+    its area and delay (and its cycles for ``arp``/``warp``). ``unmeasured`` lists the designs the objective cannot be
+    computed for, e.g. not yet scored on that system, or without the cycles."""
+    if objective not in OBJECTIVES:
+        raise DesignDBError(f"unknown objective {objective!r} — one of {OBJECTIVES}")
+    d = DesignDB.open(db, create=False)
+    index = d.read_index(spec_key)
+    if not index:
+        return {"objective": objective, "metric": metric, "ranking": [], "unmeasured": []}
+    system = resolve_metric(index, metric)
+    rows, unmeasured = [], []
+    for design_id, entry in index.items():
+        m = entry.get("metrics") or {}
+        value = metric_value(m, objective, system)
+        if value is None:
+            unmeasured.append(design_id)
+            continue
+        row = {"design_id": design_id, "source": entry.get("source"), objective: value,
+               "area": metric_value(m, "area", system), "delay": metric_value(m, "delay", system)}
+        if objective in CYCLE_OBJECTIVES:
+            row["cycles"] = design_cycles(m, objective)
+        rows.append(row)
+    rows.sort(key=lambda r: (r[objective], r["design_id"]))
+    return {"objective": objective, "metric": system, "ranking": rows, "unmeasured": sorted(unmeasured)}
