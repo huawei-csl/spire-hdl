@@ -251,6 +251,12 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
 
     with pytest.raises(VerificationFailed, match='must declare WORST_CYCLES'):         # before any build
         check_design(key, design(), workdir=tmp_path / 'ws', db=db)
+    # the workspace hand-out runs the testbench too: a quick check of the design before any proof
+    with pytest.raises(VerificationFailed, match=r"check 'adversary'.*longest run 13 cycles, limit 3(.|\n)*no proof"):
+        check_design(key, design(3), workdir=tmp_path / 'ws_tb3', db=db)
+    passes = r'The testbench passes: mean 7\.5 cycles per run, longest 9; check adversary: longest run 13 \(limit 13\)'
+    with pytest.raises(VerificationFailed, match=r'no proof given(.|\n)*' + passes):
+        check_design(key, design(13), workdir=tmp_path / 'ws_tb13', db=db)
     with pytest.raises(ProofFailed):                                                   # 0 cycles cannot be proved
         insert_design(key, design(0), source='x', db=db, proof=candidate_proof(*modules(0), bound=0))
     with pytest.raises(Disagrees, match="check 'adversary'.*longest run 13 cycles, limit 3"):
@@ -315,6 +321,7 @@ def test_a_proven_design_that_fails_the_testbench_is_rejected(tmp_path):
     retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
     with pytest.raises(VerificationFailed, match='no proof given') as e:
         check_design(key, retimed, workdir=tmp_path / 'ws', db=tmp_path / 'db')
+    assert str(e.value).startswith("the design fails the slot's testbench check 'strict'")   # the hand-out says so
     circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
     with pytest.raises(Disagrees, match="proof and testbench disagree.*check 'strict'"):
         insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof),

@@ -343,7 +343,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
         evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
-                                 budget_s=budget, auto=auto, constants=constants, db=db)
+                                 budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
     elif method == "testbench":                      # contract sim slot: the folder's own testbench is the oracle
         from spire.design_db.verify_sim import run_sim_contract

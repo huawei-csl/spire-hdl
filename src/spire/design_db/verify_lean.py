@@ -294,18 +294,41 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
 
-def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *,
-                       declared: Dict[str, int]) -> Optional[Dict[str, Any]]:
+def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *, declared: Dict[str, int],
+                       err=TestbenchDisagrees,
+                       what: str = "the proven design (proof and testbench disagree)") -> Optional[Dict[str, Any]]:
     """The gate's testbench stage, after a passing proof (and for the golden at seeding): None for every slot that
     is not a contract slot; else `run_testbench` against the slot's tb.sv and frozen checks. A failure here means the
-    proof and the testbench disagree (TestbenchDisagrees)."""
+    proof and the testbench disagree (TestbenchDisagrees). The workspace hand-out runs it before any proof, with
+    `err` VerificationFailed."""
     from spire.design_db.verify_sim import run_testbench
     slot = d.slot_dir(spec_key)
     verification = d.read_json(slot / "verification.json", {})
     if not verification.get("source") or not (slot / "tb.sv").exists():
         return None
     return run_testbench(slot, design_v, workdir, checks=verification.get("testbench_checks") or [],
-                         declared=declared, what="the proven design (proof and testbench disagree)")
+                         declared=declared, err=err, what=what)
+
+
+def _handout_testbench(d: DesignDB, spec_key: str, design_v: Optional[Path], declared: Dict[str, int],
+                       todo: str) -> str:
+    """The workspace hand-out of a contract slot also runs the slot's testbench on the design: seconds, against the
+    minutes of a proof attempt, and a design that fails it cannot be admitted. Returns the hand-out's message: the
+    testbench's failure first, or `todo` with the testbench's numbers."""
+    if design_v is None:
+        return todo
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_tb_") as td:
+        try:
+            block = contract_testbench(d, spec_key, design_v, Path(td), declared=declared, err=VerificationFailed,
+                                       what="the design")
+        except VerificationFailed as exc:
+            return f"{exc}\nFix the design before writing a proof ({todo})"
+    if block is None:
+        return todo
+    checks = "".join(f"; check {n}: longest run {c['cycles_max']}"
+                     + ("" if c["limit"] is None else f" (limit {c['limit']})") for n, c in block["checks"].items())
+    return (f"{todo}\nThe testbench passes: mean {block['cycles_mean']} cycles per run, "
+            f"longest {block['cycles_max']}{checks}")
 
 
 def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
@@ -452,9 +475,10 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 
 def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
                   auto: bool = False, constants: Optional[Dict[str, int]] = None,
-                  db: Optional[str | Path] = None) -> Dict[str, Any]:
+                  db: Optional[str | Path] = None, design_v: Optional[Path] = None) -> Dict[str, Any]:
     """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
-    D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write. `constants`: the candidate's
+    D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write; a contract slot also runs its
+    testbench on `design_v` (the candidate's Verilog) and reports it. `constants`: the candidate's
     declared values (design.py), filled into a contract slot's statement shape. Returns
     {files, axioms, log, depends_on, statement, declared}; raises ProofFailed / ProofRejected / VerificationFailed."""
     from spire.design_db.lean.bridge import (FINAL_THEOREM, InterfaceMismatch, LeanExportOptions, data_ports, design_modules,
@@ -488,8 +512,9 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     elif proof is None:
         work = _project(workdir, {**ctx, **files})
         _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
-        raise VerificationFailed(f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
-                                 f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
+        todo = (f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
+                f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
+        raise VerificationFailed(_handout_testbench(d, spec_key, design_v, declared or {}, todo))
     else:
         files[f"{proof_mod}.lean"] = _text(proof)
     work = _project(workdir, {**ctx, **files})

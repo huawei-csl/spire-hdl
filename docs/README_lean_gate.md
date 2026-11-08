@@ -124,6 +124,7 @@ spire db verify --slot mmac cand.py --workspace ws        # no --proof: exit 2 o
 | Checks first | `cand.py` is spire-native (`build()` → Component), ports match the slot, translatable |
 | Generates in `ws/` | the four frozen files · every layer (`Mmac.lean`, `MmacProof.lean`, …) · every admitted design's `D<h>_Circuit.lean` + `D<h>_Proof.lean` · **`D<hash>_Circuit.lean`** for this candidate (`hash` = its structural hash) · `lakefile.lean`, `lean-toolchain` |
 | Output | `FAIL: no proof given; workspace written to ws — write D<hash>_Proof.lean with theorem implements : Spec.Correct D<hash>_Circuit.eval (layers: Mmac, Dot)` |
+| Contract slots | also run the slot's testbench on the candidate (seconds) and report it: its numbers after the line above, or its failure first (`the design fails the slot's testbench …`), since a design that fails it cannot be admitted |
 | Does not generate | any proof |
 
 ## Phase 5 — the agent writes the proof
@@ -365,7 +366,9 @@ constant), holds the longest run to that limit:
 
 The proof covers every environment and the testbench samples some, so a proven design that fails the testbench
 or a check points at the spec, the translation or the testbench: it is rejected as `TestbenchDisagrees` and logged
-as such. At freeze the same failure on the starting point refuses the slot. Requires `verilator` on PATH.
+as such. At freeze the same failure on the starting point refuses the slot. The workspace hand-out (`verify
+--workspace` without a proof) runs the testbench too, before any proof: a check in seconds for the agent, where a
+proof attempt on a wrong design costs minutes. Requires `verilator` on PATH.
 
 **The cost.** Two selection objectives, each area × cycles × delay with the area and delay of the measurement
 system: `arp` takes the testbench's mean cycles per run (`metrics.json` → `testbench.cycles_mean`), `warp` the
