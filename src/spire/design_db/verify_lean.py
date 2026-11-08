@@ -46,6 +46,9 @@ CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")   # contract slots: 
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
 _STATEMENT = re.compile(r"Spec\.Correct(?: (?:<Circuit>\.[A-Za-z_][A-Za-z0-9_]*|<[A-Z][A-Z0-9_]*>))+")
 _PLACEHOLDER = re.compile(r"<Circuit>|<([A-Z][A-Z0-9_]*)>")
+# Where a message of a lake or Lean log starts: `error: …` (lake), `F.lean:3:4: error: …` (lean), a progress line
+_LOG_MESSAGE = re.compile(r"(?:(?P<lake>error|warning|info|trace): |\S+\.lean:\d+:\d+: (?P<lean>error|warning|info)\b"
+                          r"|[✖⚠✔ℹ] \[\d+/\d+\]|Some required targets)")
 
 
 def _sha(text: str) -> str:
@@ -84,12 +87,42 @@ def _project(workdir: Path, files: Dict[str, str]) -> Path:
     return workdir
 
 
+def lean_errors(text: str, limit: int = 6000, each: int = 1500) -> str:
+    """The error messages of a lake or Lean log, first ones first, without the warnings and the build's progress
+    lines, which (e.g. from a copied proof) would otherwise push the first errors out of a shortened message. Keeps
+    the text before the log's first message (the caller's header); each message is cut at `each` characters, the
+    whole at `limit`, saying how many are left out. The log's last 2 000 characters if it has no error message."""
+    head, errors, cur, started = [], [], None, False
+    for line in text.splitlines():
+        m = _LOG_MESSAGE.match(line)
+        if m:
+            started = True
+            cur = [] if "error" in (m.group("lake"), m.group("lean")) else None
+            if cur is not None:
+                errors.append(cur)
+        if cur is not None:
+            cur.append(line)
+        elif not started:
+            head.append(line)
+    if not errors:
+        return text[-2000:]
+    out, size = head[:], 0
+    for i, msg in enumerate(errors):
+        msg = "\n".join(msg).rstrip()
+        msg = msg if len(msg) <= each else msg[:each] + " …"
+        if i and size + len(msg) > limit:
+            out.append(f"… {len(errors) - i} more error messages left out")
+            break
+        out.append(msg); size += len(msg) + 1
+    return "\n".join(out)
+
+
 def _build(workdir: Path, target: str | Sequence[str], budget_s: float, err, what: str) -> str:
     from spire.design_db.lean.bridge import LeanBuildError, lake_build
     try:
         return lake_build(workdir, *([target] if isinstance(target, str) else target), timeout=budget_s)
     except LeanBuildError as exc:
-        raise err(f"{what}:\n{str(exc)[-2000:]}") from None
+        raise err(f"{what}:\n{lean_errors(str(exc))}") from None
     except subprocess.TimeoutExpired:
         raise err(f"{what}: lake build exceeded {budget_s:g} s") from None
 
@@ -99,7 +132,7 @@ def _check(workdir: Path, module: str, theorem: str, expected: str, err) -> Dict
     try:
         return check_theorems(workdir, [TheoremCheck(module=module, theorem=theorem, expected_type=expected)])
     except ProofCheckError as exc:
-        raise err(str(exc)[-2000:]) from None
+        raise err(lean_errors(str(exc))) from None
 
 
 # --- contract statements -------------------------------------------------------------------------
