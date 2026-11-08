@@ -16,20 +16,24 @@ directly. The DUT module name is bound at compile time via the ``DUT`` macro (``
 """
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
+import os
 import random
 import re
 import runpy
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
-from spire.design_db.verify import VerificationError, VerificationFailed
+from spire.design_db.verify import TestbenchDisagrees, VerificationError, VerificationFailed
 
 DEFAULT_N_VECTORS = 256
 DEFAULT_SIM_BUDGET_S = 300.0
@@ -219,10 +223,11 @@ def _top_module_name(verilog_text: str) -> str:
     raise VerificationError("could not find a module declaration in the design")
 
 
-def _sub(args: List[str], cwd: Path, budget_s: float, what: str) -> subprocess.CompletedProcess:
+def _sub(args: List[str], cwd: Path, budget_s: float, what: str,
+         env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
     try:
         return subprocess.run(args, cwd=str(cwd), capture_output=True, text=True,
-                              timeout=budget_s)
+                              timeout=budget_s, env=env)
     except subprocess.TimeoutExpired:
         raise SimTimeout(f"{what} timed out after {budget_s:g} s — raise the sim budget "
                          f"(--budget / verification.json sim_budget_s)") from None
@@ -293,6 +298,232 @@ def run_contract_tb(tb_dir: Path, design_v: Path, workdir: Path, *, args: Sequen
     return {"pass": ok, "cycles": counts.get("cycles"), "reads": counts.get("reads"), "writes": counts.get("writes"),
             "runs": int(stats.group(1)) if stats else None, "cycles_mean": float(stats.group(2)) if stats else None,
             "cycles_max": int(stats.group(3)) if stats else None, "log": out[-1500:]}
+
+
+def slot_objective(objective: Any, where: Path, arm: str = "lean") -> Optional[str]:
+    """Validate `<arm>.objective` of a folder's metadata: the slot's cost, one of select.CYCLE_OBJECTIVES, or None."""
+    from spire.design_db.select import CYCLE_OBJECTIVES
+    if objective is not None and objective not in CYCLE_OBJECTIVES:
+        raise DesignDBError(f"{where}: {arm}.objective must be one of {CYCLE_OBJECTIVES}, got {objective!r}")
+    return objective
+
+
+def testbench_checks(checks: Any, where: Path, arm: str = "lean") -> List[Dict[str, Any]]:
+    """Validate `<arm>.testbench_checks`: a list of {name, args (-G overrides), max_cycles (optional)}."""
+    out = []
+    for c in checks if isinstance(checks, list) else [None]:
+        ok = (isinstance(c, dict) and set(c) <= {"name", "args", "max_cycles"} and isinstance(c.get("name"), str)
+              and re.fullmatch(r"[a-z][a-z0-9_]*", c["name"]) is not None and isinstance(c.get("args"), list)
+              and all(isinstance(a, str) and TB_PARAM.fullmatch(a) for a in c["args"])
+              and ("max_cycles" not in c or (isinstance(c["max_cycles"], int) and c["max_cycles"] >= 0)
+                   or (isinstance(c["max_cycles"], str) and re.fullmatch(r"<[A-Z][A-Z0-9_]*>", c["max_cycles"]))))
+        if not ok:
+            raise DesignDBError(f"{where}: {arm}.testbench_checks entry {c!r}: expected "
+                                '{"name": "adversary", "args": ["-GENV=2"], "max_cycles": 1000 | "<WORST_CYCLES>"}')
+        out.append({k: c[k] for k in ("name", "args", "max_cycles") if k in c})
+    if len({c["name"] for c in out}) != len(out):
+        raise DesignDBError(f"{where}: {arm}.testbench_checks names must be distinct")
+    return out
+
+
+def run_testbench(tb_dir: Path, design_v: Path, workdir: Path, *, checks: Sequence[Dict[str, Any]],
+                  declared: Dict[str, int], err=TestbenchDisagrees, what: str = "the design",
+                  budget_s: Optional[float] = None) -> Dict[str, Any]:
+    """The contract testbench on one design: its frozen defaults (the cycles the cost uses), then every check with
+    its overrides and limit (`<NAME>` → the design's declared value). Raises `err` on a failure; returns the
+    `metrics.json` testbench block: cycles, reads, writes, runs, cycles_mean, cycles_max, checks."""
+    budget = budget_s if budget_s is not None else DEFAULT_SIM_BUDGET_S
+    base = run_contract_tb(tb_dir, design_v, workdir / "tb", budget_s=budget)
+    if not base["pass"]:
+        raise err(f"{what} fails the slot's testbench (frozen settings):\n{base['log']}")
+    block = {k: base[k] for k in ("cycles", "reads", "writes", "runs", "cycles_mean", "cycles_max")}
+    block["checks"] = {}
+    for c in checks:
+        limit = c.get("max_cycles")
+        if isinstance(limit, str):
+            limit = declared[limit[1:-1]]
+        r = run_contract_tb(tb_dir, design_v, workdir / f"tb_{c['name']}", args=c["args"], budget_s=budget)
+        ok = r["pass"] and (limit is None or (r["cycles_max"] is not None and r["cycles_max"] <= limit))
+        block["checks"][c["name"]] = {"args": c["args"], "cycles_max": r["cycles_max"], "limit": limit, "pass": ok}
+        if not ok:
+            raise err(f"{what} fails the slot's testbench check {c['name']!r} ({' '.join(c['args'])}): "
+                      + (f"longest run {r['cycles_max']} cycles, limit {limit}" if r["pass"] else "FAIL")
+                      + f"\n{r['log']}")
+    return block
+
+
+# --- contract slots, simulation arm: the folder's own testbench is the oracle -------------------
+
+SIM_CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")    # copied from the folder to the slot
+DEFAULT_CONTRACT_SIM_BUDGET_S = 600.0
+_PY_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_PY_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9_=.-]*")
+
+
+def python_checks(checks: Any, folder: Path, where: Path) -> List[Dict[str, Any]]:
+    """Validate `sim.python_checks`: [{name, script, files, args}], a script of the folder run on the design as
+    `python <script> <design.py> <args>` beside `files` (which include the script); it must print PASS."""
+    out = []
+    for c in checks if isinstance(checks, list) else [None]:
+        ok = (isinstance(c, dict) and set(c) <= {"name", "script", "files", "args"} and isinstance(c.get("name"), str)
+              and re.fullmatch(r"[a-z][a-z0-9_]*", c["name"]) is not None and isinstance(c.get("files"), list)
+              and all(isinstance(f, str) and _PY_FILE.fullmatch(f) for f in c["files"])
+              and isinstance(c.get("script"), str) and c["script"] in c["files"] and c["script"].endswith(".py")
+              and isinstance(c.get("args", []), list)
+              and all(isinstance(a, str) and _PY_ARG.fullmatch(a) for a in c.get("args", [])))
+        if not ok:
+            raise DesignDBError(f"{where}: sim.python_checks entry {c!r}: expected "
+                                '{"name": "upsets", "script": "pysim.py", "files": ["pysim.py", "env.py"], '
+                                '"args": ["--quiet"]}')
+        missing = [f for f in c["files"] if not (folder / f).is_file()]
+        if missing:
+            raise DesignDBError(f"{where}: sim.python_checks {c['name']!r}: missing {missing}")
+        out.append({"name": c["name"], "script": c["script"], "files": list(c["files"]),
+                    "args": list(c.get("args", []))})
+    if len({c["name"] for c in out}) != len(out):
+        raise DesignDBError(f"{where}: sim.python_checks names must be distinct")
+    return out
+
+
+def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
+    """The parts of a benchmark folder that a simulation contract freeze reads, and nothing else:
+
+    - `metadata.json`: `sim.objective` (optional, the slot's cost, `arp` or `warp`), `sim.testbench_checks`
+      (optional, extra testbench runs with `-G` overrides that must pass, a numeric `max_cycles` held; their longest
+      runs count for the observed worst case) and `sim.python_checks` (optional, scripts run on the design file in
+      Spire's simulator, e.g. C3's upsets);
+    - `context/starting_point.py`, whose `build()` is the golden;
+    - `description.md`, `tb.sv`, `vectors.dat` and the python checks' files, copied into the slot."""
+    folder = Path(folder).resolve()
+    meta_path = folder / "metadata.json"
+    if not meta_path.exists():
+        raise DesignDBError(f"{folder}: no metadata.json — not a benchmark folder")
+    sim = json.loads(meta_path.read_text()).get("sim") or {}
+    checks = testbench_checks(sim.get("testbench_checks") or [], meta_path, arm="sim")
+    named = [c["name"] for c in checks if isinstance(c.get("max_cycles"), str)]
+    if named:
+        raise DesignDBError(f"{meta_path}: sim.testbench_checks {named}: a sim slot has no declared values, "
+                            "max_cycles must be a number")
+    paths = {"starting_point.py": folder / "context" / "starting_point.py",
+             **{n: folder / n for n in SIM_CONTRACT_FILES}}
+    missing = [str(p.relative_to(folder)) for p in paths.values() if not p.exists()]
+    if missing:
+        raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
+    return {"folder": folder, "objective": slot_objective(sim.get("objective"), meta_path, arm="sim"),
+            "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
+            "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
+
+
+def _value(text: str) -> Any:
+    for cast in (int, float):
+        try:
+            return cast(text)
+        except ValueError:
+            pass
+    return text
+
+
+def run_python_check(files_dir: Path, check: Dict[str, Any], design_py: Path, workdir: Path, *,
+                     budget_s: float) -> Dict[str, Any]:
+    """One python check: `python <script> <design.py> <args>` in a directory holding its files, with this interpreter
+    (Spire importable). The verdict is a `PASS` line and exit code 0; its `TB_<NAME> key=value …` lines (but
+    TB_CASE) are kept as `summary`, e.g. {"faults": {"flips": 384, "hangs": 0, …}}."""
+    workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
+    for name in check["files"]:
+        shutil.copyfile(Path(files_dir) / name, workdir / name)
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}        # no __pycache__ beside the design or in the slot
+    run = _sub([sys.executable, check["script"], str(Path(design_py).resolve()), *check["args"]], workdir, budget_s,
+               f"python check {check['name']}", env=env)
+    out = run.stdout + run.stderr
+    summary = {name.lower(): {k: _value(v) for k, v in re.findall(r"(\w+)=(\S+)", rest)}
+               for name, rest in re.findall(r"^TB_([A-Z_]+) (.*)$", out, re.M) if name != "CASE"}
+    return {"pass": run.returncode == 0 and re.search(r"^PASS$", out, re.M) is not None, "summary": summary,
+            "log": out[-1500:]}
+
+
+def run_sim_contract(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *,
+                     design_py: Optional[Path]) -> Dict[str, Any]:
+    """The gate of a simulation contract slot (`method: testbench`): the slot's testbench is the oracle. Its frozen
+    defaults, every testbench check (must pass, a numeric limit held), then every python check on the design file.
+    Returns the evidence: {"testbench": the metrics.json block, "worst_cycles": {"value": the longest run observed
+    over the testbench runs, "kind": "observed"}}; raises VerificationFailed."""
+    slot = d.slot_dir(spec_key)
+    verification = d.read_json(slot / "verification.json", {})
+    budget = float(verification.get("sim_budget_s", DEFAULT_CONTRACT_SIM_BUDGET_S))
+    block = run_testbench(slot, design_v, workdir, checks=verification.get("testbench_checks") or [], declared={},
+                          err=VerificationFailed, what="the design", budget_s=budget)
+    longest = [block["cycles_max"]] + [c["cycles_max"] for c in block["checks"].values()]
+    for c in verification.get("python_checks") or []:
+        if design_py is None:
+            raise VerificationFailed(f"this slot's check {c['name']!r} runs the design in Spire's simulator: insert it "
+                                     "as a .py file defining build()")
+        r = run_python_check(slot / "harness", c, design_py, workdir / f"py_{c['name']}", budget_s=budget)
+        block["checks"][c["name"]] = {"script": c["script"], "summary": r["summary"], "pass": r["pass"]}
+        if not r["pass"]:
+            raise VerificationFailed(f"the design fails the slot's check {c['name']!r}:\n{r['log']}")
+    evidence: Dict[str, Any] = {"testbench": block}
+    if all(v is not None for v in longest):
+        evidence["worst_cycles"] = {"value": max(longest), "kind": "observed"}
+    return evidence
+
+
+def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
+                        sim_budget_s: float = DEFAULT_CONTRACT_SIM_BUDGET_S, dry_run: bool = False,
+                        db: Optional[str | Path] = None) -> Dict[str, Any]:
+    """Register and freeze a simulation contract slot from a benchmark folder (`set-verification --testbench --from`;
+    see `read_sim_folder` for what is read): the starting point becomes the golden and must pass the folder's
+    testbench and checks; every later design is judged by them alone. Everything is checked before anything is
+    written: on failure, or with `dry_run`, the DB is unchanged. Returns the verification record plus `spec_key`;
+    the caller seeds the golden."""
+    from spire.design_db.insert import _elaborate_python
+    from spire.design_db.keys import golden_and_key
+    from spire.design_db.store import register_slot
+    src = read_sim_folder(folder)
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_simctr_") as td:
+        _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
+    net = info["netlist"]
+    golden_verilog, _ports, key = golden_and_key(net)
+    d = DesignDB.open(db)
+    existing = d.read_json(d.slot_dir(key) / "verification.json", None)
+    if existing is not None and existing.get("method", "cec") != "cec":
+        raise DesignDBError(f"slot {key[:12]}… already has a frozen verification (immutable)")
+    text = {n: p.read_text() for n, p in src["paths"].items()}
+    harness = {f: (src["folder"] / f).read_text() for c in src["python_checks"] for f in c["files"]}
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_simfrz_") as td:
+        golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
+        run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared={}, err=DesignDBError,
+                      what="the starting point", budget_s=sim_budget_s)
+        for c in src["python_checks"]:
+            r = run_python_check(src["folder"], c, src["paths"]["starting_point.py"], Path(td) / f"py_{c['name']}",
+                                 budget_s=sim_budget_s)
+            if not r["pass"]:
+                raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
+    sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
+    verification = {"schema": 1, "method": "testbench", "objective": src["objective"],
+                    "testbench_checks": src["checks"], "python_checks": src["python_checks"],
+                    "sim_budget_s": float(sim_budget_s),
+                    "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
+                               "files_sha": {**{n: sha(text[n]) for n in SIM_CONTRACT_FILES},
+                                             **{f"harness/{n}": sha(t) for n, t in harness.items()}}},
+                    "author": author, "frozen": now_ts()}
+    if dry_run:
+        return {**verification, "spec_key": key, "dry_run": True}
+    register_slot(net, db=db)
+    slot = d.slot_dir(key)
+    for name in SIM_CONTRACT_FILES:
+        (slot / name).unlink(missing_ok=True)
+        d.atomic_write_text(slot / name, text[name])
+        (slot / name).chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    if harness:
+        shutil.rmtree(slot / "harness", ignore_errors=True)
+        (slot / "harness").mkdir()
+        for name, t in harness.items():
+            (slot / "harness" / name).write_text(t)
+            (slot / "harness" / name).chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+    if not (slot / "starting_point.py").exists():                 # seeding runs the python checks on it
+        d.atomic_write_text(slot / "starting_point.py", text["starting_point.py"])
+    d.write_json(slot / "verification.json", verification)
+    return {**verification, "spec_key": key}
 
 
 # --- freeze + gate check --------------------------------------------------------------------

@@ -303,7 +303,7 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
             "slot has no verification set — choose one first: "
             "spire db set-verification --slot <key> [--cec | --auto | --stimulus <file> | --lean-spec <file>]")
     method = verification.get("method")
-    if method not in ("cec", "sim", "lean", "lean-sat"):
+    if method not in ("cec", "sim", "lean", "lean-sat", "testbench"):
         raise DesignDBError(f"verification method {method!r} is not supported")
     if method == "cec" and spec.get("class") == "sequential":
         raise CECInapplicable("CEC is inapplicable to sequential slots (no register mapping)")
@@ -321,10 +321,13 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
 def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Path,
               budget: float, db: Optional[str | Path], *, netlist: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
-              hash10: str = "", constants: Optional[Dict[str, int]] = None) -> Optional[Dict[str, Any]]:
+              hash10: str = "", constants: Optional[Dict[str, int]] = None,
+              design_py: Optional[Path] = None) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
     returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
-    Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values."""
+    Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values.
+    A contract sim slot (`testbench`) returns its testbench block and the observed worst case; `design_py` is the
+    design file its python checks run."""
     if method == "cec":
         cec_check(design_v, d.slot_dir(spec_key) / "golden.v", tdir / "cec", budget_s=budget)
     elif method in ("lean", "lean-sat"):
@@ -342,6 +345,11 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
         evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
                                  budget_s=budget, auto=auto, constants=constants, db=db)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
+    elif method == "testbench":                      # contract sim slot: the folder's own testbench is the oracle
+        from spire.design_db.verify_sim import run_sim_contract
+        if _is_golden(d, spec_key, design_v, netlist):
+            design_py = d.slot_dir(spec_key) / "starting_point.py"
+        return run_sim_contract(d, spec_key, design_v, tdir / "sim", design_py=design_py)
     else:
         from spire.design_db.verify_sim import run_frozen_tb
         run_frozen_tb(spec_key, design_v, tdir / "sim", db=db, budget_s=budget)
@@ -421,7 +429,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
-                                 constants=(python_src or {}).get("constants"))
+                                 constants=(python_src or {}).get("constants"),
+                                 design_py=(python_src or {}).get("entry"))
         except VerificationError as exc:
             if not (method == "lean" and proof is None):     # no proof yet: a workspace hand-out, not a verdict
                 _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
@@ -493,7 +502,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         # The gate: run the frozen verification (raises on anything but PASS).
         try:
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
-                                 hash10=design_key[:10], constants=(python_src or {}).get("constants"))
+                                 hash10=design_key[:10], constants=(python_src or {}).get("constants"),
+                                 design_py=(python_src or {}).get("entry"))
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -516,7 +526,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             metrics["notes"] = f"transistor estimate unavailable: {exc}"
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
             metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp`
-        if evidence and "WORST_CYCLES" in (evidence.get("declared") or {}):   # the cycles of `warp`: proved
+        if evidence and evidence.get("worst_cycles") is not None:             # the cycles of `warp`: observed
+            metrics["worst_cycles"] = evidence["worst_cycles"]
+        elif evidence and "WORST_CYCLES" in (evidence.get("declared") or {}):   # or proved
             metrics["worst_cycles"] = {"value": evidence["declared"]["WORST_CYCLES"], "kind": "proved"}
 
         design_id = f"{source}:{design_key[:10]}"
@@ -545,7 +557,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             if py.exists():
                 shutil.copyfile(py, tmp_dir / "design.py")
                 prov["python_source"] = {"kind": "copied", "entry": "design.py"}
-        if evidence is not None:              # Lean tier: keep the proof and what it depends on
+        if evidence is not None and "files" in evidence:   # Lean tier: keep the proof and what it depends on
             (tmp_dir / "lean").mkdir()
             for name, text in evidence["files"].items():
                 (tmp_dir / "lean" / name).write_text(text)

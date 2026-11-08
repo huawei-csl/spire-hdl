@@ -668,6 +668,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `check_stimulus(spec_key, *, stimulus_file, n_vectors=, seed=, db=)` | Dry-run an authored stimulus generator against the slot interface; writes nothing (`set-verification --check`). |
 | `run_frozen_tb(spec_key, candidate_v, workdir, *, db=None, budget_s=None)` | Run the frozen simulation oracle. |
 | `freeze_lean_verification(spec_key, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Freeze the Lean oracle: Spec = golden equivalence (`set-verification --lean`). |
+| `freeze_sim_contract(folder, *, author=None, sim_budget_s=600, dry_run=False, db=None)` | Register and freeze a contract slot judged by the folder's own testbench and python checks, the simulation arm (`set-verification --testbench --from`; `README_lean_gate.md`, "Contract slots"). |
 | `freeze_lean_contract(folder, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Register and freeze a contract slot from a benchmark folder: its `Spec.lean`, its starting point as the golden, its `GoldenCircuitProof.lean` checked once (`set-verification --lean --from`; `README_lean_gate.md`, "Contract slots"). |
 | `add_spec(spec_key, name, spec_lean, proof_lean, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Admit a spec layer with its `equiv` proof (`add-spec`). |
 | `run_lean_gate(spec_key, netlist, proof, workdir, *, hash10, budget_s, db=None)` | Run the Lean oracle on one candidate netlist; returns circuit, proof, axioms, log, imports. |
@@ -708,7 +709,7 @@ The verification-related commands have distinct jobs:
 
 | Command | Scope | Writes? | Purpose |
 |---|---:|---:|---|
-| `set-verification` | slot | yes | Choose the oracle used by later checks and seed the golden (`--no-seed` to skip). Sim tiers freeze a trace; `--lean` freezes golden equivalence as the spec; `--lean --from FOLDER` registers and freezes a contract slot from a benchmark folder. `--check` dry-runs either. |
+| `set-verification` | slot | yes | Choose the oracle used by later checks and seed the golden (`--no-seed` to skip). Sim tiers freeze a trace; `--lean` freezes golden equivalence as the spec; `--lean --from FOLDER` registers and freezes a contract slot from a benchmark folder, `--testbench --from FOLDER` its simulation-arm twin. `--check` dry-runs either. |
 | `add-spec NAME SPEC PROOF` | slot | yes | Lean tier: admit a proven-equivalent spec layer (append-only). |
 | `verify <design>` | candidate | no | Run the slot oracle and report `PASS` or `FAIL`. Lean tier: `--proof FILE`; `--workspace DIR` keeps the Lean project (without `--proof`: writes the workspace and names the proof file to write). |
 | `insert <design>` | candidate | yes, on pass | Run the same check, then admit the candidate. |
@@ -743,6 +744,7 @@ Most operations exist on both sides; the gaps are deliberate:
 | `spire db set-verification --check` | `check_stimulus()` / `freeze_lean_verification(dry_run=True)` | |
 | `spire db set-verification --lean` | `freeze_lean_verification()` | `--workspace DIR` ↔ `keep_dir=` |
 | `spire db set-verification --lean --from FOLDER` | `freeze_lean_contract()` | Also registers the slot, from the folder's `context/starting_point.py`. |
+| `spire db set-verification --testbench --from FOLDER` | `freeze_sim_contract()` | Same, judged by the folder's testbench. |
 | `spire db add-spec` | `add_spec()` | |
 | `spire db verify --proof / --workspace` | `check_design(proof=, workdir=)` | |
 | `spire db insert --proof` | `insert_design(proof=)` | |

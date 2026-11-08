@@ -373,3 +373,22 @@ worst-case cycles (`metrics.json` → `worst_cycles`, `{"value": …, "kind": "p
 declares `WORST_CYCLES` and proved its statement). `lean.objective` names the slot's cost and is frozen in
 `verification.json` (`objective`), for the tools that run agents on the slot; `warp` needs `<WORST_CYCLES>` in the
 statement. A design without the cycles is not eligible: in a Lean slot only C2-style designs have a `warp`.
+
+**The simulation arm.** The same folder also gives a slot judged by its testbench alone, for comparing proofs with
+simulation on the same task:
+
+```bash
+spire db set-verification --testbench --from accel_contracts/c3_upset [--author A] [--budget S] [--check]
+```
+
+Method `testbench`: the gate runs the folder's `tb.sv` with its frozen defaults and every
+`sim.testbench_checks` run (`-G` overrides, each must pass; a numeric `max_cycles` is held), then every
+`sim.python_checks` script on the design file (`python <script> <design.py> <args>` beside the script's files,
+copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=value` lines are kept), e.g. C3's
+384 sampled upsets with `pysim.py`. No proof. `metrics.json` gets the same `testbench` block (python checks
+under `checks` with their `summary`) and `worst_cycles = {"value": the longest run observed over the testbench
+runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
+freeze reads only `sim.objective`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
+`description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
+before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
+one starting point have the same key: use one DB per arm.

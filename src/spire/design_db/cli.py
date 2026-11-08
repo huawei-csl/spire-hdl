@@ -214,6 +214,8 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
     from spire.design_db.verify import DEFAULT_CEC_BUDGET_S, VERIFICATION_SCHEMA
     if args.from_folder is not None:
         return _set_verification_from(args)
+    if args.testbench:
+        raise DesignDBError("--testbench goes with --from FOLDER (the folder's own testbench)")
     if args.slot is None:
         raise DesignDBError("--slot is required (or --lean --from FOLDER, which registers the slot)")
     if args.check and args.stimulus is None and not args.lean:
@@ -277,13 +279,22 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
 
 
 def _set_verification_from(args: argparse.Namespace) -> int:
-    """`set-verification --lean --from FOLDER`: register and freeze a contract slot from a benchmark folder."""
-    if not args.lean or args.cec or args.auto or args.stimulus is not None or args.lean_sat:
-        raise DesignDBError("--from goes with --lean only")
+    """`set-verification --lean | --testbench --from FOLDER`: register and freeze a contract slot from a benchmark
+    folder, proof-gated (Lean) or judged by the folder's own testbench (sim)."""
+    if args.lean == args.testbench or args.cec or args.auto or args.stimulus is not None or args.lean_sat:
+        raise DesignDBError("--from goes with exactly one of --lean | --testbench")
     if args.slot is not None:
         raise DesignDBError("--from registers the slot from the folder's starting point; drop --slot")
-    from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_contract
     _open(args.db, create=True)
+    if args.testbench:
+        if args.workspace is not None:
+            raise DesignDBError("--workspace only applies to --lean")
+        from spire.design_db.verify_sim import DEFAULT_CONTRACT_SIM_BUDGET_S, freeze_sim_contract
+        verification = freeze_sim_contract(
+            args.from_folder, author=args.author, db=args.db, dry_run=args.check,
+            sim_budget_s=args.budget if args.budget is not None else DEFAULT_CONTRACT_SIM_BUDGET_S)
+        return _print_frozen(args, verification.pop("spec_key"), verification)
+    from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_contract
     verification = freeze_lean_contract(
         args.from_folder, author=args.author, db=args.db, dry_run=args.check, keep_dir=_opt_path(args.workspace),
         lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
@@ -371,6 +382,11 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--lean", action="store_true",
                    help="freeze the Lean oracle: Spec = equivalence to the golden (model captured at registration); "
                         "add nicer, proven-equivalent specs later with `add-spec`")
+    p.add_argument("--testbench", action="store_true",
+                   help="with --from: a contract slot judged by the folder's own testbench (the simulation arm): "
+                        "tb.sv with its frozen defaults and sim.testbench_checks (-G overrides; their longest runs "
+                        "are the observed worst case), plus sim.python_checks (scripts run on the design.py in "
+                        "Spire's simulator, e.g. upsets); sim.objective names the cost")
     p.add_argument("--from", default=None, metavar="FOLDER", dest="from_folder",
                    help="with --lean: a contract slot from a benchmark folder — registers the slot "
                         "(golden: context/starting_point.py, its build()) and freezes the folder's own spec. "

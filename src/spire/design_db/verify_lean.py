@@ -233,6 +233,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
+    from spire.design_db.verify_sim import slot_objective, testbench_checks
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
@@ -255,63 +256,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     shape = lean.get("statement")
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
-            "checks": _testbench_checks(lean.get("testbench_checks") or [], meta_path),
-            "objective": _objective(lean.get("objective"), meta_path),
+            "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
+            "objective": slot_objective(lean.get("objective"), meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
-
-
-def _objective(objective: Any, where: Path) -> Optional[str]:
-    """Validate `lean.objective`: the slot's cost, one of select.CYCLE_OBJECTIVES (or absent)."""
-    from spire.design_db.select import CYCLE_OBJECTIVES
-    if objective is not None and objective not in CYCLE_OBJECTIVES:
-        raise DesignDBError(f"{where}: lean.objective must be one of {CYCLE_OBJECTIVES}, got {objective!r}")
-    return objective
-
-
-def _testbench_checks(checks: Any, where: Path) -> List[Dict[str, Any]]:
-    """Validate `lean.testbench_checks`: a list of {name, args (-G overrides), max_cycles (optional)}."""
-    from spire.design_db.verify_sim import TB_PARAM
-    out = []
-    for c in checks if isinstance(checks, list) else [None]:
-        ok = (isinstance(c, dict) and set(c) <= {"name", "args", "max_cycles"} and isinstance(c.get("name"), str)
-              and re.fullmatch(r"[a-z][a-z0-9_]*", c["name"]) is not None and isinstance(c.get("args"), list)
-              and all(isinstance(a, str) and TB_PARAM.fullmatch(a) for a in c["args"])
-              and ("max_cycles" not in c or (isinstance(c["max_cycles"], int) and c["max_cycles"] >= 0)
-                   or (isinstance(c["max_cycles"], str) and re.fullmatch(r"<[A-Z][A-Z0-9_]*>", c["max_cycles"]))))
-        if not ok:
-            raise DesignDBError(f"{where}: lean.testbench_checks entry {c!r}: expected "
-                                '{"name": "adversary", "args": ["-GENV=2"], "max_cycles": 1000 | "<WORST_CYCLES>"}')
-        out.append({k: c[k] for k in ("name", "args", "max_cycles") if k in c})
-    if len({c["name"] for c in out}) != len(out):
-        raise DesignDBError(f"{where}: lean.testbench_checks names must be distinct")
-    return out
-
-
-def run_testbench(tb_dir: Path, design_v: Path, workdir: Path, *, checks: Sequence[Dict[str, Any]],
-                  declared: Dict[str, int], err=TestbenchDisagrees, what: str = "the design",
-                  budget_s: Optional[float] = None) -> Dict[str, Any]:
-    """The contract testbench on one design: its frozen defaults (the cycles the cost uses), then every check with
-    its overrides and limit (`<NAME>` → the design's declared value). Raises `err` on a failure; returns the
-    `metrics.json` testbench block: cycles, reads, writes, runs, cycles_mean, cycles_max, checks."""
-    from spire.design_db.verify_sim import DEFAULT_SIM_BUDGET_S, run_contract_tb
-    budget = budget_s if budget_s is not None else DEFAULT_SIM_BUDGET_S
-    base = run_contract_tb(tb_dir, design_v, workdir / "tb", budget_s=budget)
-    if not base["pass"]:
-        raise err(f"{what} fails the slot's testbench (frozen settings):\n{base['log']}")
-    block = {k: base[k] for k in ("cycles", "reads", "writes", "runs", "cycles_mean", "cycles_max")}
-    block["checks"] = {}
-    for c in checks:
-        limit = c.get("max_cycles")
-        if isinstance(limit, str):
-            limit = declared[limit[1:-1]]
-        r = run_contract_tb(tb_dir, design_v, workdir / f"tb_{c['name']}", args=c["args"], budget_s=budget)
-        ok = r["pass"] and (limit is None or (r["cycles_max"] is not None and r["cycles_max"] <= limit))
-        block["checks"][c["name"]] = {"args": c["args"], "cycles_max": r["cycles_max"], "limit": limit, "pass": ok}
-        if not ok:
-            raise err(f"{what} fails the slot's testbench check {c['name']!r} ({' '.join(c['args'])}): "
-                      + (f"longest run {r['cycles_max']} cycles, limit {limit}" if r["pass"] else "FAIL")
-                      + f"\n{r['log']}")
-    return block
 
 
 def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *,
@@ -319,6 +266,7 @@ def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path
     """The gate's testbench stage, after a passing proof (and for the golden at seeding): None for every slot that
     is not a contract slot; else `run_testbench` against the slot's tb.sv and frozen checks. A failure here means the
     proof and the testbench disagree (TestbenchDisagrees)."""
+    from spire.design_db.verify_sim import run_testbench
     slot = d.slot_dir(spec_key)
     verification = d.read_json(slot / "verification.json", {})
     if not verification.get("source") or not (slot / "tb.sv").exists():
@@ -374,6 +322,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                      "the spec or the starting point's proof does not compile")
         axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
+        from spire.design_db.verify_sim import run_testbench
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
                       what="the starting point", budget_s=None)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",

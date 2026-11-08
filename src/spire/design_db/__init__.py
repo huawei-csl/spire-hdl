@@ -30,4 +30,4 @@ from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, CECInapplicable, CECTi
 from spire.design_db.verify_lean import (add_lean_module, add_spec, freeze_lean_contract,  # noqa: F401
                                          freeze_lean_verification, run_lean_gate)
 from spire.design_db.verify_sim import (SimTimeout, check_stimulus,  # noqa: F401
-                                        freeze_sim_verification, run_frozen_tb)
+                                        freeze_sim_contract, freeze_sim_verification, run_frozen_tb)
