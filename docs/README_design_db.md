@@ -382,7 +382,9 @@ designs it cannot be computed for (`unmeasured`, e.g. not yet scored on that sys
 Each design's `metrics.json` contains one block per measurement system. The insert gate stamps:
 
 - `aig`: structural nodes, depth, and latch count;
-- `transistors`: yosys heavy-pipeline transistor estimate, with delay borrowed from `aig`.
+- `transistors`: yosys heavy-pipeline transistor estimate, with delay borrowed from `aig`: the logic as yosys
+  `stat -tech cmos` counts it, plus a fixed 16 transistors per register bit (`register_bits`: every flip-flop and
+  latch; yosys itself prices only a plain flip-flop, at 16, and leaves out those with a reset or an enable).
 
 Additional systems, such as `asap7`, can be added with `annotate`.
 
@@ -403,7 +405,7 @@ Example metric block:
     "objectives": {"area": "aig_nodes", "delay": "aig_depth"}
   },
   "transistors": {
-    "metrics": {"transistors_heavy": 202},
+    "metrics": {"transistors_heavy": 330, "register_bits": 8},
     "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}
   }
 }
@@ -513,7 +515,7 @@ This adds an `asap7` block to `metrics.json` without changing the gate-stamped `
     "objectives": {"area": "aig_nodes", "delay": "aig_depth"}
   },
   "transistors": {
-    "metrics": {"transistors_heavy": 202},
+    "metrics": {"transistors_heavy": 330, "register_bits": 8},
     "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}
   },
   "asap7": {

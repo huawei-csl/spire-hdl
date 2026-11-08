@@ -520,7 +520,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             from spire.helpers import extract_yosys_heavy_metrics_from_verilog
             heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines())
             metrics["transistors"] = {
-                "metrics": {"transistors_heavy": int(heavy["estimated_num_transistors"])},
+                "metrics": {"transistors_heavy": int(heavy["estimated_num_transistors"]),
+                            "register_bits": int(heavy["register_bits"])},
                 "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}}
         except Exception as exc:  # metric enrichment must never block a correct insert
             metrics["notes"] = f"transistor estimate unavailable: {exc}"
