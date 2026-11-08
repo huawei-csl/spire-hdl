@@ -716,7 +716,7 @@ The verification-related commands have distinct jobs:
 |---|---:|---:|---|
 | `set-verification` | slot | yes | Choose the oracle used by later checks and seed the golden (`--no-seed` to skip). Sim tiers freeze a trace; `--lean` freezes golden equivalence as the spec; `--lean --from FOLDER` registers and freezes a contract slot from a benchmark folder, `--testbench --from FOLDER` its simulation-arm twin. `--check` dry-runs either. |
 | `add-spec NAME SPEC PROOF` | slot | yes | Lean tier: admit a proven-equivalent spec layer (append-only). |
-| `verify <design>` | candidate | no | Run the slot oracle and report `PASS` or `FAIL`. Lean tier: `--proof FILE`; `--workspace DIR` keeps the Lean project (without `--proof`: writes the workspace and names the proof file to write). |
+| `verify <design>` | candidate | no | Run the slot oracle and report `PASS` or `FAIL` (a `FAIL` also prints its full reason, e.g. the Lean errors, on stderr, as `insert` does). Lean tier: `--proof FILE`; `--workspace DIR` keeps the Lean project (without `--proof`: writes the workspace and names the proof file to write). |
 | `insert <design>` | candidate | yes, on pass | Run the same check, then admit the candidate. |
 
 `insert` and `verify` accept `.py`, `.v`, and `.sv` inputs (Lean-gated slots: `.py` only, and `insert`

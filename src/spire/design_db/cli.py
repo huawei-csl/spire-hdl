@@ -208,6 +208,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
             fail["workspace"] = workdir
             fail["next"] = f"write/repair the D<hash>_Proof.lean in {workdir}, `lake build` there, then insert --proof"
         print(json.dumps(fail, indent=2, sort_keys=True))
+        print(f"FAIL ({type(exc).__name__}): {exc}", file=sys.stderr)   # full reason (e.g. Lean errors), as insert
         return 2
     print(json.dumps(result, indent=2, sort_keys=True))
     return 0

@@ -197,7 +197,10 @@ def test_cli_verify_advisory(db, tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["verdict"] == "PASS" and out["method"] == "cec"
     assert cli_main(["db", "verify", str(bad), "--slot", "adder8"]) == 2
-    assert json.loads(capsys.readouterr().out)["verdict"] == "FAIL"
+    res = capsys.readouterr()
+    fail = json.loads(res.out)
+    assert fail["verdict"] == "FAIL"
+    assert res.err.startswith(f"FAIL ({fail['type']}): {fail['reason']}")      # the full reason goes to stderr
     assert DesignDB.open(db).read_json(_slot(db, key) / "index.json", {}) == {}   # nothing admitted
 
     # a slot with no oracle set → a setup error, not a candidate verdict
