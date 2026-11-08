@@ -426,12 +426,15 @@ def _value(text: str) -> Any:
 def run_python_check(files_dir: Path, check: Dict[str, Any], design_py: Path, workdir: Path, *,
                      budget_s: float) -> Dict[str, Any]:
     """One python check: `python <script> <design.py> <args>` in a directory holding its files, with this interpreter
-    (Spire importable). The verdict is a `PASS` line and exit code 0; its `TB_<NAME> key=value …` lines (but
-    TB_CASE) are kept as `summary`, e.g. {"faults": {"flips": 384, "hangs": 0, …}}."""
+    (Spire importable) and the design's directory on PYTHONPATH (its helper modules). The verdict is a `PASS` line
+    and exit code 0; its `TB_<NAME> key=value …` lines (but TB_CASE) are kept as `summary`, e.g.
+    {"faults": {"flips": 384, "hangs": 0, …}}."""
     workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
     for name in check["files"]:
         shutil.copyfile(Path(files_dir) / name, workdir / name)
-    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}        # no __pycache__ beside the design or in the slot
+    design_dir = str(Path(design_py).resolve().parent)            # the design's own helper modules import
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1",          # no __pycache__ beside the design or in the slot
+           "PYTHONPATH": os.pathsep.join(p for p in (design_dir, os.environ.get("PYTHONPATH")) if p)}
     run = _sub([sys.executable, check["script"], str(Path(design_py).resolve()), *check["args"]], workdir, budget_s,
                f"python check {check['name']}", env=env)
     out = run.stdout + run.stderr
