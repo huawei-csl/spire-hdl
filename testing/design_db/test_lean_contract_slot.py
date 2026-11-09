@@ -91,7 +91,8 @@ end GoldenCircuitProof
 def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
                 statement: str | None = None, state_addressing: bool | None = None,
-                checks: list | None = None, objective: str | None = None) -> Path:
+                checks: list | None = None, objective: str | None = None,
+                keep_registers: bool | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -103,6 +104,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['testbench_checks'] = checks
     if objective is not None:
         lean['objective'] = objective
+    if keep_registers is not None:
+        lean['keep_registers'] = keep_registers
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -160,7 +163,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     assert v['method'] == 'lean' and v['state_addressing'] is False and v['source']['folder'] == str(folder.resolve())
     assert set(v['source']['files_sha']) == set(COPIED) and v['golden_proof_sha']
     assert v['statement'] == 'Spec.Correct <Circuit>.machine'             # the default shape
-    assert v['objective'] is None
+    assert v['objective'] is None and v['keep_registers'] is False
     [seed] = (slot / 'designs').glob('original:*')                        # the golden, its evidence the proof's axioms
     assert provenance(slot, seed.name)['proof'].startswith('slot lean/GoldenCircuitProof.lean')
     assert 'GoldenCircuitProof.implements' in json.loads((seed / 'lean' / 'axioms.json').read_text())
@@ -293,9 +296,10 @@ def test_state_addressing_gives_every_circuit_its_register_bits(tmp_path):
     with pytest.raises(DesignDBError, match='does not compile'):           # no stateBits without the flag
         freeze_lean_contract(plain, db=tmp_path / 'db', dry_run=True)
     folder = make_folder(tmp_path / 'bits', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem, statement=shape,
-                         state_addressing=True)
+                         state_addressing=True, keep_registers=True)
     v = freeze_lean_contract(folder, db=tmp_path / 'db')
     slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
+    assert v['keep_registers'] is True                                    # C3-like: duplicated registers count
     assert v['state_addressing'] is True and 'def flipBit' in (slot / 'lean' / 'GoldenCircuit.lean').read_text()
     assert 'def flipBit' in json.loads((slot / 'golden_lean.json').read_text())['circuit']
     retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))

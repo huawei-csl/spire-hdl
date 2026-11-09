@@ -18,7 +18,7 @@ from spire.design_db.store import DesignDBError
 pytestmark = pytest.mark.skipif(shutil.which('verilator') is None, reason='the slot runs its testbench')
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, design_text  # noqa: E402
+from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, SHADOW, design_text  # noqa: E402
 
 ADVERSARY = [{'name': 'adversary', 'args': ['-GENV=2']}]                       # longest run 13 cycles
 CLEAR = [{'name': 'clear', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['--runs=3']}]
@@ -117,6 +117,28 @@ def test_the_starting_point_must_pass_everything(tmp_path):
 def test_folder_errors_come_before_any_run(tmp_path, sim, match):
     with pytest.raises(DesignDBError, match=match):
         freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim), db=tmp_path / 'db')
+
+
+def test_keep_registers_counts_a_duplicated_register(tmp_path):
+    shadow = tmp_path / 'shadow.py'; shadow.write_text(SHADOW)
+    found = {}
+    for name, extra in (('merged', None), ('kept', {'keep_registers': True})):
+        db = tmp_path / name
+        v = freeze_sim_contract(make_folder(tmp_path / f'folder_{name}', python=None, extra=extra), db=db)
+        assert v['keep_registers'] is (name == 'kept')                         # frozen with the slot, default off
+        seed_original(v['spec_key'], db=db)
+        slot = DesignDB.open(db).slot_dir(v['spec_key'])
+        [seed] = (slot / 'designs').glob('original:*')
+        r = insert_design(v['spec_key'], shadow, source='agent:rtl-sim', db=db)
+        found[name] = (metrics(slot, seed.name), metrics(slot, r.design_id))
+    bits = lambda m: (m['transistors']['metrics']['register_bits'], m['aig']['metrics']['aig_latches'])
+    golden, design = found['merged']                                           # synthesis merges the copy away:
+    assert bits(golden) == bits(design) == (24, 24) and design['aig'] == golden['aig']   # it costs nothing
+    golden, design = found['kept']
+    assert bits(golden) == (24, 24) and bits(design) == (48, 48)               # the copy counts, and so does the
+    assert design['aig']['metrics']['aig_nodes'] > golden['aig']['metrics']['aig_nodes']   # comparison of the two
+    assert (design['transistors']['metrics']['transistors_heavy']
+            > golden['transistors']['metrics']['transistors_heavy'] + 24 * 16)
 
 
 def test_cli_flags(tmp_path):

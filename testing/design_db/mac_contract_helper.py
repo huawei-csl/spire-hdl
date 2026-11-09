@@ -91,3 +91,26 @@ class NoClear(Component):
 def build():
     return NoClear().to_netlist("mac", with_clock=True, with_reset=True)
 '''
+
+# The golden MAC with a copy of its accumulator: y reads both, and they differ only after a register upset. Synthesis
+# merges the two registers, so the copy and the comparison count only in a slot with keep_registers.
+SHADOW = '''from spire import Bool, Component, IORecord, Input, Output, Register, SInt
+from spire.expr import mux
+
+
+class Shadow(Component):
+    def __init__(self):
+        self.io = IORecord(a=Input(SInt(8)), b=Input(SInt(8)), en=Input(Bool()), clear=Input(Bool()),
+                           y=Output(SInt(24)))
+        self.elaborate()
+
+    def elaborate(self):
+        acc = Register(SInt(24), init=0, name="acc"); copy = Register(SInt(24), init=0, name="acc_copy")
+        nxt = mux(self.io.clear, 0, mux(self.io.en, acc + self.io.a * self.io.b, acc))
+        acc <<= nxt; copy <<= nxt
+        self.io.y <<= mux(acc == copy, acc, 0)
+
+
+def build():
+    return Shadow().to_netlist("mac", with_clock=True, with_reset=True)
+'''

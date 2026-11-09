@@ -258,7 +258,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`) and
       `lean.testbench_checks` (optional: extra testbench runs, `{"name", "args": ["-G<param>=<int>", …],
       "max_cycles": <int> | "<NAME>"}`, the longest run held to the limit; without max_cycles the run must pass) and
-      `lean.objective` (optional: the slot's cost, `arp` or `warp`; `warp` needs `<WORST_CYCLES>` in the statement);
+      `lean.objective` (optional: the slot's cost, `arp` or `warp`; `warp` needs `<WORST_CYCLES>` in the statement)
+      and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a design as
+      written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -291,6 +293,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
             "objective": slot_objective(lean.get("objective"), meta_path),
+            "keep_registers": bool(lean.get("keep_registers")),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
 
@@ -389,6 +392,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
                     "statement": shape, "state_addressing": src["state_addressing"],
                     "testbench_checks": src["checks"], "objective": src["objective"],
+                    "keep_registers": src["keep_registers"],
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
                     "author": author, "frozen": now_ts()}

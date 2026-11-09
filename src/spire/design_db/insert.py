@@ -215,8 +215,10 @@ def _lean_ports(spec: Dict[str, Any], method: Optional[str]):
     return data_ports(spec.get("ports", []), spec.get("clock"))
 
 
-def _candidate_aag(design_v: Path, workdir: Path) -> List[str]:
-    """Convert a candidate to AAG **out of process** (dedup hash / ports / metrics).
+def _candidate_aag(design_v: Path, workdir: Path, keep_registers: bool = False) -> List[str]:
+    """Convert a candidate to AAG **out of process** (dedup hash / ports / metrics). `keep_registers` (a contract
+    slot's setting): no register of the design as written is merged or removed, so a duplicated register and the logic
+    comparing the copies are in the AIG, and a design with them is not a duplicate of the one without.
 
     Never in-process pyosys: a pyosys ``log_error`` (e.g. ``write_aiger`` on an async-reset FF)
     hard-exits the host process — unacceptable for a gate fed arbitrary input. ``run_yosys``
@@ -225,11 +227,13 @@ def _candidate_aag(design_v: Path, workdir: Path) -> List[str]:
     into AIGER-expressible sync form first.
     """
     from spire.design_db._yosys import run_yosys
+    from spire.helpers import KEEP_REGISTERS_PASSES
     out = workdir / "candidate.aag"
     cmds = [
         f"read_verilog -sv {design_v.resolve()}",
         "hierarchy -auto-top",
         "proc",
+        *(KEEP_REGISTERS_PASSES if keep_registers else ()),
         "synth -flatten",
         "async2sync",
         "dffunmap",
@@ -421,7 +425,7 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
         tdir = Path(td)
         design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
                                                          bool(verification.get("state_addressing")))
-        aag_lines = _candidate_aag(design_v, tdir)
+        aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
         _check_ports(aag_lines, spec.get("ports", []))
         struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
         hash10 = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
@@ -486,7 +490,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                                                          bool(verification.get("state_addressing")))
 
         # Structural dedup key (also feeds the intrinsic metrics + the port check).
-        aag_lines = _candidate_aag(design_v, tdir)
+        aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
         _check_ports(aag_lines, spec.get("ports", []))
         struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
         design_key = _design_key(d, spec_key, verification, struct_hash,
@@ -518,7 +522,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         }
         try:
             from spire.helpers import extract_yosys_heavy_metrics_from_verilog
-            heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines())
+            heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines(),
+                                                             keep_registers=bool(verification.get("keep_registers")))
             metrics["transistors"] = {
                 "metrics": {"transistors_heavy": int(heavy["estimated_num_transistors"]),
                             "register_bits": int(heavy["register_bits"])},

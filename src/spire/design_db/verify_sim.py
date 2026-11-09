@@ -388,10 +388,11 @@ def python_checks(checks: Any, folder: Path, where: Path) -> List[Dict[str, Any]
 def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     """The parts of a benchmark folder that a simulation contract freeze reads, and nothing else:
 
-    - `metadata.json`: `sim.objective` (optional, the slot's cost, `arp` or `warp`), `sim.testbench_checks`
-      (optional, extra testbench runs with `-G` overrides that must pass, a numeric `max_cycles` held; their longest
-      runs count for the observed worst case) and `sim.python_checks` (optional, scripts run on the design file in
-      Spire's simulator, e.g. C3's upsets);
+    - `metadata.json`: `sim.objective` (optional, the slot's cost, `arp` or `warp`), `sim.keep_registers` (optional,
+      default false: the slot's metrics count every register of a design as written, duplicated ones too),
+      `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
+      `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
+      scripts run on the design file in Spire's simulator, e.g. C3's upsets);
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat` and the python checks' files, copied into the slot."""
     folder = Path(folder).resolve()
@@ -410,6 +411,7 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     return {"folder": folder, "objective": slot_objective(sim.get("objective"), meta_path, arm="sim"),
+            "keep_registers": bool(sim.get("keep_registers")),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
 
@@ -503,6 +505,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
     verification = {"schema": 1, "method": "testbench", "objective": src["objective"],
+                    "keep_registers": src["keep_registers"],
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
