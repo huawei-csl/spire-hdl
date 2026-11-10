@@ -151,11 +151,13 @@ class Iter(IRComposite):
     """A traced iteration — the base of `Fold` and `Scan`. `step` is traced once into a term (`self.term`); the
     parts, the hardware, are that term evaluated over the schedule, and the Lean model prints the same term as
     `stepAt<n>`. `init` and a structured `over` become `init<n> i` / `over<n> i`, and the node itself is
-    `fold<n> i` / `scan<n> i` — all top-level defs a proof can name."""
+    `fold<n> i` / `scan<n> i` — all top-level defs a proof can name. In a design with registers a leaf may be a
+    register (`s.<name>`), so there the bridge sets `binders` / `args` and the defs read `fold<n> s i`."""
 
     _ids = itertools.count()
     kind = ""        # "fold" | "scan"
     lean_fn = ""     # "foldl" | "scanl"
+    binders, args = "(i : Inputs)", "i"   # sequential design (set by the bridge): "(s : State) (i : Inputs)", "s i"
 
     def __init__(self, step: Callable, init, over):
         self.step, self.init = step, _node(init)
@@ -186,23 +188,23 @@ class Iter(IRComposite):
         return self.acc_type
 
     def lean_defs(self, visit: Visit) -> List[str]:
-        n = self.uid
+        n, b, a = self.uid, self.binders, self.args
         defs = [step_def(self.term, name=f"stepAt{n}", acc_type=self.acc_type, elem_type=self.elem_type, binders=""),
-                f"def init{n} (i : Inputs) : {self.acc_type} :=\n  {_lean_value(self.init, visit)}"]
+                f"def init{n} {b} : {self.acc_type} :=\n  {_lean_value(self.init, visit)}"]
         if isinstance(self.over, IRComposite):
-            defs.append(f"def over{n} (i : Inputs) : List ({self.elem_type}) :=\n  {self.over.lean(visit)}")
-            over = f"(over{n} i)"
+            defs.append(f"def over{n} {b} : List ({self.elem_type}) :=\n  {self.over.lean(visit)}")
+            over = f"(over{n} {a})"
         else:
             over = f"([{', '.join(map(str, self.over))}] : List Nat)"
-        defs.append(f"def {self.lean_name} (i : Inputs) : {self.value_type} :=\n"
-                    f"  {over}.{self.lean_fn} (fun acc k => stepAt{n} k acc) (init{n} i)")
+        defs.append(f"def {self.lean_name} {b} : {self.value_type} :=\n"
+                    f"  {over}.{self.lean_fn} (fun acc k => stepAt{n} k acc) (init{n} {a})")
         return defs
 
     def depth(self) -> int:
         return 0 if self.scalar else super().depth()
 
     def lean(self, visit: Visit) -> str:
-        return f"({self.lean_name} i)"
+        return f"({self.lean_name} {self.args})"
 
     def as_bitvec(self, visit: Visit) -> str:
         return f"pack 1 ([{self.lean(visit)}])" if self.scalar else super().as_bitvec(visit)

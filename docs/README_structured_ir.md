@@ -186,7 +186,9 @@ Both examples, a signed multiply-subtract, and the refusals are checked against 
   selection logic, or an array state element (planned, see the task-level plan in RTLScout's `metadocuments`).
 - **Leaf logic is `+ - * & | ^ ~` and `fit_width`.** Comparisons, shifts, division and muxes have no Lean form in a
   step yet.
-- **Combinational only.** Folds are refused in designs with registers (`NotImplementedError('structured folds in a
-  sequential design')`).
+- **Sequential designs: leaves are written out.** In a design with registers the defs take the state as well
+  (`fold<n> s i`, placed between `init` and `next`); a fold may sit in a register's next-state logic or in an output.
+  As in a combinational design, a fold's leaves are rendered in full inside `init<n>` / `over<n>`: logic that the
+  leaves share with `next` or `out` is repeated there, not named by their `let`s.
 - **SAT-style checks.** `LeanExportOptions(flat=True)` lowers every structured node to plain concatenations, for
   whole-design `bv_decide`.

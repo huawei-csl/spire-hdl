@@ -347,6 +347,58 @@ def test_retimed_design_is_not_provable_and_differs_in_simulation(seq):
     assert out.returncode != 0 and 'counterexample' in out.stdout + out.stderr
 
 
+def test_structured_folds_in_a_sequential_design(tmp_path):
+    """A `Fold` in a register's next-state logic (reachable through that register only) and one at the output, with
+    registers among their leaves: the defs take the state (`fold<n> s i`), stand between `init` and `next`, and
+    `machine.trace` equals the simulator."""
+    import random, re, subprocess
+    from spire import Component, IORecord, Input, Output, Register, UInt
+    from spire.expr import fit_width
+    from spire.design_db.lean.bridge import find_lake
+    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+
+    def compress(r):
+        c0, rest = head(r), tail(r)
+        x, c0 = head(c0), tail(c0); y, c0 = head(c0), tail(c0); z, c0 = head(c0), tail(c0)
+        return cons(cons(x ^ y ^ z, c0), cons(cons((x & y) | (z & (x ^ y)), head(rest)), tail(rest)))
+
+    def product(p, q):                                    # 3 × 3 partial products, compressed to two rows, summed
+        cols = [[p[i] & q[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
+        heap = Fold(lambda H, k: apply_at(H, k, compress), IRComposite(cols), [2, 3])
+        return heap[:, 0] + heap[:, 1]
+
+    class SeqFold(Component):
+        def __init__(self):
+            self.io = IORecord(a=Input(UInt(3)), b=Input(UInt(3)), y=Output(UInt(7)))
+            self.elaborate()
+
+        def elaborate(self):
+            x = Register(UInt(3), init=0, name='x'); acc = Register(UInt(7), init=0, name='acc')
+            x <<= self.io.a
+            acc <<= fit_width(acc + product(x, self.io.b), UInt(7))              # leaves: a register and an input
+            self.io.y <<= fit_width(product(acc[0:3], x) + self.io.a, UInt(7))   # leaves: two registers
+
+    net = SeqFold().to_netlist('seq_fold', with_clock=True, with_reset=True)
+    ports = netlist_ports(net)
+    text = netlist_to_lean(net, options=LeanExportOptions(namespace='SeqFold', ports=ports))
+    folds = re.findall(r'^def (fold\d+) \(s : State\) \(i : Inputs\)', text, re.M)
+    assert len(folds) == 2 and all(f'({f} s i)' in text for f in folds)
+    assert not re.search(r'^def \w+ \(i : Inputs\)', text, re.M)                  # every def takes the state
+    order = [text.index(x) for x in ('def init : State', 'def stepAt', f'def {folds[1]} ', 'def next ')]
+    assert order == sorted(order)
+    (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'SeqFold.lean').write_text(text)
+    write_lean_project(tmp_path, ['Interface', 'SeqFold'])
+    lake_build(tmp_path, 'SeqFold')
+    rng = random.Random(11); cycles = [{'a': rng.randrange(8), 'b': rng.randrange(8)} for _ in range(40)]
+    lit = ', '.join(f"{{ a := BitVec.ofNat 3 {c['a']}, b := BitVec.ofNat 3 {c['b']} }}" for c in cycles)
+    (tmp_path / '_Trace.lean').write_text('import SeqFold\nopen Interface\n'
+                                          f'#eval (SeqFold.machine.trace [{lit}]).map (fun o => o.y.toNat)\n')
+    out = subprocess.run([find_lake(), 'env', 'lean', '_Trace.lean'], cwd=tmp_path, capture_output=True, text=True)
+    assert out.returncode == 0, out.stderr
+    trace = _sim_trace(net, cycles, 'y', 0x7F)
+    assert len(set(trace)) > 20 and [int(x) for x in re.findall(r'\d+', out.stdout)] == trace
+
+
 def test_structured_model_is_translated_before_verilog_emission(tmp_path):
     """A fold's rows sliced bit by bit into a prefix adder, twice: the Lean model the gate stores must read every
     second-row bit from its own fold and column. Verilog emission runs a structural CSE that merges identical slices
