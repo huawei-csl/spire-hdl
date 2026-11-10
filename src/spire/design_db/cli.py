@@ -190,6 +190,25 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_cost(args: argparse.Namespace) -> int:
+    """What a candidate would cost in the slot: no gate run, no proof, no admit, no write."""
+    from spire.design_db.insert import cost_design
+    from spire.design_db.verify import CECInapplicable, SlotUnverified, VerificationError
+    d = _open(args.db, create=False)
+    key = _resolve_slot(d, args.slot)
+    try:
+        result = cost_design(key, Path(args.design), db=args.db, objective=args.objective, metric=args.metric)
+    except (SlotUnverified, CECInapplicable) as exc:
+        raise DesignDBError(str(exc))
+    except VerificationError as exc:                     # a design that fails the testbench has no cost
+        print(json.dumps({"admitted": False, "verdict": "FAIL", "type": type(exc).__name__,
+                          "reason": str(exc).splitlines()[0][:300]}, indent=2, sort_keys=True))
+        print(f"FAIL ({type(exc).__name__}): {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
     """Advisory verification: run the slot's set oracle against a candidate, no admit, no write."""
     from spire.design_db.insert import check_design
@@ -436,6 +455,15 @@ def main(argv: Optional[list] = None) -> int:
                    help="Lean-gated slots: keep the Lean project in DIR (pass or fail) — the agent workspace "
                         "(frozen files, spec layers, admitted designs, D<hash>_Circuit.lean)")
     p.set_defaults(func=_cmd_verify)
+
+    p = sub.add_parser("cost", help="what a candidate would cost in the slot (no gate run, no proof, no admit, no "
+                                    "write): the gate's area and delay, a contract slot's cycles from its "
+                                    "testbench, the slot's objective, and the best admitted design to compare with")
+    _common(p); p.add_argument("design", help="candidate: .py (spire, elaborated here) or .v/.sv")
+    p.add_argument("--slot", required=True, help="manifest name, spec_key, or unique key prefix")
+    p.add_argument("--objective", default=None, help="default: the slot's objective, else adp")
+    p.add_argument("--metric", default=None, help="measurement system (default: transistors)")
+    p.set_defaults(func=_cmd_cost)
 
     p = sub.add_parser("add-spec", help="Lean-gated slots: admit a spec layer NAME — NAME.lean defines NAME.Correct, "
                                         "PROOF proves NAME.equiv : ∀ e, NAME.Correct e ↔ Spec.Correct e (append-only)")

@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db import (DesignDB, ProofFailed, VerificationFailed, check_design, freeze_lean_contract,
-                             insert_design, pick_design, seed_original)
+from spire.design_db import (DesignDB, ProofFailed, VerificationFailed, check_design, cost_design,
+                             freeze_lean_contract, insert_design, pick_design, seed_original)
 from spire.design_db import TestbenchDisagrees as Disagrees   # a `Test…` name would be collected by pytest
 from spire.design_db.cli import main as cli
 from spire.design_db.lean.bridge import design_modules
@@ -260,6 +260,16 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     passes = r'The testbench passes: mean 7\.5 cycles per run, longest 9; check adversary: longest run 13 \(limit 13\)'
     with pytest.raises(VerificationFailed, match=r'no proof given(.|\n)*' + passes):
         check_design(key, design(13), workdir=tmp_path / 'ws_tb13', db=db)
+    # the cost of a design before any proof: the slot's objective with the declared bound as its cycles
+    cost = cost_design(key, design(13), db=db)
+    assert (cost['objective'], cost['cycles'], cost['not_checked']) == ('warp', 13, ['the proof'])
+    assert 'claim until it is proved' in cost['cycles_from'] and cost['best_admitted']['design_id'] == seed.name
+    assert cost['testbench']['checks']['adversary']['limit'] == 13 and cost['warp'] == cost['area'] * 13 * cost['delay']
+    with pytest.raises(VerificationFailed, match='must declare WORST_CYCLES'):
+        cost_design(key, design(), db=db)
+    with pytest.raises(VerificationFailed, match=r"check 'adversary'.*longest run 13 cycles, limit 3"):
+        cost_design(key, design(3), db=db)                                             # a failing design has no cost
+    assert len(list((slot / 'designs').iterdir())) == 1
     with pytest.raises(ProofFailed):                                                   # 0 cycles cannot be proved
         insert_design(key, design(0), source='x', db=db, proof=candidate_proof(*modules(0), bound=0))
     with pytest.raises(Disagrees, match="check 'adversary'.*longest run 13 cycles, limit 3"):

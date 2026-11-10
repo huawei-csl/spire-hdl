@@ -699,6 +699,8 @@ spire db show accel --objective arp --metric asap7
 spire db verify cand.py --slot adder8
 spire db verify cand.v --slot adder8
 
+spire db cost cand.py --slot accel            # what the design would cost: no gate run, no proof, no write
+
 spire db insert cand.py --slot adder8 --source agent:rtl-subcircuit
 spire db insert cand.v --slot adder8 --source handwritten --budget 300
 spire db seed --slot adder8
@@ -746,6 +748,7 @@ Most operations exist on both sides; the gaps are deliberate:
 | `spire db insert` | `insert_design()` | |
 | `spire db seed` | `seed_original()` | |
 | `spire db verify` | `check_design()` | |
+| `spire db cost` | `cost_design()` | The area and delay the gate would stamp, a contract slot's cycles from its testbench, the slot's objective (or `--objective`), the best admitted design and `ratio_to_best`. Not a correctness check; in a Lean slot ranked by `warp` the cycles are the declared `WORST_CYCLES`. |
 | `spire db annotate` | `annotate()` | |
 | `spire db set-verification --auto / --stimulus` | `freeze_sim_verification()` | |
 | `spire db set-verification --check` | `check_stimulus()` / `freeze_lean_verification(dry_run=True)` | |

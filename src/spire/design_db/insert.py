@@ -406,6 +406,103 @@ def _log_gate(d: DesignDB, spec_key: str, kind: str, design: Any, aag_lines: Lis
         pass
 
 
+def _measure(aag_lines: List[str], design_v: Path, verification: Dict[str, Any]) -> Dict[str, Any]:
+    """The gate's own measurement systems of one design. Self-describing: each block carries raw `metrics` + an
+    `objectives` map (objective → own field, or a `sibling.field` borrow). The transistor system borrows the AIG
+    depth for its delay axis rather than duplicating it."""
+    metrics: Dict[str, Any] = {
+        "aig": {"metrics": _aag_stats(aag_lines),
+                "objectives": {"area": "aig_nodes", "delay": "aig_depth"}},
+    }
+    try:
+        from spire.helpers import extract_yosys_heavy_metrics_from_verilog
+        heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines(),
+                                                         keep_registers=bool(verification.get("keep_registers")))
+        metrics["transistors"] = {
+            "metrics": {"transistors_heavy": int(heavy["estimated_num_transistors"]),
+                        "register_bits": int(heavy["register_bits"])},
+            "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}}
+    except Exception as exc:  # metric enrichment must never block a correct insert
+        metrics["notes"] = f"transistor estimate unavailable: {exc}"
+    return metrics
+
+
+def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, objective: Optional[str] = None,
+                metric: Optional[str] = None) -> Dict[str, Any]:
+    """What ``design`` would cost in the slot, **without a gate run and without a write**: the area and delay the
+    gate would stamp, in a contract slot the cycles from the slot's testbench (its default run and its testbench
+    checks; no proof and no python checks), the objective computed from them as ``show --objective`` computes it for
+    an admitted design, and the best admitted design next to it. ``objective`` defaults to the slot's own, else
+    ``adp``. For ``warp`` in a Lean slot the cycles are the design's declared ``WORST_CYCLES``: a claim until it is
+    proved. A design that fails the testbench has no cost: raises ``VerificationFailed``. The transistor estimate of
+    one netlist differs a little between two runs, so the area a later insert stamps may differ by that much."""
+    from spire.design_db.select import CYCLE_OBJECTIVES, design_cycles, metric_value, rank_designs
+    d = DesignDB.open(db)
+    slot = d.slot_dir(spec_key)
+    spec = d.read_json(slot / "spec.json", None)
+    if spec is None:
+        raise DesignDBError(f"unknown slot {spec_key[:12]}… — register it first")
+    verification, method, _budget = _resolve_verification(d, spec_key, spec, None)
+    objective = objective or verification.get("objective") or "adp"
+    not_checked: List[str] = []
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_cost_") as td:
+        tdir = Path(td)
+        design_v, python_src, _netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
+                                                          bool(verification.get("state_addressing")))
+        aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
+        _check_ports(aag_lines, spec.get("ports", []))
+        metrics = _measure(aag_lines, design_v, verification)
+        constants = (python_src or {}).get("constants") or {}
+        if method == "testbench":                    # contract sim slot: the cycles as its gate observes them
+            from spire.design_db.verify_sim import DEFAULT_CONTRACT_SIM_BUDGET_S, run_testbench
+            block = run_testbench(slot, design_v, tdir / "tb", checks=verification.get("testbench_checks") or [],
+                                  declared={}, err=VerificationFailed, what="the design",
+                                  budget_s=float(verification.get("sim_budget_s", DEFAULT_CONTRACT_SIM_BUDGET_S)))
+            longest = [block["cycles_max"]] + [c["cycles_max"] for c in block["checks"].values()]
+            metrics["testbench"] = block
+            if all(v is not None for v in longest):
+                metrics["worst_cycles"] = {"value": max(longest), "kind": "observed"}
+            not_checked = [f"python check {c['name']}" for c in verification.get("python_checks") or []]
+        elif method in ("lean", "lean-sat"):
+            from spire.design_db.verify_lean import contract_testbench, fill_statement, shape_constants
+            shape = verification.get("statement")    # contract slots: the declared values the checks' limits use
+            if shape:
+                fill_statement(shape, "Circuit", constants)          # names a constant the design does not declare
+            declared = {n: constants[n] for n in shape_constants(shape)} if shape else {}
+            block = contract_testbench(d, spec_key, design_v, tdir / "tb", declared=declared, err=VerificationFailed,
+                                       what="the design")
+            if block is not None:
+                metrics["testbench"] = block
+            if "WORST_CYCLES" in declared:
+                metrics["worst_cycles"] = {"value": declared["WORST_CYCLES"], "kind": "declared"}
+            not_checked = ["the proof"]
+        else:
+            not_checked = [f"the slot's verification ({method})"]
+    system = metric or ("transistors" if "transistors" in metrics else "aig")
+    value = metric_value(metrics, objective, system)
+    out: Dict[str, Any] = {"admitted": False, "objective": objective, "metric": system, objective: value,
+                           "area": metric_value(metrics, "area", system),
+                           "delay": metric_value(metrics, "delay", system), "not_checked": not_checked}
+    if objective in CYCLE_OBJECTIVES:
+        out["cycles"] = design_cycles(metrics, objective)
+        kind = (metrics.get("worst_cycles") or {}).get("kind")
+        out["cycles_from"] = ("the testbench's mean cycles per run" if objective == "arp" else
+                              {"declared": "the declared WORST_CYCLES: a claim until it is proved",
+                               "observed": "the longest run the testbench observed"}.get(kind))
+    if "testbench" in metrics:
+        out["testbench"] = metrics["testbench"]
+    if "notes" in metrics:
+        out["notes"] = metrics["notes"]
+    index = d.read_index(spec_key)
+    ranking = rank_designs(spec_key, objective, metric=system, db=db)["ranking"] \
+        if index and any(system in (e.get("metrics") or {}) for e in index.values()) else []
+    if ranking:
+        out["best_admitted"] = ranking[0]
+        if value is not None and ranking[0][objective]:
+            out["ratio_to_best"] = round(value / ranking[0][objective], 4)
+    return out
+
+
 def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                  budget_s: Optional[float] = None, proof: Any = None,
                  workdir: Optional[str | Path] = None) -> Dict[str, Any]:
@@ -514,23 +611,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             raise
         _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, source=source)
 
-        # Self-describing measurement systems: each block carries raw `metrics` + an `objectives`
-        # map (objective → own field, or a `sibling.field` borrow). The transistor system borrows
-        # the AIG depth for its delay axis rather than duplicating it.
-        metrics: Dict[str, Any] = {
-            "aig": {"metrics": _aag_stats(aag_lines),
-                    "objectives": {"area": "aig_nodes", "delay": "aig_depth"}},
-        }
-        try:
-            from spire.helpers import extract_yosys_heavy_metrics_from_verilog
-            heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines(),
-                                                             keep_registers=bool(verification.get("keep_registers")))
-            metrics["transistors"] = {
-                "metrics": {"transistors_heavy": int(heavy["estimated_num_transistors"]),
-                            "register_bits": int(heavy["register_bits"])},
-                "objectives": {"area": "transistors_heavy", "delay": "aig.aig_depth"}}
-        except Exception as exc:  # metric enrichment must never block a correct insert
-            metrics["notes"] = f"transistor estimate unavailable: {exc}"
+        metrics = _measure(aag_lines, design_v, verification)
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
             metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp`
         if evidence and evidence.get("worst_cycles") is not None:             # the cycles of `warp`: observed

@@ -14,7 +14,7 @@ stays dependency-light.
 from spire.design_db.annotate import annotate  # noqa: F401
 from spire.design_db.build import NO_PROOF, AdmitResult, admit, ensure_verification  # noqa: F401
 from spire.design_db.decorator import SELECTION_LOG_ENV, from_design_db  # noqa: F401
-from spire.design_db.insert import (InsertResult, check_design, insert_design,  # noqa: F401
+from spire.design_db.insert import (InsertResult, check_design, cost_design, insert_design,  # noqa: F401
                                     seed_original)
 from spire.design_db.keys import CANONICAL_TOP, golden_and_key, normalize, port_spec, spec_key  # noqa: F401
 from spire.design_db.overrides import PINS_ENV, selection_overrides  # noqa: F401

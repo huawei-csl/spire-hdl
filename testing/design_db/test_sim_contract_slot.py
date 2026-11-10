@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db import (DesignDB, VerificationFailed, check_design, freeze_sim_contract, insert_design,
-                             pick_design, seed_original)
+from spire.design_db import (DesignDB, VerificationFailed, check_design, cost_design, freeze_sim_contract,
+                             insert_design, pick_design, seed_original)
 from spire.design_db.cli import main as cli
 from spire.design_db.store import DesignDBError
 
@@ -73,11 +73,24 @@ def test_sim_contract_slot_from_a_folder(tmp_path):
     advisory = check_design(key, retimed, db=db)                               # a verdict, nothing admitted
     assert (advisory['verdict'], advisory['method']) == ('PASS', 'testbench') and 'axioms' not in advisory
     assert advisory['testbench']['checks']['clear']['pass'] and len(list((slot / 'designs').iterdir())) == 1
+    cost = cost_design(key, retimed, db=db)                                    # the cost before any insert:
+    assert (cost['admitted'], cost['objective'], cost['metric']) == (False, 'warp', 'transistors')   # the slot's own
+    assert cost['cycles_from'] == 'the longest run the testbench observed' and cost['warp'] > 0
+    assert cost['not_checked'] == ['python check clear'] and cost['best_admitted']['design_id'] == seed.name
+    assert cost['ratio_to_best'] == round(cost['warp'] / cost['best_admitted']['warp'], 4)
+    assert cost_design(key, retimed, objective='area', metric='aig', db=db)['area'] > 0
+    assert len(list((slot / 'designs').iterdir())) == 1                        # nothing admitted, nothing written
     r = insert_design(key, retimed, source='agent:rtl-sim', db=db)            # no proof: the testbench judges
     assert not r.deduped and metrics(slot, r.design_id)['worst_cycles']['kind'] == 'observed'
+    stamped = metrics(slot, r.design_id)                                       # the gate stamps what `cost` showed
+    assert (cost['cycles'], cost['delay']) == (stamped['worst_cycles']['value'], stamped['aig']['metrics']['aig_depth'])
+    assert cost['area'] == pytest.approx(stamped['transistors']['metrics']['transistors_heavy'], rel=0.15)  # yosys:
+    # the transistor estimate of one netlist differs a little from run to run
+    assert cli(['db', 'cost', str(retimed), '--db', str(db), '--slot', key]) == 0
     bad = tmp_path / 'no_clear.py'; bad.write_text(NO_CLEAR)
     with pytest.raises(VerificationFailed, match="fails the slot's testbench"):
         insert_design(key, bad, source='x', db=db)
+    assert cli(['db', 'cost', str(bad), '--db', str(db), '--slot', key]) == 2   # a failing design has no cost
     from lean_matmul_helper import mac_components                            # a design not in the slot yet,
     net = mac_components()['swap'](); net.name = 'mac'                        # as Verilog: python checks need
     verilog = tmp_path / 'swap.v'; verilog.write_text(net.to_verilog())        # the design file
