@@ -442,7 +442,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
         _log_gate(d, spec_key, "verify", design, aag_lines, method, budget)
     result = {"verdict": "PASS", "method": method}
     if evidence:
-        result["axioms"] = evidence["axioms"]
+        if "axioms" in evidence:                    # a simulation contract slot has a testbench block only
+            result["axioms"] = evidence["axioms"]
         if evidence.get("declared") is not None:
             result["statement"], result["declared"] = evidence["statement"], evidence["declared"]
         if evidence.get("testbench") is not None:

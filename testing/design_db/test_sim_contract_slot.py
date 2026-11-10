@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db import (DesignDB, VerificationFailed, freeze_sim_contract, insert_design, pick_design,
-                             seed_original)
+from spire.design_db import (DesignDB, VerificationFailed, check_design, freeze_sim_contract, insert_design,
+                             pick_design, seed_original)
 from spire.design_db.cli import main as cli
 from spire.design_db.store import DesignDBError
 
@@ -70,6 +70,9 @@ def test_sim_contract_slot_from_a_folder(tmp_path):
     assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 1  # immutable
 
     retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    advisory = check_design(key, retimed, db=db)                               # a verdict, nothing admitted
+    assert (advisory['verdict'], advisory['method']) == ('PASS', 'testbench') and 'axioms' not in advisory
+    assert advisory['testbench']['checks']['clear']['pass'] and len(list((slot / 'designs').iterdir())) == 1
     r = insert_design(key, retimed, source='agent:rtl-sim', db=db)            # no proof: the testbench judges
     assert not r.deduped and metrics(slot, r.design_id)['worst_cycles']['kind'] == 'observed'
     bad = tmp_path / 'no_clear.py'; bad.write_text(NO_CLEAR)
