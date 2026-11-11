@@ -3,11 +3,12 @@
 Selection never generates anything: it reads the metric vectors the insert gate stamped and picks a
 ``design_id``. The measurement system (``metric``) resolves deterministically when not given:
 technology PPA (once ``db score`` ran) → ``transistors`` → ``aig``. Objectives can be a plain metric
-name (``"area" | "delay" | "adp" | "edap" | "arp" | "warp"``, argmin) or one of the combinators below.
+name (``"area" | "delay" | "adp" | "edap" | "arp" | "warp" | "acp" | "wacp"``, argmin) or one of the combinators below.
 
 ``arp`` and ``warp`` are for task-level (contract) slots: area × cycles × delay, the area and delay of the measurement
 system, the cycles the gate recorded for the design (`design_cycles`): ``arp`` the testbench's mean cycles per run,
-``warp`` the worst-case cycles (proved in a Lean slot).
+``warp`` the worst-case cycles (proved in a Lean slot). ``acp`` and ``wacp`` are the two without the delay, area ×
+cycles: for a slot in which the delay is a limit every design has to keep (its ``delay_limit``), not a factor.
 """
 from __future__ import annotations
 
@@ -16,8 +17,10 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from spire.design_db.store import DesignDB, DesignDBError
 
-OBJECTIVES = ("area", "delay", "adp", "edap", "arp", "warp")
-CYCLE_OBJECTIVES = ("arp", "warp")
+OBJECTIVES = ("area", "delay", "adp", "edap", "arp", "warp", "acp", "wacp")
+CYCLE_OBJECTIVES = ("arp", "warp", "acp", "wacp")
+MEAN_CYCLE_OBJECTIVES = ("arp", "acp")       # the testbench's mean cycles per run; the others: the worst-case cycles
+NO_DELAY_OBJECTIVES = ("acp", "wacp")        # area × cycles
 
 ObjectiveSpec = Union[str, "constrained", "weighted", "lexicographic"]
 
@@ -113,9 +116,9 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
         a = metric_value(metrics, "area", system)
         delay = metric_value(metrics, "delay", system)
         return a * delay if a is not None and delay is not None else None
-    if objective in CYCLE_OBJECTIVES:                        # derived: area · cycles · delay
+    if objective in CYCLE_OBJECTIVES:                        # derived: area · cycles · delay, or area · cycles
         a = metric_value(metrics, "area", system)
-        delay = metric_value(metrics, "delay", system)
+        delay = 1 if objective in NO_DELAY_OBJECTIVES else metric_value(metrics, "delay", system)
         cycles = design_cycles(metrics, objective)
         return a * cycles * delay if None not in (a, delay, cycles) else None
     return None
@@ -123,10 +126,10 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
 
 def design_cycles(metrics: Dict[str, Any], objective: str) -> Optional[float]:
     """The cycles of a cycle objective, not per measurement system (the gate records them in ``metrics.json``):
-    ``arp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp`` the worst-case cycles
-    (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot, the longest run observed in a simulation
-    slot). None when the design has none."""
-    if objective == "arp":
+    ``arp`` and ``acp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp`` and ``wacp`` the
+    worst-case cycles (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot, the longest run
+    observed in a simulation slot). None when the design has none."""
+    if objective in MEAN_CYCLE_OBJECTIVES:
         return (metrics.get("testbench") or {}).get("cycles_mean")
     return (metrics.get("worst_cycles") or {}).get("value")
 
@@ -250,7 +253,7 @@ def pareto_front(spec_key: str, objectives: Sequence[str] = ("area", "delay"), *
 def rank_designs(spec_key: str, objective: str, *, metric: Optional[str] = None,
                  db: Optional[Any] = None) -> Dict[str, Any]:
     """Every admitted design of a slot ranked by one plain objective under one measurement system, lowest first, with
-    its area and delay (and its cycles for ``arp``/``warp``). ``unmeasured`` lists the designs the objective cannot be
+    its area and delay (and its cycles for a cycle objective). ``unmeasured`` lists the designs the objective cannot be
     computed for, e.g. not yet scored on that system, or without the cycles."""
     if objective not in OBJECTIVES:
         raise DesignDBError(f"unknown objective {objective!r} — one of {OBJECTIVES}")

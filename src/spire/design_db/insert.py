@@ -296,6 +296,28 @@ def _aag_stats(aag_lines: List[str]) -> Dict[str, int]:
     return {"aig_nodes": n_and, "aig_depth": max_depth, "aig_latches": n_latch}
 
 
+def gate_delay(aag_lines: List[str]) -> int:
+    """The delay the gate measures for a design, the `delay` axis of its built-in measurement systems: the depth of
+    the design's AIG, the logic levels on its longest path between registers and ports."""
+    return _aag_stats(aag_lines)["aig_depth"]
+
+
+def _within_delay_limit(limit: Optional[float], aag_lines: List[str], err: type = VerificationFailed,
+                        what: str = "the design") -> None:
+    """A contract slot's `delay_limit`: a design whose delay is above it is rejected, whatever else it does."""
+    if limit is not None and gate_delay(aag_lines) > limit:
+        raise err(f"{what} has delay {gate_delay(aag_lines)}, above the slot's delay limit {limit} (delay: the logic "
+                  f"levels of its longest path, as `spire db cost` reports it); the slot rejects it whatever its cost")
+
+
+def check_delay_limit(limit: Optional[float], design_v: Path, workdir: Path, keep_registers: bool, *, err: type,
+                      what: str) -> None:
+    """The delay limit at a contract freeze: the starting point has to keep it like every later design."""
+    if limit is not None:
+        work = workdir / "delay_limit"; work.mkdir()
+        _within_delay_limit(limit, _candidate_aag(design_v, work, keep_registers), err, what)
+
+
 def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
                           budget_s: Optional[float]) -> tuple:
     """(verification dict, method, budget) for a slot's frozen oracle — or raise. Shared by the
@@ -433,10 +455,12 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     gate would stamp, in a contract slot the cycles from the slot's testbench (its default run and its testbench
     checks; no proof and no python checks), the objective computed from them as ``show --objective`` computes it for
     an admitted design, and the best admitted design next to it. ``objective`` defaults to the slot's own, else
-    ``adp``. For ``warp`` in a Lean slot the cycles are the design's declared ``WORST_CYCLES``: a claim until it is
-    proved. A design that fails the testbench has no cost: raises ``VerificationFailed``. The transistor estimate of
-    one netlist differs a little between two runs, so the area a later insert stamps may differ by that much."""
-    from spire.design_db.select import CYCLE_OBJECTIVES, design_cycles, metric_value, rank_designs
+    ``adp``. For ``warp`` and ``wacp`` in a Lean slot the cycles are the design's declared ``WORST_CYCLES``: a claim
+    until it is proved. A design that fails the testbench or is above the slot's delay limit has no cost: raises
+    ``VerificationFailed``. The transistor estimate of one netlist differs a little between two runs, so the area a
+    later insert stamps may differ by that much."""
+    from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, design_cycles, metric_value,
+                                        rank_designs)
     d = DesignDB.open(db)
     slot = d.slot_dir(spec_key)
     spec = d.read_json(slot / "spec.json", None)
@@ -451,6 +475,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
                                                           bool(verification.get("state_addressing")))
         aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
         _check_ports(aag_lines, spec.get("ports", []))
+        _within_delay_limit(verification.get("delay_limit"), aag_lines)
         metrics = _measure(aag_lines, design_v, verification)
         constants = (python_src or {}).get("constants") or {}
         if method == "testbench":                    # contract sim slot: the cycles as its gate observes them
@@ -483,10 +508,12 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     out: Dict[str, Any] = {"admitted": False, "objective": objective, "metric": system, objective: value,
                            "area": metric_value(metrics, "area", system),
                            "delay": metric_value(metrics, "delay", system), "not_checked": not_checked}
+    if verification.get("delay_limit") is not None:
+        out["delay_limit"] = verification["delay_limit"]
     if objective in CYCLE_OBJECTIVES:
         out["cycles"] = design_cycles(metrics, objective)
         kind = (metrics.get("worst_cycles") or {}).get("kind")
-        out["cycles_from"] = ("the testbench's mean cycles per run" if objective == "arp" else
+        out["cycles_from"] = ("the testbench's mean cycles per run" if objective in MEAN_CYCLE_OBJECTIVES else
                               {"declared": "the declared WORST_CYCLES: a claim until it is proved",
                                "observed": "the longest run the testbench observed"}.get(kind))
     if "testbench" in metrics:
@@ -527,13 +554,16 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
         struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
         hash10 = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
                              constants=(python_src or {}).get("constants"))[:10]
+        handout = False
         try:
+            _within_delay_limit(verification.get("delay_limit"), aag_lines)
+            handout = method == "lean" and proof is None     # no proof yet: a workspace hand-out, not a verdict
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
                                  constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"))
         except VerificationError as exc:
-            if not (method == "lean" and proof is None):     # no proof yet: a workspace hand-out, not a verdict
+            if not handout:
                 _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
             raise
         _log_gate(d, spec_key, "verify", design, aag_lines, method, budget)
@@ -601,8 +631,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                 _bump_rediscovery(d, slot, design_id)
                 return InsertResult(design_id, True, entry.get("metrics", {}))
 
-        # The gate: run the frozen verification (raises on anything but PASS).
+        # The gate: the slot's delay limit, then the frozen verification (raises on anything but PASS).
         try:
+            _within_delay_limit(verification.get("delay_limit"), aag_lines)
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"))
@@ -613,8 +644,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
         metrics = _measure(aag_lines, design_v, verification)
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
-            metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp`
-        if evidence and evidence.get("worst_cycles") is not None:             # the cycles of `warp`: observed
+            metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp` and `acp`
+        if evidence and evidence.get("worst_cycles") is not None:             # those of `warp`, `wacp`: observed
             metrics["worst_cycles"] = evidence["worst_cycles"]
         elif evidence and "WORST_CYCLES" in (evidence.get("declared") or {}):   # or proved
             metrics["worst_cycles"] = {"value": evidence["declared"]["WORST_CYCLES"], "kind": "proved"}

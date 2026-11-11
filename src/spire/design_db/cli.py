@@ -358,7 +358,7 @@ def main(argv: Optional[list] = None) -> int:
     _common(p); p.add_argument("slot", help="manifest name, spec_key, or unique key prefix")
     p.add_argument("--pareto", action="store_true", help="include the area/delay Pareto front")
     p.add_argument("--objective", default=None, choices=OBJECTIVES,
-                   help="include every design ranked by this objective, lowest first (e.g. arp, warp)")
+                   help="include every design ranked by this objective, lowest first (e.g. arp, warp, wacp)")
     p.add_argument("--metric", default=None, metavar="SYSTEM",
                    help="measurement system for --pareto/--objective, e.g. asap7 (default: a technology once "
                         "scored, else transistors, else aig)")
@@ -416,7 +416,8 @@ def main(argv: Optional[list] = None) -> int:
                    help="with --from: a contract slot judged by the folder's own testbench (the simulation arm): "
                         "tb.sv with its frozen defaults and sim.testbench_checks (-G overrides; their longest runs "
                         "are the observed worst case), plus sim.python_checks (scripts run on the design.py in "
-                        "Spire's simulator, e.g. upsets); sim.objective names the cost; sim.keep_registers: the "
+                        "Spire's simulator, e.g. upsets); sim.objective names the cost; sim.delay_limit: a design "
+                        "whose delay is above it is rejected; sim.keep_registers: the "
                         "metrics count every register as written, duplicated ones too")
     p.add_argument("--from", default=None, metavar="FOLDER", dest="from_folder",
                    help="with --lean: a contract slot from a benchmark folder — registers the slot "
@@ -425,7 +426,8 @@ def main(argv: Optional[list] = None) -> int:
                         "lean.starting_point_proof.theorem (checked here, once); lean.statement, the shape of every "
                         "candidate's statement (e.g. 'Spec.Correct <WORST_CYCLES> <Circuit>.machine', <NAME> a "
                         "constant the candidate's design.py declares); lean.state_addressing; lean.keep_registers (the "
-                        "metrics count every register as written, duplicated ones too); and copies "
+                        "metrics count every register as written, duplicated ones too); lean.delay_limit (a design "
+                        "whose delay is above it is rejected); and copies "
                         "description.md, tb.sv, vectors.dat into the slot. lean.* are metadata.json entries")
     p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
                    help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "

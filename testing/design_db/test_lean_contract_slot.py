@@ -92,7 +92,7 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
                 statement: str | None = None, state_addressing: bool | None = None,
                 checks: list | None = None, objective: str | None = None,
-                keep_registers: bool | None = None) -> Path:
+                keep_registers: bool | None = None, delay_limit: int | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -106,6 +106,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['objective'] = objective
     if keep_registers is not None:
         lean['keep_registers'] = keep_registers
+    if delay_limit is not None:
+        lean['delay_limit'] = delay_limit
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -219,6 +221,12 @@ def test_folder_checks_come_before_any_build(tmp_path):
         freeze_lean_contract(make_folder(tmp_path / 'l', objective='edap'), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match="'warp' needs the worst-case cycles"):           # no <WORST_CYCLES>
         freeze_lean_contract(make_folder(tmp_path / 'm', objective='warp'), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="'wacp' needs the worst-case cycles"):
+        freeze_lean_contract(make_folder(tmp_path / 'n', objective='wacp'), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='lean.delay_limit must be a positive number'):
+        freeze_lean_contract(make_folder(tmp_path / 'o', delay_limit=0), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="the starting point has delay 43, above the slot's delay limit 42"):
+        freeze_lean_contract(make_folder(tmp_path / 'p', delay_limit=42), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match='not constants of the statement'):
         freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
                              db=tmp_path / 'db')
@@ -229,9 +237,10 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     checks = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]   # longest run: 13 cycles
     folder = make_folder(tmp_path / 'bound', spec=SPEC_BOUND, proof=GOLDEN_PROOF_BOUND, statement=shape,
                          theorem='GoldenCircuitProof.implements : Spec.Correct 13 GoldenCircuit.machine', checks=checks,
-                         objective='warp')
+                         objective='warp', delay_limit=43)                             # the golden's delay: kept
     db = tmp_path / 'db'
     v = freeze_lean_contract(folder, db=db); key = v['spec_key']
+    assert v['delay_limit'] == 43
     seed_original(key, db=db)                                                          # the CLI seeds on its own
     slot = DesignDB.open(db).slot_dir(key)
     assert v['statement'] == shape and v['testbench_checks'] == checks and v['objective'] == 'warp'

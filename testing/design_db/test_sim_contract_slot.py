@@ -13,6 +13,7 @@ import pytest
 from spire.design_db import (DesignDB, VerificationFailed, check_design, cost_design, freeze_sim_contract,
                              insert_design, pick_design, seed_original)
 from spire.design_db.cli import main as cli
+from spire.design_db.select import metric_value
 from spire.design_db.store import DesignDBError
 
 pytestmark = pytest.mark.skipif(shutil.which('verilator') is None, reason='the slot runs its testbench')
@@ -129,10 +130,42 @@ def test_the_starting_point_must_pass_everything(tmp_path):
     ({'python_checks': [{'name': 'x', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['; rm']}]},
      'python_checks entry'),
     ({'objective': 'edap'}, 'sim.objective must be one of'),
-], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective'])
+    ({'delay_limit': 0}, 'sim.delay_limit must be a positive number'),
+], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective', 'delay-limit'])
 def test_folder_errors_come_before_any_run(tmp_path, sim, match):
     with pytest.raises(DesignDBError, match=match):
         freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim), db=tmp_path / 'db')
+
+
+def test_delay_limit_rejects_a_slower_design(tmp_path):
+    """`sim.delay_limit`: the delay is a limit every design keeps; `wacp` = area × worst-case cycles leaves it out."""
+    db = tmp_path / 'db'
+    with pytest.raises(DesignDBError, match="the starting point has delay 43, above the slot's delay limit 42"):
+        freeze_sim_contract(make_folder(tmp_path / 'a', python=None, extra={'delay_limit': 42}), db=db)
+    assert slots(db) == []
+    folder = make_folder(tmp_path / 'b', python=None, objective='wacp', extra={'delay_limit': 32})
+    (folder / 'context' / 'starting_point.py').write_text(design_text('retimed'))      # delay 32: at the limit
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
+    [slot] = slots(db); key = slot.name
+    assert json.loads((slot / 'verification.json').read_text())['delay_limit'] == 32
+    [seed] = (slot / 'designs').glob('original:*')
+    slow = tmp_path / 'slow.py'; slow.write_text(design_text('golden'))                # correct, but delay 43
+    for gate in (check_design, cost_design):
+        with pytest.raises(VerificationFailed, match="the design has delay 43, above the slot's delay limit 32"):
+            gate(key, slow, db=db)
+    with pytest.raises(VerificationFailed, match="above the slot's delay limit 32"):
+        insert_design(key, slow, source='x', db=db)
+    assert cli(['db', 'cost', str(slow), '--db', str(db), '--slot', key]) == 2         # no cost above the limit
+    log = [json.loads(line) for line in (slot / 'gate_log.jsonl').read_text().splitlines()]
+    assert [(r['kind'], r['aig_depth']) for r in log if r['verdict'] == 'FAIL'] == [('verify', 43), ('insert', 43)]
+    fast = tmp_path / 'fast.py'; fast.write_text(design_text('retimed'))
+    cost = cost_design(key, fast, db=db)                                               # area × cycles, no delay
+    assert (cost['objective'], cost['delay'], cost['delay_limit']) == ('wacp', 32, 32)
+    assert cost['wacp'] == cost['area'] * cost['cycles'] and 'longest run' in cost['cycles_from']
+    m = metrics(slot, seed.name)
+    assert metric_value(m, 'wacp', 'aig') == m['aig']['metrics']['aig_nodes'] * m['worst_cycles']['value']
+    assert metric_value(m, 'acp', 'aig') == m['aig']['metrics']['aig_nodes'] * m['testbench']['cycles_mean']
+    assert pick_design(key, objective='wacp', metric='aig', db=db).design_id == seed.name
 
 
 def test_keep_registers_counts_a_duplicated_register(tmp_path):

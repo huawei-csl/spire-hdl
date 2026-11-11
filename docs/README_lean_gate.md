@@ -313,7 +313,8 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.statement` | optional; the shape of every candidate's statement, default `Spec.Correct <Circuit>.machine` (`.eval` if combinational) |
 | `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's and every candidate's translation |
 | `metadata.json` → `lean.testbench_checks` | optional; extra testbench runs, see *The testbench* below |
-| `metadata.json` → `lean.objective` | optional; the slot's cost, `arp` or `warp` (see *The cost* below) |
+| `metadata.json` → `lean.objective` | optional; the slot's cost: `arp`, `warp`, `acp` or `wacp` (see *The cost* below) |
+| `metadata.json` → `lean.delay_limit` | optional; a design whose delay is above it is rejected (see *The cost* below) |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -377,6 +378,13 @@ declares `WORST_CYCLES` and proved its statement). `lean.objective` names the sl
 `verification.json` (`objective`), for the tools that run agents on the slot; `warp` needs `<WORST_CYCLES>` in the
 statement. A design without the cycles is not eligible: in a Lean slot only C2-style designs have a `warp`.
 
+**The delay as a limit.** `lean.delay_limit` (`sim.delay_limit` in the simulation arm), frozen in
+`verification.json` (`delay_limit`): a design whose delay is above the limit is rejected by `verify`, `insert` and
+`cost` before anything else runs, and logged; at freeze the same on the starting point refuses the slot. The delay
+is the gate's own, the `delay` of its built-in systems (the AIG depth: the logic levels of the longest path between
+registers and ports), so the limit does not depend on a technology run. For such a slot there are two objectives
+without the delay, area × cycles: `acp` with the cycles of `arp`, `wacp` with those of `warp`.
+
 **The simulation arm.** The same folder also gives a slot judged by its testbench alone, for comparing proofs with
 simulation on the same task:
 
@@ -391,7 +399,7 @@ copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=
 384 sampled upsets with `pysim.py`. No proof. `metrics.json` gets the same `testbench` block (python checks
 under `checks` with their `summary`) and `worst_cycles = {"value": the longest run observed over the testbench
 runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
-freeze reads only `sim.objective`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
+freeze reads only `sim.objective`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
 `description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
 before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
 one starting point have the same key: use one DB per arm.

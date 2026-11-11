@@ -308,6 +308,14 @@ def slot_objective(objective: Any, where: Path, arm: str = "lean") -> Optional[s
     return objective
 
 
+def slot_delay_limit(limit: Any, where: Path, arm: str = "lean") -> Optional[float]:
+    """Validate `<arm>.delay_limit` of a folder's metadata: the largest delay a design of the slot may have, as the
+    gate measures it (`insert.gate_delay`), or None."""
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit <= 0):
+        raise DesignDBError(f"{where}: {arm}.delay_limit must be a positive number, got {limit!r}")
+    return limit
+
+
 def testbench_checks(checks: Any, where: Path, arm: str = "lean") -> List[Dict[str, Any]]:
     """Validate `<arm>.testbench_checks`: a list of {name, args (-G overrides), max_cycles (optional)}."""
     out = []
@@ -388,7 +396,8 @@ def python_checks(checks: Any, folder: Path, where: Path) -> List[Dict[str, Any]
 def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     """The parts of a benchmark folder that a simulation contract freeze reads, and nothing else:
 
-    - `metadata.json`: `sim.objective` (optional, the slot's cost, `arp` or `warp`), `sim.keep_registers` (optional,
+    - `metadata.json`: `sim.objective` (optional, the slot's cost, one of select.CYCLE_OBJECTIVES), `sim.delay_limit`
+      (optional: a design whose delay is above it is rejected), `sim.keep_registers` (optional,
       default false: the slot's metrics count every register of a design as written, duplicated ones too),
       `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
       `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
@@ -411,6 +420,7 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     return {"folder": folder, "objective": slot_objective(sim.get("objective"), meta_path, arm="sim"),
+            "delay_limit": slot_delay_limit(sim.get("delay_limit"), meta_path, arm="sim"),
             "keep_registers": bool(sim.get("keep_registers")),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
@@ -477,10 +487,10 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                         db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Register and freeze a simulation contract slot from a benchmark folder (`set-verification --testbench --from`;
     see `read_sim_folder` for what is read): the starting point becomes the golden and must pass the folder's
-    testbench and checks; every later design is judged by them alone. Everything is checked before anything is
-    written: on failure, or with `dry_run`, the DB is unchanged. Returns the verification record plus `spec_key`;
-    the caller seeds the golden."""
-    from spire.design_db.insert import _elaborate_python
+    testbench and checks, and keep the folder's delay limit if it has one; every later design is judged by them
+    alone. Everything is checked before anything is written: on failure, or with `dry_run`, the DB is unchanged.
+    Returns the verification record plus `spec_key`; the caller seeds the golden."""
+    from spire.design_db.insert import _elaborate_python, check_delay_limit
     from spire.design_db.keys import golden_and_key
     from spire.design_db.store import register_slot
     src = read_sim_folder(folder)
@@ -496,6 +506,8 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     harness = {f: (src["folder"] / f).read_text() for c in src["python_checks"] for f in c["files"]}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_simfrz_") as td:
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
+        check_delay_limit(src["delay_limit"], golden_v, Path(td), src["keep_registers"], err=DesignDBError,
+                          what="the starting point")
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared={}, err=DesignDBError,
                       what="the starting point", budget_s=sim_budget_s)
         for c in src["python_checks"]:
@@ -505,6 +517,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
     verification = {"schema": 1, "method": "testbench", "objective": src["objective"],
+                    **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),
