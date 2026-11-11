@@ -313,7 +313,8 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.statement` | optional; the shape of every candidate's statement, default `Spec.Correct <Circuit>.machine` (`.eval` if combinational) |
 | `metadata.json` → `lean.state_addressing` | optional; true adds `stateBits` / `flipBit` to the golden's and every candidate's translation |
 | `metadata.json` → `lean.testbench_checks` | optional; extra testbench runs, see *The testbench* below |
-| `metadata.json` → `lean.objective` | optional; the slot's cost: `arp`, `warp`, `acp` or `wacp` (see *The cost* below) |
+| `metadata.json` → `lean.objective` | optional; the slot's cost: `arp`, `warp`, `acp`, `wacp` or `swacp` (see *The cost* below) |
+| `metadata.json` → `lean.objective_constants` | with `swacp`, and only with it: the constants of the system the design is a part of (see *The cost* below) |
 | `metadata.json` → `lean.delay_limit` | optional; a design whose delay is above it is rejected (see *The cost* below) |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
@@ -385,6 +386,27 @@ is the gate's own, the `delay` of its built-in systems (the AIG depth: the logic
 registers and ports), so the limit does not depend on a technology run. For such a slot there are two objectives
 without the delay, area × cycles: `acp` with the cycles of `arp`, `wacp` with those of `warp`.
 
+**The design as a part of a system.** When a slot's design is one part of a fixed system (a router next to a
+core), `wacp` values a cycle and a unit of area of the part alone. `swacp` costs the system instead:
+
+```
+swacp = (bound − slope × (cap − cycles)) × (area + area_of_the_rest)
+```
+
+with the cycles of `warp` (`<WORST_CYCLES>` in the statement, as for `warp`) and four constants from
+`lean.objective_constants` (`sim.objective_constants` in the simulation arm), frozen in `verification.json` and
+stamped into every design's `metrics.json` (`objective_constants`):
+
+```json
+"objective_constants": {"bound": 661, "slope": 17, "cap": 18, "area": {"transistors": 15498}}
+```
+
+`bound` is the system's worst-case cycles when the design's are at `cap`, `slope` what one cycle less of the
+design takes off it, `area` the area of the rest of the system per measurement system (the objective is not
+measurable under a system without one). All positive, slope × cap at most bound. The field is required with
+`swacp` and refused with any other objective. `cost` and `show --objective swacp` report the two factors as
+`system_cycles` and `system_area`. The delay is not a factor: use it with a `delay_limit`.
+
 **The simulation arm.** The same folder also gives a slot judged by its testbench alone, for comparing proofs with
 simulation on the same task:
 
@@ -399,7 +421,7 @@ copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=
 384 sampled upsets with `pysim.py`. No proof. `metrics.json` gets the same `testbench` block (python checks
 under `checks` with their `summary`) and `worst_cycles = {"value": the longest run observed over the testbench
 runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
-freeze reads only `sim.objective`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
+freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
 `description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
 before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
 one starting point have the same key: use one DB per arm.

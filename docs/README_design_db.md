@@ -183,7 +183,7 @@ Decorator arguments:
 
 | Argument | Meaning |
 |---|---|
-| `objective=` | Objective to minimize: `area`, `delay`, `adp`, `edap`, `arp`, `warp`, `acp`, `wacp`, or a combinator. |
+| `objective=` | Objective to minimize: `area`, `delay`, `adp`, `edap`, `arp`, `warp`, `acp`, `wacp`, `swacp`, or a combinator. |
 | `metric=` | Measurement system to use, such as `aig`, `transistors`, or `asap7`. |
 | `pin=` | Exact `design_id` to splice. Missing pins raise. |
 | `fill=` | Optional miss hook. Called once, then selection is retried. |
@@ -366,7 +366,7 @@ pick_design(key, pin="spire:1a2b3c4d5e")
 pareto_front(key)
 ```
 
-Built-in objective axes are `area`, `delay`, `adp`, `edap`, `arp`, `warp`, `acp` and `wacp`. `adp` is derived as
+Built-in objective axes are `area`, `delay`, `adp`, `edap`, `arp`, `warp`, `acp`, `wacp` and `swacp`. `adp` is derived as
 `area * delay` when a metric system maps `area` and `delay` but not `adp`. Other axes are available
 only when the metric system defines them. `arp` and `warp` are for task-level (contract) slots:
 `area * cycles * delay`, with the area and delay of the metric system and the cycles the gate recorded
@@ -374,9 +374,14 @@ for the design, not per system: `arp` the testbench's mean cycles per run (`test
 `warp` the worst-case cycles (`worst_cycles.value`, the design's proved `WORST_CYCLES` in a Lean slot,
 the longest run observed in a simulation slot). `acp` and `wacp` are the two without the delay,
 `area * cycles`, for a contract slot that limits the delay instead (its `delay_limit`: a design above
-it is rejected at the gate). A design without those cycles is not eligible for the
+it is rejected at the gate). `swacp` is `wacp` for a slot whose design is one part of a fixed system
+(a router next to a core): `(bound - slope * (cap - cycles)) * (area + area_of_the_rest)`, the system's
+worst-case cycles times the system's area, with the constants of the slot's `objective_constants`
+(stamped into every design's `metrics.json`; the area of the rest is given per metric system, and the
+objective is not measurable under a system without one). A design without those cycles is not eligible for the
 objective. `rank_designs(key, "arp", metric="asap7")` (CLI: `spire db show <slot> --objective arp
---metric asap7`) lists every design ranked by one objective, with its area, delay and cycles, and the
+--metric asap7`) lists every design ranked by one objective, with its area, delay and cycles (for `swacp` also
+`system_cycles` and `system_area`, the two factors), and the
 designs it cannot be computed for (`unmeasured`, e.g. not yet scored on that system).
 
 ### Metric systems
@@ -668,7 +673,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `selection_overrides({slot: design_id, ...})` / `$SPIREHDL_DB_PINS` | Temporary what-if pins. |
 | `$SPIREHDL_DB_SELECTION_LOG` | Compile-scoped JSONL log of decorator splices. |
 | `pareto_front(spec_key, objectives=("area", "delay"), *, metric=None, db=None)` | Non-dominated set. |
-| `rank_designs(spec_key, objective, *, metric=None, db=None)` | Every design ranked by one objective (lowest first) with area, delay and, for a cycle objective, cycles; plus the `unmeasured` ones. |
+| `rank_designs(spec_key, objective, *, metric=None, db=None)` | Every design ranked by one objective (lowest first) with area, delay and, for a cycle objective, cycles (for `swacp` also the system's cycles and area); plus the `unmeasured` ones. |
 | `constrained / weighted / lexicographic` | Objective combinators. |
 | `resolve_db_root(db=None, *, create=True)` / `DesignDB` | DB-root resolution and low-level store access. |
 | `cec_check(design_v, golden_v, workdir, *, budget_s=...)` | Standalone Tier-0 CEC. |
@@ -750,7 +755,7 @@ Most operations exist on both sides; the gaps are deliberate:
 | `spire db insert` | `insert_design()` | |
 | `spire db seed` | `seed_original()` | |
 | `spire db verify` | `check_design()` | |
-| `spire db cost` | `cost_design()` | The area and delay the gate would stamp, a contract slot's cycles from its testbench, the slot's objective (or `--objective`), the best admitted design and `ratio_to_best`. Not a correctness check; in a Lean slot ranked by `warp` or `wacp` the cycles are the declared `WORST_CYCLES`. A design above the slot's `delay_limit` has no cost. |
+| `spire db cost` | `cost_design()` | The area and delay the gate would stamp, a contract slot's cycles from its testbench, the slot's objective (or `--objective`), the best admitted design and `ratio_to_best`. Not a correctness check; in a Lean slot ranked by `warp`, `wacp` or `swacp` the cycles are the declared `WORST_CYCLES`. For `swacp` also `system_cycles`, `system_area` and the slot's `objective_constants`. A design above the slot's `delay_limit` has no cost. |
 | `spire db annotate` | `annotate()` | |
 | `spire db set-verification --auto / --stimulus` | `freeze_sim_verification()` | |
 | `spire db set-verification --check` | `check_stimulus()` / `freeze_lean_verification(dry_run=True)` | |

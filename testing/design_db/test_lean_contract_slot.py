@@ -65,6 +65,7 @@ end Spec
 GOLDEN_PROOF_BOUND = GOLDEN_PROOF.replace(
     'theorem implements : Spec.Correct GoldenCircuit.machine := fun s i j h => clear_empties s i j h',
     'theorem implements : Spec.Correct 13 GoldenCircuit.machine := ⟨by decide, fun s i j h => clear_empties s i j h⟩')
+SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          # `swacp`: the rest of a system
 
 # C3-like: the spec names the circuit's register bits, which only a state-addressed translation provides
 SPEC_BITS = '''import SpireSemantics
@@ -92,7 +93,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 theorem: str = 'GoldenCircuitProof.implements : Spec.Correct GoldenCircuit.machine',
                 statement: str | None = None, state_addressing: bool | None = None,
                 checks: list | None = None, objective: str | None = None,
-                keep_registers: bool | None = None, delay_limit: int | None = None) -> Path:
+                keep_registers: bool | None = None, delay_limit: int | None = None,
+                objective_constants: dict | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -108,6 +110,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['keep_registers'] = keep_registers
     if delay_limit is not None:
         lean['delay_limit'] = delay_limit
+    if objective_constants is not None:
+        lean['objective_constants'] = objective_constants
     (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -223,6 +227,14 @@ def test_folder_checks_come_before_any_build(tmp_path):
         freeze_lean_contract(make_folder(tmp_path / 'm', objective='warp'), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match="'wacp' needs the worst-case cycles"):
         freeze_lean_contract(make_folder(tmp_path / 'n', objective='wacp'), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="lean.objective 'swacp' needs lean.objective_constants"):
+        freeze_lean_contract(make_folder(tmp_path / 'q', objective='swacp'), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="lean.objective_constants is for the objectives .* not for 'wacp'"):
+        freeze_lean_contract(make_folder(tmp_path / 'r', objective='wacp', objective_constants=SYSTEM),
+                             db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match="'swacp' needs the worst-case cycles"):          # no <WORST_CYCLES>
+        freeze_lean_contract(make_folder(tmp_path / 's', objective='swacp', objective_constants=SYSTEM),
+                             db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match='lean.delay_limit must be a positive number'):
         freeze_lean_contract(make_folder(tmp_path / 'o', delay_limit=0), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match="the starting point has delay 43, above the slot's delay limit 42"):
@@ -230,6 +242,28 @@ def test_folder_checks_come_before_any_build(tmp_path):
     with pytest.raises(DesignDBError, match='not constants of the statement'):
         freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
                              db=tmp_path / 'db')
+
+
+def test_swacp_takes_the_declared_bound_and_the_slots_constants(tmp_path):
+    """`lean.objective_constants`: `swacp` = (bound − slope × (cap − WORST_CYCLES)) × (area + the rest's)."""
+    folder = make_folder(tmp_path / 'system', spec=SPEC_BOUND, proof=GOLDEN_PROOF_BOUND,
+                         statement='Spec.Correct <WORST_CYCLES> <Circuit>.machine',
+                         theorem='GoldenCircuitProof.implements : Spec.Correct 13 GoldenCircuit.machine',
+                         objective='swacp', objective_constants=SYSTEM)
+    db = tmp_path / 'db'
+    v = freeze_lean_contract(folder, db=db); key = v['spec_key']
+    assert (v['objective'], v['objective_constants']) == ('swacp', SYSTEM)
+    seed_original(key, db=db)
+    slot = DesignDB.open(db).slot_dir(key)
+    [seed] = (slot / 'designs').glob('original:*')
+    m = metrics(slot, seed.name)
+    assert m['objective_constants'] == SYSTEM and m['worst_cycles'] == {'value': 13, 'kind': 'proved'}
+    f = tmp_path / 'retimed_11.py'; f.write_text(design_text('retimed', 'WORST_CYCLES = 11\n'))
+    cost = cost_design(key, f, db=db, metric='aig')                                    # a claim: no proof yet
+    assert (cost['cycles'], cost['system_cycles'], cost['system_area']) == (11, 73, cost['area'] + 1000)
+    assert cost['swacp'] == 73 * (cost['area'] + 1000) and 'claim until it is proved' in cost['cycles_from']
+    best = cost['best_admitted']
+    assert (best['design_id'], best['system_cycles'], best['swacp']) == (seed.name, 79, 79 * best['system_area'])
 
 
 def test_the_declared_bound_is_part_of_the_statement(tmp_path):

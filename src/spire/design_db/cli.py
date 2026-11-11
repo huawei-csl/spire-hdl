@@ -358,7 +358,7 @@ def main(argv: Optional[list] = None) -> int:
     _common(p); p.add_argument("slot", help="manifest name, spec_key, or unique key prefix")
     p.add_argument("--pareto", action="store_true", help="include the area/delay Pareto front")
     p.add_argument("--objective", default=None, choices=OBJECTIVES,
-                   help="include every design ranked by this objective, lowest first (e.g. arp, warp, wacp)")
+                   help="include every design ranked by this objective, lowest first (e.g. arp, warp, wacp, swacp)")
     p.add_argument("--metric", default=None, metavar="SYSTEM",
                    help="measurement system for --pareto/--objective, e.g. asap7 (default: a technology once "
                         "scored, else transistors, else aig)")

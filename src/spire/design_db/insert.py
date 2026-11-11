@@ -431,11 +431,14 @@ def _log_gate(d: DesignDB, spec_key: str, kind: str, design: Any, aag_lines: Lis
 def _measure(aag_lines: List[str], design_v: Path, verification: Dict[str, Any]) -> Dict[str, Any]:
     """The gate's own measurement systems of one design. Self-describing: each block carries raw `metrics` + an
     `objectives` map (objective → own field, or a `sibling.field` borrow). The transistor system borrows the AIG
-    depth for its delay axis rather than duplicating it."""
+    depth for its delay axis rather than duplicating it. A slot with objective constants (`swacp`) gets them next to
+    the systems, so a design's metrics alone give its cost."""
     metrics: Dict[str, Any] = {
         "aig": {"metrics": _aag_stats(aag_lines),
                 "objectives": {"area": "aig_nodes", "delay": "aig_depth"}},
     }
+    if verification.get("objective_constants") is not None:
+        metrics["objective_constants"] = verification["objective_constants"]
     try:
         from spire.helpers import extract_yosys_heavy_metrics_from_verilog
         heavy = extract_yosys_heavy_metrics_from_verilog(design_v.read_text().splitlines(),
@@ -455,12 +458,13 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     gate would stamp, in a contract slot the cycles from the slot's testbench (its default run and its testbench
     checks; no proof and no python checks), the objective computed from them as ``show --objective`` computes it for
     an admitted design, and the best admitted design next to it. ``objective`` defaults to the slot's own, else
-    ``adp``. For ``warp`` and ``wacp`` in a Lean slot the cycles are the design's declared ``WORST_CYCLES``: a claim
-    until it is proved. A design that fails the testbench or is above the slot's delay limit has no cost: raises
+    ``adp``. For ``warp``, ``wacp`` and ``swacp`` in a Lean slot the cycles are the design's declared
+    ``WORST_CYCLES``: a claim until it is proved. For ``swacp`` the system's cycles and area, the two factors, are
+    reported too. A design that fails the testbench or is above the slot's delay limit has no cost: raises
     ``VerificationFailed``. The transistor estimate of one netlist differs a little between two runs, so the area a
     later insert stamps may differ by that much."""
-    from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, design_cycles, metric_value,
-                                        rank_designs)
+    from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, SYSTEM_OBJECTIVES, design_cycles,
+                                        metric_value, rank_designs, system_area, system_cycles)
     d = DesignDB.open(db)
     slot = d.slot_dir(spec_key)
     spec = d.read_json(slot / "spec.json", None)
@@ -516,6 +520,10 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
         out["cycles_from"] = ("the testbench's mean cycles per run" if objective in MEAN_CYCLE_OBJECTIVES else
                               {"declared": "the declared WORST_CYCLES: a claim until it is proved",
                                "observed": "the longest run the testbench observed"}.get(kind))
+    if objective in SYSTEM_OBJECTIVES and value is not None:
+        k = metrics["objective_constants"]
+        out.update(system_cycles=system_cycles(k, out["cycles"]), system_area=system_area(k, out["area"], system),
+                   objective_constants=k)
     if "testbench" in metrics:
         out["testbench"] = metrics["testbench"]
     if "notes" in metrics:
@@ -645,7 +653,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         metrics = _measure(aag_lines, design_v, verification)
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
             metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp` and `acp`
-        if evidence and evidence.get("worst_cycles") is not None:             # those of `warp`, `wacp`: observed
+        if evidence and evidence.get("worst_cycles") is not None:     # those of `warp`, `wacp`, `swacp`: observed
             metrics["worst_cycles"] = evidence["worst_cycles"]
         elif evidence and "WORST_CYCLES" in (evidence.get("declared") or {}):   # or proved
             metrics["worst_cycles"] = {"value": evidence["declared"]["WORST_CYCLES"], "kind": "proved"}

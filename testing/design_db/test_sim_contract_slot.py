@@ -13,7 +13,7 @@ import pytest
 from spire.design_db import (DesignDB, VerificationFailed, check_design, cost_design, freeze_sim_contract,
                              insert_design, pick_design, seed_original)
 from spire.design_db.cli import main as cli
-from spire.design_db.select import metric_value
+from spire.design_db.select import metric_value, rank_designs
 from spire.design_db.store import DesignDBError
 
 pytestmark = pytest.mark.skipif(shutil.which('verilator') is None, reason='the slot runs its testbench')
@@ -23,6 +23,7 @@ from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, SHADOW, design_te
 
 ADVERSARY = [{'name': 'adversary', 'args': ['-GENV=2']}]                       # longest run 13 cycles
 CLEAR = [{'name': 'clear', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['--runs=3']}]
+SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          # `swacp`: the rest of a system
 
 
 def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
@@ -131,7 +132,12 @@ def test_the_starting_point_must_pass_everything(tmp_path):
      'python_checks entry'),
     ({'objective': 'edap'}, 'sim.objective must be one of'),
     ({'delay_limit': 0}, 'sim.delay_limit must be a positive number'),
-], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective', 'delay-limit'])
+    ({'objective_constants': SYSTEM}, "sim.objective_constants is for the objectives .* not for 'warp'"),
+    ({'objective': 'swacp'}, "sim.objective 'swacp' needs sim.objective_constants"),
+    ({'objective': 'swacp', 'objective_constants': {**SYSTEM, 'slope': 6}}, 'slope × cap at most bound'),
+    ({'objective': 'swacp', 'objective_constants': {**SYSTEM, 'area': {}}}, 'needs sim.objective_constants'),
+], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective', 'delay-limit',
+        'constants-without-swacp', 'swacp-without-constants', 'constants-negative-cycles', 'constants-no-area'])
 def test_folder_errors_come_before_any_run(tmp_path, sim, match):
     with pytest.raises(DesignDBError, match=match):
         freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim), db=tmp_path / 'db')
@@ -166,6 +172,33 @@ def test_delay_limit_rejects_a_slower_design(tmp_path):
     assert metric_value(m, 'wacp', 'aig') == m['aig']['metrics']['aig_nodes'] * m['worst_cycles']['value']
     assert metric_value(m, 'acp', 'aig') == m['aig']['metrics']['aig_nodes'] * m['testbench']['cycles_mean']
     assert pick_design(key, objective='wacp', metric='aig', db=db).design_id == seed.name
+
+
+def test_swacp_costs_the_system_the_design_is_a_part_of(tmp_path):
+    """`sim.objective_constants`: `swacp` = (bound − slope × (cap − worst-case cycles)) × (area + the rest's)."""
+    db = tmp_path / 'db'
+    folder = make_folder(tmp_path / 'f', python=None, objective='swacp', extra={'objective_constants': SYSTEM})
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
+    [slot] = slots(db); key = slot.name
+    assert json.loads((slot / 'verification.json').read_text())['objective_constants'] == SYSTEM
+    [seed] = (slot / 'designs').glob('original:*')
+    m = metrics(slot, seed.name)
+    assert m['objective_constants'] == SYSTEM and m['worst_cycles']['value'] == 13
+    nodes = m['aig']['metrics']['aig_nodes']
+    assert metric_value(m, 'swacp', 'aig') == (100 - 3 * (20 - 13)) * (nodes + 1000)
+    assert metric_value(m, 'swacp', 'transistors') is None                             # no constant for that system
+    ranking = rank_designs(key, 'swacp', metric='aig', db=db)
+    [row] = ranking['ranking']
+    assert (row['cycles'], row['system_cycles'], row['system_area']) == (13, 79, nodes + 1000)
+    assert row['swacp'] == 79 * (nodes + 1000) and ranking['unmeasured'] == []
+    assert rank_designs(key, 'swacp', metric='transistors', db=db)['unmeasured'] == [seed.name]
+    assert pick_design(key, objective='swacp', metric='aig', db=db).design_id == seed.name
+    fast = tmp_path / 'fast.py'; fast.write_text(design_text('retimed'))
+    cost = cost_design(key, fast, db=db, metric='aig')                                 # the slot's own objective
+    assert (cost['objective'], cost['objective_constants']) == ('swacp', SYSTEM)
+    assert cost['system_cycles'] == 100 - 3 * (20 - cost['cycles']) and cost['system_area'] == cost['area'] + 1000
+    assert cost['swacp'] == cost['system_cycles'] * cost['system_area'] and 'longest run' in cost['cycles_from']
+    assert cost_design(key, fast, db=db)['swacp'] is None                              # default system: transistors
 
 
 def test_keep_registers_counts_a_duplicated_register(tmp_path):

@@ -3,12 +3,19 @@
 Selection never generates anything: it reads the metric vectors the insert gate stamped and picks a
 ``design_id``. The measurement system (``metric``) resolves deterministically when not given:
 technology PPA (once ``db score`` ran) → ``transistors`` → ``aig``. Objectives can be a plain metric
-name (``"area" | "delay" | "adp" | "edap" | "arp" | "warp" | "acp" | "wacp"``, argmin) or one of the combinators below.
+name (``"area" | "delay" | "adp" | "edap" | "arp" | "warp" | "acp" | "wacp" | "swacp"``, argmin) or one of the
+combinators below.
 
 ``arp`` and ``warp`` are for task-level (contract) slots: area × cycles × delay, the area and delay of the measurement
 system, the cycles the gate recorded for the design (`design_cycles`): ``arp`` the testbench's mean cycles per run,
 ``warp`` the worst-case cycles (proved in a Lean slot). ``acp`` and ``wacp`` are the two without the delay, area ×
 cycles: for a slot in which the delay is a limit every design has to keep (its ``delay_limit``), not a factor.
+
+``swacp`` is ``wacp`` for a slot whose design is one part of a fixed system (a router next to a core): the system's
+worst-case cycles × the system's area, both from the slot's ``objective_constants``, which the gate stamps into
+every design's metrics. Cycles: ``bound`` when the design's worst-case cycles are at ``cap``, ``slope`` fewer for
+every cycle below it (`system_cycles`). Area: the design's plus the constant of the rest, given per measurement
+system (`system_area`); under a system without a constant the objective is not measurable.
 """
 from __future__ import annotations
 
@@ -17,10 +24,11 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from spire.design_db.store import DesignDB, DesignDBError
 
-OBJECTIVES = ("area", "delay", "adp", "edap", "arp", "warp", "acp", "wacp")
-CYCLE_OBJECTIVES = ("arp", "warp", "acp", "wacp")
+OBJECTIVES = ("area", "delay", "adp", "edap", "arp", "warp", "acp", "wacp", "swacp")
+CYCLE_OBJECTIVES = ("arp", "warp", "acp", "wacp", "swacp")
 MEAN_CYCLE_OBJECTIVES = ("arp", "acp")       # the testbench's mean cycles per run; the others: the worst-case cycles
-NO_DELAY_OBJECTIVES = ("acp", "wacp")        # area × cycles
+NO_DELAY_OBJECTIVES = ("acp", "wacp", "swacp")   # no delay factor
+SYSTEM_OBJECTIVES = ("swacp",)               # system cycles × system area, from the slot's objective constants
 
 ObjectiveSpec = Union[str, "constrained", "weighted", "lexicographic"]
 
@@ -116,6 +124,11 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
         a = metric_value(metrics, "area", system)
         delay = metric_value(metrics, "delay", system)
         return a * delay if a is not None and delay is not None else None
+    if objective in SYSTEM_OBJECTIVES:                       # derived: system cycles · system area
+        k = metrics.get("objective_constants")
+        a, cycles = metric_value(metrics, "area", system), design_cycles(metrics, objective)
+        total = system_area(k, a, system) if k and a is not None else None
+        return system_cycles(k, cycles) * total if None not in (total, cycles) else None
     if objective in CYCLE_OBJECTIVES:                        # derived: area · cycles · delay, or area · cycles
         a = metric_value(metrics, "area", system)
         delay = 1 if objective in NO_DELAY_OBJECTIVES else metric_value(metrics, "delay", system)
@@ -126,12 +139,25 @@ def metric_value(metrics: Dict[str, Any], objective: str, system: str) -> Option
 
 def design_cycles(metrics: Dict[str, Any], objective: str) -> Optional[float]:
     """The cycles of a cycle objective, not per measurement system (the gate records them in ``metrics.json``):
-    ``arp`` and ``acp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp`` and ``wacp`` the
-    worst-case cycles (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot, the longest run
-    observed in a simulation slot). None when the design has none."""
+    ``arp`` and ``acp`` the testbench's mean cycles per run (``testbench.cycles_mean``), ``warp``, ``wacp`` and
+    ``swacp`` the worst-case cycles (``worst_cycles.value``: the design's proved WORST_CYCLES in a Lean slot, the
+    longest run observed in a simulation slot). None when the design has none."""
     if objective in MEAN_CYCLE_OBJECTIVES:
         return (metrics.get("testbench") or {}).get("cycles_mean")
     return (metrics.get("worst_cycles") or {}).get("value")
+
+
+def system_cycles(constants: Mapping[str, Any], cycles: float) -> float:
+    """``swacp``: the worst-case cycles of the system a slot's design is a part of. ``bound`` when the design's own
+    worst-case cycles are at ``cap``, ``slope`` fewer for every cycle below it."""
+    return constants["bound"] - constants["slope"] * (constants["cap"] - cycles)
+
+
+def system_area(constants: Mapping[str, Any], area: float, system: str) -> Optional[float]:
+    """``swacp``: the area of that system under one measurement system, the design's plus the constant of the rest
+    (``area.<system>``). None when the slot gives no constant for the system."""
+    rest = (constants.get("area") or {}).get(system)
+    return None if rest is None else area + rest
 
 
 def _score(metrics: Dict[str, Any], objective: ObjectiveSpec, system: str) -> Optional[Tuple]:
@@ -253,8 +279,9 @@ def pareto_front(spec_key: str, objectives: Sequence[str] = ("area", "delay"), *
 def rank_designs(spec_key: str, objective: str, *, metric: Optional[str] = None,
                  db: Optional[Any] = None) -> Dict[str, Any]:
     """Every admitted design of a slot ranked by one plain objective under one measurement system, lowest first, with
-    its area and delay (and its cycles for a cycle objective). ``unmeasured`` lists the designs the objective cannot be
-    computed for, e.g. not yet scored on that system, or without the cycles."""
+    its area and delay (and its cycles for a cycle objective, and the system's cycles and area for ``swacp``).
+    ``unmeasured`` lists the designs the objective cannot be computed for, e.g. not yet scored on that system, or
+    without the cycles."""
     if objective not in OBJECTIVES:
         raise DesignDBError(f"unknown objective {objective!r} — one of {OBJECTIVES}")
     d = DesignDB.open(db, create=False)
@@ -273,6 +300,9 @@ def rank_designs(spec_key: str, objective: str, *, metric: Optional[str] = None,
                "area": metric_value(m, "area", system), "delay": metric_value(m, "delay", system)}
         if objective in CYCLE_OBJECTIVES:
             row["cycles"] = design_cycles(m, objective)
+        if objective in SYSTEM_OBJECTIVES:
+            k = m["objective_constants"]
+            row.update(system_cycles=system_cycles(k, row["cycles"]), system_area=system_area(k, row["area"], system))
         rows.append(row)
     rows.sort(key=lambda r: (r[objective], r["design_id"]))
     return {"objective": objective, "metric": system, "ranking": rows, "unmeasured": sorted(unmeasured)}

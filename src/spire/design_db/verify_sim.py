@@ -308,6 +308,30 @@ def slot_objective(objective: Any, where: Path, arm: str = "lean") -> Optional[s
     return objective
 
 
+def slot_objective_constants(constants: Any, objective: Optional[str], where: Path,
+                             arm: str = "lean") -> Optional[Dict[str, Any]]:
+    """Validate `<arm>.objective_constants` of a folder's metadata: the constants of a system objective
+    (select.SYSTEM_OBJECTIVES, see `select.system_cycles` and `select.system_area`), needed with one and refused
+    without: `bound`, `slope`, `cap` and `area` per measurement system, positive numbers, slope × cap at most bound
+    (the system's cycles stay positive)."""
+    from spire.design_db.select import SYSTEM_OBJECTIVES
+    if objective not in SYSTEM_OBJECTIVES:
+        if constants is not None:
+            raise DesignDBError(f"{where}: {arm}.objective_constants is for the objectives {SYSTEM_OBJECTIVES}, not "
+                                f"for {objective!r}")
+        return None
+    num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0
+    ok = (isinstance(constants, dict) and set(constants) == {"bound", "slope", "cap", "area"}
+          and all(num(constants[k]) for k in ("bound", "slope", "cap")) and isinstance(constants["area"], dict)
+          and bool(constants["area"]) and all(num(v) for v in constants["area"].values())
+          and constants["slope"] * constants["cap"] <= constants["bound"])
+    if not ok:
+        raise DesignDBError(f"{where}: {arm}.objective {objective!r} needs {arm}.objective_constants, expected "
+                            '{"bound": 661, "slope": 17, "cap": 18, "area": {"transistors": 15498}} (positive '
+                            f"numbers, slope × cap at most bound), got {constants!r}")
+    return constants
+
+
 def slot_delay_limit(limit: Any, where: Path, arm: str = "lean") -> Optional[float]:
     """Validate `<arm>.delay_limit` of a folder's metadata: the largest delay a design of the slot may have, as the
     gate measures it (`insert.gate_delay`), or None."""
@@ -396,8 +420,9 @@ def python_checks(checks: Any, folder: Path, where: Path) -> List[Dict[str, Any]
 def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     """The parts of a benchmark folder that a simulation contract freeze reads, and nothing else:
 
-    - `metadata.json`: `sim.objective` (optional, the slot's cost, one of select.CYCLE_OBJECTIVES), `sim.delay_limit`
-      (optional: a design whose delay is above it is rejected), `sim.keep_registers` (optional,
+    - `metadata.json`: `sim.objective` (optional, the slot's cost, one of select.CYCLE_OBJECTIVES),
+      `sim.objective_constants` (with `swacp`: the constants of the system the design is a part of),
+      `sim.delay_limit` (optional: a design whose delay is above it is rejected), `sim.keep_registers` (optional,
       default false: the slot's metrics count every register of a design as written, duplicated ones too),
       `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
       `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
@@ -419,7 +444,10 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     missing = [str(p.relative_to(folder)) for p in paths.values() if not p.exists()]
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
-    return {"folder": folder, "objective": slot_objective(sim.get("objective"), meta_path, arm="sim"),
+    objective = slot_objective(sim.get("objective"), meta_path, arm="sim")
+    return {"folder": folder, "objective": objective,
+            "objective_constants": slot_objective_constants(sim.get("objective_constants"), objective, meta_path,
+                                                            arm="sim"),
             "delay_limit": slot_delay_limit(sim.get("delay_limit"), meta_path, arm="sim"),
             "keep_registers": bool(sim.get("keep_registers")),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
@@ -517,6 +545,8 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
     verification = {"schema": 1, "method": "testbench", "objective": src["objective"],
+                    **({} if src["objective_constants"] is None else
+                       {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],

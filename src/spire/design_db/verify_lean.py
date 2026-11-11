@@ -258,8 +258,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       `lean.starting_point_proof.theorem` (`"GoldenCircuitProof.implements : <statement>"`) and
       `lean.testbench_checks` (optional: extra testbench runs, `{"name", "args": ["-G<param>=<int>", …],
       "max_cycles": <int> | "<NAME>"}`, the longest run held to the limit; without max_cycles the run must pass) and
-      `lean.objective` (optional: the slot's cost, one of select.CYCLE_OBJECTIVES; `warp` and `wacp` need
-      `<WORST_CYCLES>` in the statement) and `lean.delay_limit` (optional: a design whose delay is above it is
+      `lean.objective` (optional: the slot's cost, one of select.CYCLE_OBJECTIVES; `warp`, `wacp` and `swacp` need
+      `<WORST_CYCLES>` in the statement) and `lean.objective_constants` (with `swacp`: the constants of the system
+      the design is a part of) and `lean.delay_limit` (optional: a design whose delay is above it is
       rejected) and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a
       design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
@@ -269,7 +270,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
-    from spire.design_db.verify_sim import slot_delay_limit, slot_objective, testbench_checks
+    from spire.design_db.verify_sim import (slot_delay_limit, slot_objective, slot_objective_constants,
+                                            testbench_checks)
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
@@ -290,10 +292,12 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     shape = lean.get("statement")
+    objective = slot_objective(lean.get("objective"), meta_path)
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
-            "objective": slot_objective(lean.get("objective"), meta_path),
+            "objective": objective,
+            "objective_constants": slot_objective_constants(lean.get("objective_constants"), objective, meta_path),
             "delay_limit": slot_delay_limit(lean.get("delay_limit"), meta_path),
             "keep_registers": bool(lean.get("keep_registers")),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
@@ -399,6 +403,8 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
                     "statement": shape, "state_addressing": src["state_addressing"],
                     "testbench_checks": src["checks"], "objective": src["objective"],
+                    **({} if src["objective_constants"] is None else
+                       {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
