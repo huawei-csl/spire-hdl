@@ -164,6 +164,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     record = json.loads((lean / 'GoldenCircuitProof.json').read_text())
     assert record['statement'] == 'Spec.Correct GoldenCircuit.machine'
     assert any('bv_decide' in a for a in record['axioms']['GoldenCircuitProof.implements'])
+    assert (lean / 'build' / 'lib' / 'lean' / 'GoldenCircuitProof.olean').exists()   # kept as compiled, for the gate
     assert all((slot / n).read_text() == t for n, t in COPIED.items())
     assert (slot / 'starting_point.py').read_text() == design_text('golden')
     v = json.loads((slot / 'verification.json').read_text())
@@ -186,6 +187,8 @@ def test_contract_slot_from_a_folder(tmp_path):
     circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
     r = insert_design(key, retimed, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof), db=db)
     assert not r.deduped                                                  # not trace-equivalent, but meets the contract
+    log = (slot / 'designs' / r.design_id / 'lean' / 'build.log').read_text()
+    assert f'Built {proof}' in log and 'Built GoldenCircuitProof' not in log   # the frozen files are not compiled again
     tb = metrics(slot, r.design_id)['testbench']                          # the testbench ran after the proof
     assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max'], tb['checks']) == (30, 4, 7.5, 9, {})
     assert metrics(slot, seed.name)['testbench']['cycles'] == 30          # and on the golden at seeding

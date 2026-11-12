@@ -624,6 +624,7 @@ design_db/v1/<spec_key>/        # spec_key = sha256(structural AAG + port spec [
     golden_lean.json            # golden's Lean circuit model + shapes, when translatable (Lean tier input)
     lean/                       # Lean tier only, write-once: SpireSemantics, Interface, GoldenCircuit, Spec (.lean)
     lean/specs/                 # admitted spec layers, append-only: <Name>.lean, <Name>Proof.lean, <Name>.json
+    lean/build/                 # the frozen files as compiled at freeze (Lake's outputs); a check starts from a copy
     designs/<source>:<hash>/    # one admitted implementation
         design.v                # canonical IR
         design.aag              # precomputed splice input

@@ -42,6 +42,7 @@ from spire.design_db.verify import (VERIFICATION_SCHEMA, ProofFailed, ProofRejec
 DEFAULT_LAKE_BUDGET_S = 600.0
 FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
 GOLDEN_PROOF = "GoldenCircuitProof"                    # contract slots: the starting point's proof, in lean/
+COMPILED = "build"                                     # in lean/: the frozen files as compiled at freeze
 CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")   # contract slots: copied from the folder to the slot
 _NAME = re.compile(r"^[A-Z][A-Za-z0-9_]*$")
 _STATEMENT = re.compile(r"Spec\.Correct(?: (?:<Circuit>\.[A-Za-z_][A-Za-z0-9_]*|<[A-Z][A-Z0-9_]*>))+")
@@ -70,21 +71,33 @@ def _slot(d: DesignDB, spec_key: str) -> tuple:
     return d.slot_dir(spec_key), spec
 
 
-def _publish(dst: Path, files: Dict[str, str]) -> None:
+def _publish(dst: Path, files: Dict[str, str | bytes]) -> None:
     """Write files read-only; a directory is replaced atomically."""
     dst.mkdir(parents=True, exist_ok=True)
-    for name, text in files.items():
-        (dst / name).write_text(text)
+    for name, content in files.items():
+        (dst / name).parent.mkdir(parents=True, exist_ok=True)
+        (dst / name).write_bytes(content) if isinstance(content, bytes) else (dst / name).write_text(content)
         (dst / name).chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
 
-def _project(workdir: Path, files: Dict[str, str]) -> Path:
+def _project(workdir: Path, files: Dict[str, str], compiled: Optional[Path] = None) -> Path:
+    """Write a Lake project. `compiled`: a slot's `lean/build`, the frozen files as compiled at freeze. A new project
+    starts with a copy of it, and Lake compiles no module again whose source and imports are the frozen ones."""
     from spire.design_db.lean.bridge import write_lean_project
     workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
     write_lean_project(workdir, [n[:-5] for n in files if n.endswith(".lean")])
     for name, text in files.items():
         (workdir / name).write_text(text)
+    build = workdir / ".lake" / "build"
+    if compiled is not None and compiled.is_dir() and not build.exists():
+        shutil.copytree(compiled, build, copy_function=shutil.copyfile)   # the contents, not the read-only mode
     return workdir
+
+
+def _compiled(work: Path) -> Dict[str, bytes]:
+    """What Lake built in a project (`.lake/build`: per module the .olean, .ilean, .c and trace files), by path."""
+    build = work / ".lake" / "build"
+    return {str(p.relative_to(build)): p.read_bytes() for p in sorted(build.rglob("*")) if p.is_file()}
 
 
 def lean_errors(text: str, limit: int = 6000, each: int = 1500) -> str:
@@ -232,6 +245,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         _build(work, ("Spec", "Structured"), lake_budget_s, DesignDBError, "frozen Lean files do not compile")
+        compiled = {} if dry_run else _compiled(work)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
@@ -243,6 +257,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     shutil.rmtree(tmp, ignore_errors=True)
     _publish(tmp, files)
     (tmp / "specs").mkdir()
+    _publish(tmp / COMPILED, compiled)
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
     d.write_json(slot / "verification.json", verification)
@@ -394,6 +409,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
                      "the spec or the starting point's proof does not compile")
         axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
+        compiled = {} if dry_run else _compiled(work)
         from spire.design_db.verify_sim import run_testbench
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
                       what="the starting point", budget_s=None)
@@ -424,6 +440,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     shutil.rmtree(tmp, ignore_errors=True)
     _publish(tmp, {**files, f"{GOLDEN_PROOF}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"})
     (tmp / "specs").mkdir()
+    _publish(tmp / COMPILED, compiled)
     shutil.rmtree(final, ignore_errors=True)
     os.replace(tmp, final)
     for n in CONTRACT_FILES:
@@ -481,7 +498,8 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
     files = {f"{name}.lean": _text(spec_lean), f"{name}Proof.lean": _text(proof_lean)}
     expected = layer_statement(name, sequential=_sequential(_spec))
     with tempfile.TemporaryDirectory(prefix="spire_ddb_spec_") as td:
-        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files})
+        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files},
+                        slot / "lean" / COMPILED)
         log = _build(work, f"{name}Proof", lake_budget_s, SpecRejected, f"spec layer {name}: equiv proof does not build")
         axioms = _check(work, f"{name}Proof", f"{name}.equiv", expected, SpecRejected)
     record = {"name": name, "author": author, "admitted": now_ts(), "statement": expected, "axioms": axioms,
@@ -531,14 +549,14 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
             raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
         files[f"{proof_mod}.lean"] = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
     elif proof is None:
-        work = _project(workdir, {**ctx, **files})
+        work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED)
         _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
         todo = (f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                 f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
         raise VerificationFailed(_handout_testbench(d, spec_key, design_v, declared or {}, todo))
     else:
         files[f"{proof_mod}.lean"] = _text(proof)
-    work = _project(workdir, {**ctx, **files})
+    work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED)
     log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check")
     axioms = _check(work, proof_mod, f"{proof_mod}.{FINAL_THEOREM}", statement, ProofRejected)
     return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
@@ -566,7 +584,8 @@ def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = 
         raise DesignDBError(f"module {name!r} already exists (modules are append-only)")
     files = {f"{name}.lean": _text(path)}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_mod_") as td:
-        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files})
+        work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files},
+                        slot / "lean" / COMPILED)
         log = _build(work, name, lake_budget_s, SpecRejected, f"module {name}: does not build")
     record = {"name": name, "author": author, "admitted": now_ts(), "depends_on": lean_imports(files[f"{name}.lean"])}
     if dry_run:

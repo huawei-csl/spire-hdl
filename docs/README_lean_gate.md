@@ -198,6 +198,7 @@ and, per design, its axioms and `depends_on`.
 slots/<key>/
   spec.json  golden.v  golden_lean.json  verification.json            (registration + freeze)
   lean/SpireSemantics.lean  Interface.lean  GoldenCircuit.lean  Spec.lean   write-once, read-only
+  lean/build/…                                                             the frozen files as compiled at freeze
   lean/specs/Mmac.lean  MmacProof.lean  Mmac.json                          append-only, read-only
   lean/specs/Dot.lean   DotProof.lean   Dot.json
   designs/original:4f5cb091bf/    design.v  metrics.json  provenance.json  lean/build.log
@@ -332,6 +333,12 @@ declared values, axioms) next to the usual frozen files; `verification.json` add
 stores the golden without a proof file; its evidence is the recorded axioms. Every workspace includes
 `GoldenCircuitProof.lean`, so a candidate's proof may `import GoldenCircuitProof` and reuse the starting point's
 lemmas.
+
+A freeze keeps what Lake built for the frozen files in `lean/build/` (per module the `.olean`, `.ilean`, `.c` and
+trace files). Every later project of the slot (a check, a workspace, `add-spec`, `add-lean-module`) starts with a
+copy of it, so Lake compiles only what is new: the candidate's circuit and proof, not the starting point's proof
+again. Lake itself decides whether a copied module is still valid (source hash, imports, toolchain). A slot frozen
+before this has no `lean/build/` and compiles the frozen files in every check, as before.
 
 **Slot parameters.** A slot's key is the hash of its golden and ports, so two folders with the same starting point
 would be the same slot, whatever their specs and testbenches say. `slot_params` at the top level of
