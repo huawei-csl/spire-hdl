@@ -25,10 +25,12 @@ able to reuse the stored implementations without rerunning the search that found
 A slot is identified by its **`spec_key`**:
 
 ```
-sha256(structural golden AAG + port spec)
+sha256(structural golden AAG + port spec [+ slot parameters])
 ```
 
-The key is 64 hex characters and is also the slot directory name. Python APIs use the key directly:
+Slot parameters are for contract slots that share a starting point and differ in the contract (`slot_params` in
+the benchmark folder's metadata, see `README_lean_gate.md`, "Contract slots"); a slot without them has the key of
+the first two alone. The key is 64 hex characters and is also the slot directory name. Python APIs use the key directly:
 
 ```python
 pick_design(spec_key, ...)
@@ -613,7 +615,7 @@ DB root resolution is zero-config:
 Schema `v1`:
 
 ```text
-design_db/v1/<spec_key>/        # spec_key = sha256(structural AAG + port spec)
+design_db/v1/<spec_key>/        # spec_key = sha256(structural AAG + port spec [+ slot parameters])
     spec.json                   # name, ports, class, clock, golden_sha, source_ref, registered_from
     golden.v                    # golden reference candidates are verified against
     starting_point.py           # captured decorated function source, when available
@@ -660,7 +662,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | Symbol | Purpose |
 |---|---|
 | `@from_design_db(objective=, metric=, pin=, fill=, name=, db=)` | Register, select, and splice. Misses use the original logic. |
-| `register_slot(module_or_component, db=None, *, name=None) -> spec_key` | Register a slot idempotently. |
+| `register_slot(module_or_component, db=None, *, name=None, params=None) -> spec_key` | Register a slot idempotently. `params`: slot parameters, part of the key. |
 | `VerifiedComponent` — `model()`, `lean_proof()`, `slot_name`, `build()` | Class-level slot: `model()` is the golden, `elaborate()` the design; `build()` constructs one graph per instance. |
 | `build_context(variant="impl"\|"model", *, db=, verify=, tier=, source=, budget_s=, workspace=)` / `BuildPolicy` | Scoped policy for `build()`; nested constructions inherit it. |
 | `admit(model_net, impl_net, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |

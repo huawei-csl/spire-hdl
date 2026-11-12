@@ -316,6 +316,7 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.objective` | optional; the slot's cost: `arp`, `warp`, `acp`, `wacp` or `swacp` (see *The cost* below) |
 | `metadata.json` → `lean.objective_constants` | with `swacp`, and only with it: the constants of the system the design is a part of (see *The cost* below) |
 | `metadata.json` → `lean.delay_limit` | optional; a design whose delay is above it is rejected (see *The cost* below) |
+| `metadata.json` → `slot_params` | optional, top level; the slot's parameters, part of its key (see *Slot parameters* below) |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -331,6 +332,15 @@ declared values, axioms) next to the usual frozen files; `verification.json` add
 stores the golden without a proof file; its evidence is the recorded axioms. Every workspace includes
 `GoldenCircuitProof.lean`, so a candidate's proof may `import GoldenCircuitProof` and reuse the starting point's
 lemmas.
+
+**Slot parameters.** A slot's key is the hash of its golden and ports, so two folders with the same starting point
+would be the same slot, whatever their specs and testbenches say. `slot_params` at the top level of
+`metadata.json` (an object of `name: integer | boolean | string`, e.g. `{"port_latency_max": 2}`) names what
+differs: it is hashed into the key, kept in `spec.json` and `verification.json`, and the slot is registered as
+`<module name>:<key10>`, so both slots fit in one DB. Without it, or with `{}`, the key is that of the golden
+alone. The parameters are fixed at the freeze for every design of the slot; a value each design declares and
+proves for itself belongs in the statement instead (`<WORST_CYCLES>` below), where it enters the design's id.
+Both arms read the same `slot_params`, so the Lean and the simulation slot of one folder still share a key.
 
 **The statement.** The shape is `Spec.Correct` applied to `<Circuit>.<name>` and `<NAME>` arguments. The gate
 fills `<Circuit>` with the candidate's circuit module and `<NAME>` with a whole-number constant the candidate's
@@ -421,7 +431,7 @@ copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=
 384 sampled upsets with `pysim.py`. No proof. `metrics.json` gets the same `testbench` block (python checks
 under `checks` with their `summary`) and `worst_cycles = {"value": the longest run observed over the testbench
 runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
-freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `context/starting_point.py`,
+freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `slot_params`, `context/starting_point.py`,
 `description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
 before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
 one starting point have the same key: use one DB per arm.

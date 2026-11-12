@@ -186,20 +186,26 @@ class DesignDB:
         self._locked_manifest_write(_mutate)
 
 def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
-                  name: Optional[str] = None) -> str:
+                  name: Optional[str] = None, params: Optional[Dict[str, Any]] = None) -> str:
     """Register a slot for a design: write ``spec.json`` + ``golden.v`` (+ the default Tier-0 CEC
     ``verification.json`` for combinational slots) and update the manifest. Idempotent — returns the
     content-addressed ``spec_key``. Sequential slots register fine but stay unverified (inserts are
-    refused until a sim-tier verification is frozen, S3)."""
+    refused until a sim-tier verification is frozen, S3). ``params``: the slot's parameters (``keys.slot_params``),
+    part of the key and kept in ``spec.json``; such a slot shares its golden with other slots, so its default name
+    is ``<module name>:<key10>``."""
     from spire.design_db import keys as _keys
     from spire.design_db.verify import default_verification, detect_class
 
     module = _keys.normalize(module_or_component)
-    verilog, ports, key = _keys.golden_and_key(module)
+    try:
+        params = _keys.slot_params(params)
+    except ValueError as exc:
+        raise DesignDBError(str(exc)) from None
+    verilog, ports, key = _keys.golden_and_key(module, params)
     circuit_class = detect_class(module)
 
     d = DesignDB.open(db)
-    reg_name = name or getattr(module, "name", "design")
+    reg_name = name or getattr(module, "name", "design") + (f":{key[:10]}" if params else "")
     existing = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {}).get(reg_name)
     if existing and existing.get("spec_key") != key:
         raise DesignDBError(
@@ -219,6 +225,7 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
                 "clock": {"clk": clk.name if clk is not None else None,
                           "rst": rst.name if rst is not None else None},
                 "golden_sha": hashlib.sha256(verilog.encode("utf-8")).hexdigest(),
+                **({"slot_params": params} if params else {}),
                 "created": now, "registered_from": []}
     if reg_name not in [r["name"] for r in spec["registered_from"]]:
         spec["registered_from"].append({"name": reg_name, "at": now})

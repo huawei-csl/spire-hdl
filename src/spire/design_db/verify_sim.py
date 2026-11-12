@@ -332,6 +332,17 @@ def slot_objective_constants(constants: Any, objective: Optional[str], where: Pa
     return constants
 
 
+def folder_slot_params(meta: Dict[str, Any], where: Path) -> Dict[str, Any]:
+    """`slot_params` of a folder's metadata (top level: one slot, whichever arm freezes it), validated; {} if none.
+    They enter the slot's key (`keys.spec_key`): folders with one starting point and different contracts are
+    different slots."""
+    from spire.design_db.keys import slot_params
+    try:
+        return slot_params(meta.get("slot_params"), where)
+    except ValueError as exc:
+        raise DesignDBError(str(exc)) from None
+
+
 def slot_delay_limit(limit: Any, where: Path, arm: str = "lean") -> Optional[float]:
     """Validate `<arm>.delay_limit` of a folder's metadata: the largest delay a design of the slot may have, as the
     gate measures it (`insert.gate_delay`), or None."""
@@ -426,14 +437,16 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
       default false: the slot's metrics count every register of a design as written, duplicated ones too),
       `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
       `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
-      scripts run on the design file in Spire's simulator, e.g. C3's upsets);
+      scripts run on the design file in Spire's simulator, e.g. C3's upsets); `slot_params` (optional, top level:
+      the slot's parameters, part of its key);
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat` and the python checks' files, copied into the slot."""
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
         raise DesignDBError(f"{folder}: no metadata.json — not a benchmark folder")
-    sim = json.loads(meta_path.read_text()).get("sim") or {}
+    meta = json.loads(meta_path.read_text())
+    sim = meta.get("sim") or {}
     checks = testbench_checks(sim.get("testbench_checks") or [], meta_path, arm="sim")
     named = [c["name"] for c in checks if isinstance(c.get("max_cycles"), str)]
     if named:
@@ -449,7 +462,7 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
             "objective_constants": slot_objective_constants(sim.get("objective_constants"), objective, meta_path,
                                                             arm="sim"),
             "delay_limit": slot_delay_limit(sim.get("delay_limit"), meta_path, arm="sim"),
-            "keep_registers": bool(sim.get("keep_registers")),
+            "keep_registers": bool(sim.get("keep_registers")), "slot_params": folder_slot_params(meta, meta_path),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
 
@@ -525,7 +538,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_simctr_") as td:
         _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
     net = info["netlist"]
-    golden_verilog, _ports, key = golden_and_key(net)
+    golden_verilog, _ports, key = golden_and_key(net, src["slot_params"])
     d = DesignDB.open(db)
     existing = d.read_json(d.slot_dir(key) / "verification.json", None)
     if existing is not None and existing.get("method", "cec") != "cec":
@@ -549,6 +562,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                        {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
+                    **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
@@ -557,7 +571,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                     "author": author, "frozen": now_ts()}
     if dry_run:
         return {**verification, "spec_key": key, "dry_run": True}
-    register_slot(net, db=db)
+    register_slot(net, db=db, params=src["slot_params"])
     slot = d.slot_dir(key)
     for name in SIM_CONTRACT_FILES:
         (slot / name).unlink(missing_ok=True)

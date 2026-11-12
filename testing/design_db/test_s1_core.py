@@ -73,6 +73,19 @@ def test_slot_names_are_permanent_bindings(db):
     assert manifest["slots"]["adder8"]["spec_key"] == key
 
 
+def test_slot_params_enter_the_key(db):
+    """A slot's parameters are part of its key; none (or empty) is the key of the golden alone."""
+    key = register_slot(Adder(), name="adder8")
+    assert register_slot(Adder(), name="adder8", params={}) == key
+    slow = register_slot(Adder(), params={"latency_max": 2})
+    assert slow != key and slow != register_slot(Adder(), params={"latency_max": 3})
+    spec = json.loads((_slot_dir(db, slow) / "spec.json").read_text())
+    assert spec["slot_params"] == {"latency_max": 2} and spec["name"].endswith(f":{slow[:10]}")
+    assert "slot_params" not in json.loads((_slot_dir(db, key) / "spec.json").read_text())
+    with pytest.raises(DesignDBError, match="slot_params must be an object"):
+        register_slot(Adder(), params={"latency_max": 1.5})
+
+
 def test_register_creates_slot_with_default_cec(db):
     key = register_slot(Adder(), name="adder8")
     slot = _slot_dir(db, key)

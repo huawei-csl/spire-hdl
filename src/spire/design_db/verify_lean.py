@@ -262,7 +262,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       `<WORST_CYCLES>` in the statement) and `lean.objective_constants` (with `swacp`: the constants of the system
       the design is a part of) and `lean.delay_limit` (optional: a design whose delay is above it is
       rejected) and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a
-      design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`);
+      design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`); `slot_params` (optional,
+      top level: the slot's parameters, part of its key);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -270,13 +271,14 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
-    from spire.design_db.verify_sim import (slot_delay_limit, slot_objective, slot_objective_constants,
-                                            testbench_checks)
+    from spire.design_db.verify_sim import (folder_slot_params, slot_delay_limit, slot_objective,
+                                            slot_objective_constants, testbench_checks)
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
         raise DesignDBError(f"{folder}: no metadata.json — not a benchmark folder")
-    lean = json.loads(meta_path.read_text()).get("lean") or {}
+    meta = json.loads(meta_path.read_text())
+    lean = meta.get("lean") or {}
     if not lean.get("dir"):
         raise DesignDBError(f"{meta_path}: lean.dir is missing (the folder of the slot's Lean files)")
     theorem = (lean.get("starting_point_proof") or {}).get("theorem", "")
@@ -299,7 +301,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
             "objective": objective,
             "objective_constants": slot_objective_constants(lean.get("objective_constants"), objective, meta_path),
             "delay_limit": slot_delay_limit(lean.get("delay_limit"), meta_path),
-            "keep_registers": bool(lean.get("keep_registers")),
+            "keep_registers": bool(lean.get("keep_registers")), "slot_params": folder_slot_params(meta, meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
 
@@ -359,7 +361,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     with tempfile.TemporaryDirectory(prefix="spire_ddb_ctr_") as td:
         _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
     net = info["netlist"]
-    golden_verilog, ports, key = golden_and_key(net)
+    golden_verilog, ports, key = golden_and_key(net, src["slot_params"])
     d = DesignDB.open(db)
     existing = d.read_json(d.slot_dir(key) / "verification.json", None)
     if existing is not None and existing.get("method", "cec") != "cec":
@@ -407,12 +409,13 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                        {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
+                    **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},
                     "author": author, "frozen": now_ts()}
     if dry_run:
         return {**verification, "spec_key": key, "dry_run": True, "log": log}
-    register_slot(net, db=db)
+    register_slot(net, db=db, params=src["slot_params"])
     slot = d.slot_dir(key)
     d.write_json(slot / "golden_lean.json", capture)              # the golden as frozen (with stateBits if asked)
     record = {"theorem": theorem, "statement": src["statement"], "declared": declared, "axioms": axioms,

@@ -27,12 +27,13 @@ SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          #
 
 
 def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
-                objective: str | None = 'warp', extra: dict | None = None) -> Path:
+                objective: str | None = 'warp', extra: dict | None = None, params: dict | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the simulation freeze reads."""
     (root / 'context').mkdir(parents=True)
     sim = {k: v for k, v in (('objective', objective), ('testbench_checks', checks), ('python_checks', python))
            if v is not None}
-    (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'sim': {**sim, **(extra or {})}}, indent=2))
+    meta = {'name': root.name, 'sim': {**sim, **(extra or {})}, **({} if params is None else {'slot_params': params})}
+    (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
     (root / 'check_clear.py').write_text(CHECK_CLEAR)
     (root / 'always_fail.py').write_text('print("FAIL")\n')
@@ -221,6 +222,33 @@ def test_keep_registers_counts_a_duplicated_register(tmp_path):
     assert design['aig']['metrics']['aig_nodes'] > golden['aig']['metrics']['aig_nodes']   # comparison of the two
     assert (design['transistors']['metrics']['transistors_heavy']
             > golden['transistors']['metrics']['transistors_heavy'] + 24 * 16)
+
+
+def test_slot_params_are_part_of_the_key(tmp_path):
+    """Two folders with one starting point and different contracts are two slots: `slot_params` of the metadata
+    enters the key. A folder without them keeps the key of the golden alone."""
+    db = tmp_path / 'db'; kw = {'checks': None, 'python': None}
+    empty = freeze_sim_contract(make_folder(tmp_path / 'empty', params={}, **kw), db=db, dry_run=True)
+    plain = freeze_sim_contract(make_folder(tmp_path / 'plain', **kw), db=db)
+    assert empty['spec_key'] == plain['spec_key'] and 'slot_params' not in plain       # none: the key as before
+    late = freeze_sim_contract(make_folder(tmp_path / 'late', params={'port_latency_max': 2}, **kw), db=db)
+    later = freeze_sim_contract(make_folder(tmp_path / 'later', params={'port_latency_max': 3}, **kw), db=db)
+    keys = [plain['spec_key'], late['spec_key'], later['spec_key']]
+    assert len(set(keys)) == 3 and [s.name for s in slots(db)] == sorted(keys)         # one DB holds all three
+    assert late['slot_params'] == {'port_latency_max': 2}
+    d = DesignDB.open(db); spec = d.read_json(d.slot_dir(late['spec_key']) / 'spec.json')
+    assert spec['slot_params'] == {'port_latency_max': 2} and spec['name'] == f"mac:{late['spec_key'][:10]}"
+    assert d.read_json(d.slot_dir(plain['spec_key']) / 'spec.json')['name'] == 'mac'
+    same = [(d.slot_dir(k) / 'golden.v').read_text() for k in keys]
+    assert same[0] == same[1] == same[2]                                               # the same starting point
+    with pytest.raises(DesignDBError, match='already has a frozen verification'):      # each of them immutable
+        freeze_sim_contract(tmp_path / 'late', db=db)
+    seed_original(late['spec_key'], db=db)                                             # and usable by its key
+    assert len(list((d.slot_dir(late['spec_key']) / 'designs').iterdir())) == 1
+    for bad in ([1], {'a': 1.5}, {'a': [1]}, {'a b': 1}, {'a': None}):
+        with pytest.raises(DesignDBError, match='slot_params must be an object'):
+            freeze_sim_contract(make_folder(tmp_path / f'bad{id(bad)}', params=bad, **kw), db=tmp_path / 'db2')
+    assert slots(tmp_path / 'db2') == []
 
 
 def test_cli_flags(tmp_path):

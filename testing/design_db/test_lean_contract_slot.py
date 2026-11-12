@@ -94,7 +94,7 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 statement: str | None = None, state_addressing: bool | None = None,
                 checks: list | None = None, objective: str | None = None,
                 keep_registers: bool | None = None, delay_limit: int | None = None,
-                objective_constants: dict | None = None) -> Path:
+                objective_constants: dict | None = None, params: dict | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -112,7 +112,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['delay_limit'] = delay_limit
     if objective_constants is not None:
         lean['objective_constants'] = objective_constants
-    (root / 'metadata.json').write_text(json.dumps({'name': root.name, 'lean': lean}, indent=2))
+    meta = {'name': root.name, 'lean': lean, **({} if params is None else {'slot_params': params})}
+    (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
     (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
@@ -242,6 +243,22 @@ def test_folder_checks_come_before_any_build(tmp_path):
     with pytest.raises(DesignDBError, match='not constants of the statement'):
         freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
                              db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='slot_params must be an object'):
+        freeze_lean_contract(make_folder(tmp_path / 't', params={'port_latency_max': 1.5}), db=tmp_path / 'db')
+
+
+def test_slot_params_are_part_of_the_key(tmp_path):
+    """`slot_params` of the metadata enters the key (the simulation arm's twin test has the cases): the same folder
+    with a parameter is another slot, with its own name beside the first in one DB."""
+    db = tmp_path / 'db'
+    plain = freeze_lean_contract(make_folder(tmp_path / 'plain'), db=db)
+    late = freeze_lean_contract(make_folder(tmp_path / 'late', params={'port_latency_max': 2}), db=db)
+    assert plain['spec_key'] != late['spec_key'] and [s.name for s in slots(db)] == sorted(
+        [plain['spec_key'], late['spec_key']])
+    assert late['slot_params'] == {'port_latency_max': 2} and 'slot_params' not in plain
+    names = json.loads((db / 'v1' / 'manifest.json').read_text())['slots']
+    assert names == {'mac': {'class': 'sequential', 'spec_key': plain['spec_key']},
+                     f"mac:{late['spec_key'][:10]}": {'class': 'sequential', 'spec_key': late['spec_key']}}
 
 
 def test_swacp_takes_the_declared_bound_and_the_slots_constants(tmp_path):
