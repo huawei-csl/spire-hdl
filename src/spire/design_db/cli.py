@@ -418,7 +418,9 @@ def main(argv: Optional[list] = None) -> int:
                         "are the observed worst case), plus sim.python_checks (scripts run on the design.py in "
                         "Spire's simulator, e.g. upsets); sim.objective names the cost; sim.delay_limit: a design "
                         "whose delay is above it is rejected; sim.keep_registers: the "
-                        "metrics count every register as written, duplicated ones too")
+                        "metrics count every register as written, duplicated ones too; rtlscout_metric (top "
+                        "level, for both arms): area and delay (the limit's too) are measured by an RTLScout cost, "
+                        'e.g. {"name": "area", "technology": "asap7", "target_delay": 500}')
     p.add_argument("--from", default=None, metavar="FOLDER", dest="from_folder",
                    help="with --lean: a contract slot from a benchmark folder — registers the slot "
                         "(golden: context/starting_point.py, its build()) and freezes the folder's own spec. "
@@ -427,7 +429,8 @@ def main(argv: Optional[list] = None) -> int:
                         "candidate's statement (e.g. 'Spec.Correct <WORST_CYCLES> <Circuit>.machine', <NAME> a "
                         "constant the candidate's design.py declares); lean.state_addressing; lean.keep_registers (the "
                         "metrics count every register as written, duplicated ones too); lean.delay_limit (a design "
-                        "whose delay is above it is rejected); and copies "
+                        "whose delay is above it is rejected); rtlscout_metric (top level: area and delay, the "
+                        "limit's too, are measured by an RTLScout cost); and copies "
                         "description.md, tb.sv, vectors.dat into the slot. lean.* are metadata.json entries")
     p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
                    help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "

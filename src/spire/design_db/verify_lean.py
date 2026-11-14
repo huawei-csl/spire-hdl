@@ -278,7 +278,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       the design is a part of) and `lean.delay_limit` (optional: a design whose delay is above it is
       rejected) and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a
       design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`); `slot_params` (optional,
-      top level: the slot's parameters, part of its key);
+      top level: the slot's parameters, part of its key) and `rtlscout_metric` (optional, top level: area and delay
+      are measured by an RTLScout cost, `verify_sim.slot_rtlscout_metric`);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -287,7 +288,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
     from spire.design_db.verify_sim import (folder_slot_params, slot_delay_limit, slot_objective,
-                                            slot_objective_constants, testbench_checks)
+                                            slot_objective_constants, slot_rtlscout_metric, testbench_checks)
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
@@ -310,13 +311,15 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     shape = lean.get("statement")
     objective = slot_objective(lean.get("objective"), meta_path)
+    constants = slot_objective_constants(lean.get("objective_constants"), objective, meta_path)
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
-            "objective": objective,
-            "objective_constants": slot_objective_constants(lean.get("objective_constants"), objective, meta_path),
+            "objective": objective, "objective_constants": constants,
             "delay_limit": slot_delay_limit(lean.get("delay_limit"), meta_path),
-            "keep_registers": bool(lean.get("keep_registers")), "slot_params": folder_slot_params(meta, meta_path),
+            "keep_registers": bool(lean.get("keep_registers")),
+            "rtlscout_metric": slot_rtlscout_metric(meta.get("rtlscout_metric"), meta_path, constants=constants),
+            "slot_params": folder_slot_params(meta, meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
 
@@ -403,8 +406,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     theorem = f"{GOLDEN_PROOF}.{FINAL_THEOREM}"
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
-        check_delay_limit(src["delay_limit"], golden_v, Path(td), src["keep_registers"], err=DesignDBError,
-                          what="the starting point")
+        check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point")
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
                      "the spec or the starting point's proof does not compile")
@@ -425,6 +427,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                        {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
+                    **({} if src["rtlscout_metric"] is None else {"rtlscout_metric": src["rtlscout_metric"]}),
                     **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},

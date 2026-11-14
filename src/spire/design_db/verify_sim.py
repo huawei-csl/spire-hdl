@@ -351,6 +351,38 @@ def slot_delay_limit(limit: Any, where: Path, arm: str = "lean") -> Optional[flo
     return limit
 
 
+def slot_rtlscout_metric(setting: Any, where: Path, arm: str = "lean", *,
+                         constants: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """Validate `rtlscout_metric` of a folder's metadata (top level: one setting, read by the freeze of either arm),
+    or None: the slot's designs are measured by an RTLScout cost, `{"name": <a cost of rtlscout.cost.COST_METRICS>,
+    …}`, every other entry a keyword argument of RTLScout's `make_cost_metric` (`technology`, `target_delay`,
+    `run_netlist_sim`), e.g. `{"name": "area", "technology": "asap7", "target_delay": 500}`. The gate then stamps
+    that measurement into every design's metrics as a measurement system of its own (`annotate.rtlscout_system`:
+    named by `technology`, else by `name`), and the slot's cost and its `delay_limit` are in that system.
+    `keep_registers` is no entry of it: the measurement follows the arm's own `keep_registers`
+    (`insert._technology_block`). A system objective of `arm` needs the area constant of that system."""
+    if setting is None:
+        return None
+    from spire.design_db.annotate import RESERVED_SYSTEMS, rtlscout_system
+    scalar = lambda v: isinstance(v, (str, int, float, bool))
+    if not (isinstance(setting, dict) and isinstance(setting.get("name"), str) and setting["name"]
+            and all(isinstance(k, str) and k.isidentifier() and scalar(v) for k, v in setting.items())):
+        raise DesignDBError(f"{where}: rtlscout_metric must be an RTLScout cost and its arguments, e.g. "
+                            '{"name": "area", "technology": "asap7", "target_delay": 500}, got ' f"{setting!r}")
+    system = rtlscout_system(setting)
+    taken = RESERVED_SYSTEMS | {"objective_constants", "testbench", "worst_cycles", "notes"}
+    if not (isinstance(system, str) and system.isidentifier()) or system in taken:
+        raise DesignDBError(f"{where}: rtlscout_metric would write the measurement system {system!r}: not an "
+                            "identifier, or a name the gate uses")
+    if "keep_registers" in setting:
+        raise DesignDBError(f"{where}: rtlscout_metric must not set keep_registers: the measurement follows "
+                            f"{arm}.keep_registers")
+    if constants is not None and system not in constants["area"]:
+        raise DesignDBError(f"{where}: {arm}.objective_constants.area has no constant for {system!r}, the "
+                            "measurement system of rtlscout_metric")
+    return setting
+
+
 def testbench_checks(checks: Any, where: Path, arm: str = "lean") -> List[Dict[str, Any]]:
     """Validate `<arm>.testbench_checks`: a list of {name, args (-G overrides), max_cycles (optional)}."""
     out = []
@@ -438,7 +470,8 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
       `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
       `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
       scripts run on the design file in Spire's simulator, e.g. C3's upsets); `slot_params` (optional, top level:
-      the slot's parameters, part of its key);
+      the slot's parameters, part of its key) and `rtlscout_metric` (optional, top level: area and delay are
+      measured by an RTLScout cost, `slot_rtlscout_metric`);
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat` and the python checks' files, copied into the slot."""
     folder = Path(folder).resolve()
@@ -458,11 +491,13 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     objective = slot_objective(sim.get("objective"), meta_path, arm="sim")
-    return {"folder": folder, "objective": objective,
-            "objective_constants": slot_objective_constants(sim.get("objective_constants"), objective, meta_path,
-                                                            arm="sim"),
+    constants = slot_objective_constants(sim.get("objective_constants"), objective, meta_path, arm="sim")
+    return {"folder": folder, "objective": objective, "objective_constants": constants,
             "delay_limit": slot_delay_limit(sim.get("delay_limit"), meta_path, arm="sim"),
-            "keep_registers": bool(sim.get("keep_registers")), "slot_params": folder_slot_params(meta, meta_path),
+            "keep_registers": bool(sim.get("keep_registers")),
+            "rtlscout_metric": slot_rtlscout_metric(meta.get("rtlscout_metric"), meta_path, arm="sim",
+                                                    constants=constants),
+            "slot_params": folder_slot_params(meta, meta_path),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
 
@@ -547,8 +582,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     harness = {f: (src["folder"] / f).read_text() for c in src["python_checks"] for f in c["files"]}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_simfrz_") as td:
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
-        check_delay_limit(src["delay_limit"], golden_v, Path(td), src["keep_registers"], err=DesignDBError,
-                          what="the starting point")
+        check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point")
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared={}, err=DesignDBError,
                       what="the starting point", budget_s=sim_budget_s)
         for c in src["python_checks"]:
@@ -562,6 +596,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                        {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
                     "keep_registers": src["keep_registers"],
+                    **({} if src["rtlscout_metric"] is None else {"rtlscout_metric": src["rtlscout_metric"]}),
                     **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),

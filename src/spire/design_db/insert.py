@@ -296,26 +296,63 @@ def _aag_stats(aag_lines: List[str]) -> Dict[str, int]:
     return {"aig_nodes": n_and, "aig_depth": max_depth, "aig_latches": n_latch}
 
 
-def gate_delay(aag_lines: List[str]) -> int:
-    """The delay the gate measures for a design, the `delay` axis of its built-in measurement systems: the depth of
-    the design's AIG, the logic levels on its longest path between registers and ports."""
+def _technology_block(settings: Dict[str, Any], design_v: Path, err: type = VerificationFailed,
+                      what: str = "the design") -> Dict[str, Any]:
+    """A contract slot's `rtlscout_metric` (`verify_sim.slot_rtlscout_metric`): the design measured by that RTLScout
+    cost, as `{<system>: block}` for its metrics; `{}` in a slot without the setting. The slot's cost and its delay
+    limit are in that system, so a design the cost cannot measure is rejected. The slot's `keep_registers` goes to
+    the cost too, so this system counts a duplicated register like the built-in ones; a cost that cannot keep them
+    fails here, at the freeze. The one place in which Spire imports RTLScout
+    (`rtlscout.design_db_score.measure_design`, the measurement of `db-score`)."""
+    setting = settings.get("rtlscout_metric")
+    if not setting:
+        return {}
+    from spire.design_db.annotate import measurement_block, rtlscout_system
+    try:
+        from rtlscout.design_db_score import measure_design
+    except ImportError as exc:
+        raise DesignDBError(f"the slot measures its designs with RTLScout (rtlscout_metric {setting}), which cannot "
+                            f"be imported here: {exc}") from exc
+    kept = {"keep_registers": True} if settings.get("keep_registers") else {}
+    try:
+        values, raw = measure_design(design_v, **setting, **kept)
+    except Exception as exc:
+        raise err(f"{what} could not be measured with the slot's rtlscout_metric {setting}: {exc}") from exc
+    missing = [axis for axis in ("area", "delay") if axis not in values]
+    if missing:
+        raise err(f"the slot's rtlscout_metric {setting} reports no {' and no '.join(missing)} for {what}")
+    return {rtlscout_system(setting): measurement_block(values, raw)}
+
+
+def gate_delay(aag_lines: List[str], tech: Optional[Dict[str, Any]] = None) -> float:
+    """The delay the gate measures for a design, the `delay` axis of the slot's measurement systems: the depth of
+    the design's AIG, the logic levels on its longest path between registers and ports; in a slot with an
+    `rtlscout_metric` the delay of that measurement (`tech`, the design's `_technology_block`)."""
+    from spire.design_db.select import metric_value
+    for system in tech or {}:
+        return metric_value(tech, "delay", system)
     return _aag_stats(aag_lines)["aig_depth"]
 
 
-def _within_delay_limit(limit: Optional[float], aag_lines: List[str], err: type = VerificationFailed,
-                        what: str = "the design") -> None:
+def _within_delay_limit(limit: Optional[float], aag_lines: List[str], tech: Optional[Dict[str, Any]] = None,
+                        err: type = VerificationFailed, what: str = "the design") -> None:
     """A contract slot's `delay_limit`: a design whose delay is above it is rejected, whatever else it does."""
-    if limit is not None and gate_delay(aag_lines) > limit:
-        raise err(f"{what} has delay {gate_delay(aag_lines)}, above the slot's delay limit {limit} (delay: the logic "
-                  f"levels of its longest path, as `spire db cost` reports it); the slot rejects it whatever its cost")
+    if limit is not None and gate_delay(aag_lines, tech) > limit:
+        kind = f"the delay of the slot's `{next(iter(tech))}` measurement" if tech else \
+            "the logic levels of its longest path"
+        raise err(f"{what} has delay {gate_delay(aag_lines, tech)}, above the slot's delay limit {limit} (delay: "
+                  f"{kind}, as `spire db cost` reports it); the slot rejects it whatever its cost")
 
 
-def check_delay_limit(limit: Optional[float], design_v: Path, workdir: Path, keep_registers: bool, *, err: type,
-                      what: str) -> None:
-    """The delay limit at a contract freeze: the starting point has to keep it like every later design."""
-    if limit is not None:
+def check_delay_limit(settings: Dict[str, Any], design_v: Path, workdir: Path, *, err: type, what: str) -> None:
+    """The delay limit at a contract freeze (`settings`: the folder's, as read): the starting point has to keep it
+    like every later design. With an `rtlscout_metric` the starting point is measured with or without a limit: a
+    slot whose measurement does not run where it is frozen is refused before anything is written."""
+    tech = _technology_block(settings, design_v, err, what)
+    if settings.get("delay_limit") is not None:
         work = workdir / "delay_limit"; work.mkdir()
-        _within_delay_limit(limit, _candidate_aag(design_v, work, keep_registers), err, what)
+        aag_lines = _candidate_aag(design_v, work, bool(settings.get("keep_registers")))
+        _within_delay_limit(settings["delay_limit"], aag_lines, tech, err, what)
 
 
 def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
@@ -428,14 +465,17 @@ def _log_gate(d: DesignDB, spec_key: str, kind: str, design: Any, aag_lines: Lis
         pass
 
 
-def _measure(aag_lines: List[str], design_v: Path, verification: Dict[str, Any]) -> Dict[str, Any]:
+def _measure(aag_lines: List[str], design_v: Path, verification: Dict[str, Any],
+             tech: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The gate's own measurement systems of one design. Self-describing: each block carries raw `metrics` + an
     `objectives` map (objective → own field, or a `sibling.field` borrow). The transistor system borrows the AIG
     depth for its delay axis rather than duplicating it. A slot with objective constants (`swacp`) gets them next to
-    the systems, so a design's metrics alone give its cost."""
+    the systems, so a design's metrics alone give its cost. `tech`: the design's `_technology_block`, the system of
+    a slot with an `rtlscout_metric`, stamped next to the built-in ones."""
     metrics: Dict[str, Any] = {
         "aig": {"metrics": _aag_stats(aag_lines),
                 "objectives": {"area": "aig_nodes", "delay": "aig_depth"}},
+        **(tech or {}),
     }
     if verification.get("objective_constants") is not None:
         metrics["objective_constants"] = verification["objective_constants"]
@@ -479,8 +519,9 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
                                                           bool(verification.get("state_addressing")))
         aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
         _check_ports(aag_lines, spec.get("ports", []))
-        _within_delay_limit(verification.get("delay_limit"), aag_lines)
-        metrics = _measure(aag_lines, design_v, verification)
+        tech = _technology_block(verification, design_v)
+        _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
+        metrics = _measure(aag_lines, design_v, verification, tech)
         constants = (python_src or {}).get("constants") or {}
         if method == "testbench":                    # contract sim slot: the cycles as its gate observes them
             from spire.design_db.verify_sim import DEFAULT_CONTRACT_SIM_BUDGET_S, run_testbench
@@ -507,7 +548,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
             not_checked = ["the proof"]
         else:
             not_checked = [f"the slot's verification ({method})"]
-    system = metric or ("transistors" if "transistors" in metrics else "aig")
+    system = metric or next(iter(tech), "transistors" if "transistors" in metrics else "aig")
     value = metric_value(metrics, objective, system)
     out: Dict[str, Any] = {"admitted": False, "objective": objective, "metric": system, objective: value,
                            "area": metric_value(metrics, "area", system),
@@ -544,7 +585,9 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     """Advisory verification: run the slot's frozen oracle against ``design`` **without admitting
     anything** — the same check ``insert_design`` gates on (the run is logged like an insert's). Returns
     ``{"verdict": "PASS", "method": …}``; raises the same ``VerificationError`` subclasses (and a
-    port/`SlotUnverified` error) on failure. This is the read-only sibling of ``insert_design``.
+    port/`SlotUnverified` error) on failure. This is the read-only sibling of ``insert_design``. In a slot with an
+    `rtlscout_metric` the design is not measured here, so its delay limit is left to ``cost_design`` and
+    ``insert_design``.
 
     Lean slots: ``workdir`` keeps the Lean project there (pass or fail) — the agent's workspace; without
     ``proof`` the workspace is written and a VerificationFailed names the proof file to write."""
@@ -564,7 +607,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                              constants=(python_src or {}).get("constants"))[:10]
         handout = False
         try:
-            _within_delay_limit(verification.get("delay_limit"), aag_lines)
+            if not verification.get("rtlscout_metric"):
+                _within_delay_limit(verification.get("delay_limit"), aag_lines)
             handout = method == "lean" and proof is None     # no proof yet: a workspace hand-out, not a verdict
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
@@ -641,7 +685,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
         # The gate: the slot's delay limit, then the frozen verification (raises on anything but PASS).
         try:
-            _within_delay_limit(verification.get("delay_limit"), aag_lines)
+            tech = _technology_block(verification, design_v)
+            _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"))
@@ -650,7 +695,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             raise
         _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, source=source)
 
-        metrics = _measure(aag_lines, design_v, verification)
+        metrics = _measure(aag_lines, design_v, verification, tech)
         if evidence and evidence.get("testbench") is not None:   # contract slots; not a measurement system (no
             metrics["testbench"] = evidence["testbench"]          # area): the cycles of `arp` and `acp`
         if evidence and evidence.get("worst_cycles") is not None:     # those of `warp`, `wacp`, `swacp`: observed

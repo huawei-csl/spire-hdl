@@ -94,7 +94,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 statement: str | None = None, state_addressing: bool | None = None,
                 checks: list | None = None, objective: str | None = None,
                 keep_registers: bool | None = None, delay_limit: int | None = None,
-                objective_constants: dict | None = None, params: dict | None = None) -> Path:
+                objective_constants: dict | None = None, params: dict | None = None,
+                rtlscout_metric: dict | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
@@ -112,7 +113,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['delay_limit'] = delay_limit
     if objective_constants is not None:
         lean['objective_constants'] = objective_constants
-    meta = {'name': root.name, 'lean': lean, **({} if params is None else {'slot_params': params})}
+    meta = {'name': root.name, 'lean': lean, **({} if params is None else {'slot_params': params}),
+            **({} if rtlscout_metric is None else {'rtlscout_metric': rtlscout_metric})}
     (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -243,6 +245,11 @@ def test_folder_checks_come_before_any_build(tmp_path):
         freeze_lean_contract(make_folder(tmp_path / 'o', delay_limit=0), db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match="the starting point has delay 43, above the slot's delay limit 42"):
         freeze_lean_contract(make_folder(tmp_path / 'p', delay_limit=42), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match=': rtlscout_metric must be an RTLScout cost'):
+        freeze_lean_contract(make_folder(tmp_path / 'u', rtlscout_metric={'technology': 'asap7'}), db=tmp_path / 'db')
+    with pytest.raises(DesignDBError, match='must not set keep_registers: the measurement follows lean.keep_registers'):
+        freeze_lean_contract(make_folder(tmp_path / 'v', rtlscout_metric={'name': 'area', 'keep_registers': True}),
+                             db=tmp_path / 'db')
     with pytest.raises(DesignDBError, match='not constants of the statement'):
         freeze_lean_contract(make_folder(tmp_path / 'k', checks=[{'name': 'x', 'args': [], 'max_cycles': '<B>'}]),
                              db=tmp_path / 'db')

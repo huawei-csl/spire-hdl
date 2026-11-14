@@ -6,12 +6,14 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+import types
 from pathlib import Path
 
 import pytest
 
 from spire.design_db import (DesignDB, VerificationFailed, check_design, cost_design, freeze_sim_contract,
                              insert_design, pick_design, seed_original)
+from spire.design_db.annotate import annotate
 from spire.design_db.cli import main as cli
 from spire.design_db.select import metric_value, rank_designs
 from spire.design_db.store import DesignDBError
@@ -24,15 +26,18 @@ from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, SHADOW, design_te
 ADVERSARY = [{'name': 'adversary', 'args': ['-GENV=2']}]                       # longest run 13 cycles
 CLEAR = [{'name': 'clear', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['--runs=3']}]
 SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          # `swacp`: the rest of a system
+ASAP7 = {'name': 'area', 'technology': 'asap7', 'target_delay': 500}           # an `rtlscout_metric`
 
 
 def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
-                objective: str | None = 'warp', extra: dict | None = None, params: dict | None = None) -> Path:
+                objective: str | None = 'warp', extra: dict | None = None, params: dict | None = None,
+                metric: dict | None = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the simulation freeze reads."""
     (root / 'context').mkdir(parents=True)
     sim = {k: v for k, v in (('objective', objective), ('testbench_checks', checks), ('python_checks', python))
            if v is not None}
-    meta = {'name': root.name, 'sim': {**sim, **(extra or {})}, **({} if params is None else {'slot_params': params})}
+    meta = {'name': root.name, 'sim': {**sim, **(extra or {})}, **({} if params is None else {'slot_params': params}),
+            **({} if metric is None else {'rtlscout_metric': metric})}
     (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
     (root / 'check_clear.py').write_text(CHECK_CLEAR)
@@ -137,11 +142,17 @@ def test_the_starting_point_must_pass_everything(tmp_path):
     ({'objective': 'swacp'}, "sim.objective 'swacp' needs sim.objective_constants"),
     ({'objective': 'swacp', 'objective_constants': {**SYSTEM, 'slope': 6}}, 'slope × cap at most bound'),
     ({'objective': 'swacp', 'objective_constants': {**SYSTEM, 'area': {}}}, 'needs sim.objective_constants'),
+    ({'rtlscout_metric': {'technology': 'asap7'}}, ': rtlscout_metric must be an RTLScout cost'),
+    ({'rtlscout_metric': {'name': 'transistors'}}, "would write the measurement system 'transistors'"),
+    ({'rtlscout_metric': {**ASAP7, 'keep_registers': True}}, 'the measurement follows sim.keep_registers'),
+    ({'rtlscout_metric': ASAP7, 'objective': 'swacp', 'objective_constants': SYSTEM}, "no constant for 'asap7'"),
 ], ids=['named-limit', 'missing-file', 'script-not-in-files', 'bad-arg', 'objective', 'delay-limit',
-        'constants-without-swacp', 'swacp-without-constants', 'constants-negative-cycles', 'constants-no-area'])
+        'constants-without-swacp', 'swacp-without-constants', 'constants-negative-cycles', 'constants-no-area',
+        'metric-without-name', 'metric-reserved-system', 'metric-keep-registers', 'metric-no-area-constant'])
 def test_folder_errors_come_before_any_run(tmp_path, sim, match):
+    sim = dict(sim); metric = sim.pop('rtlscout_metric', None)                 # the metadata's top level, not `sim`
     with pytest.raises(DesignDBError, match=match):
-        freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim), db=tmp_path / 'db')
+        freeze_sim_contract(make_folder(tmp_path / 'f', extra=sim, metric=metric), db=tmp_path / 'db')
 
 
 def test_delay_limit_rejects_a_slower_design(tmp_path):
@@ -200,6 +211,73 @@ def test_swacp_costs_the_system_the_design_is_a_part_of(tmp_path):
     assert cost['system_cycles'] == 100 - 3 * (20 - cost['cycles']) and cost['system_area'] == cost['area'] + 1000
     assert cost['swacp'] == cost['system_cycles'] * cost['system_area'] and 'longest run' in cost['cycles_from']
     assert cost_design(key, fast, db=db)['swacp'] is None                              # default system: transistors
+
+
+def fake_rtlscout(monkeypatch) -> dict:
+    """RTLScout's `measure_design`, replaced: it returns the readings the test sets and records its arguments."""
+    state = {'values': {'area': 30.0, 'delay': 300.0}, 'calls': []}
+
+    def measure_design(design_v, **setting):
+        state['calls'].append(setting)
+        return dict(state['values']), {'target_delay': setting.get('target_delay')}
+    module = types.ModuleType('rtlscout.design_db_score'); module.measure_design = measure_design
+    monkeypatch.setitem(sys.modules, 'rtlscout', types.ModuleType('rtlscout'))
+    monkeypatch.setitem(sys.modules, 'rtlscout.design_db_score', module)
+    return state
+
+
+def test_rtlscout_metric_measures_area_and_delay(tmp_path, monkeypatch):
+    """`rtlscout_metric`: the gate stamps the RTLScout cost's area and delay as a measurement system of its own; the
+    slot's cost and its delay limit are in that system. Without the setting nothing changes (every other test)."""
+    rtlscout = fake_rtlscout(monkeypatch); db = tmp_path / 'db'
+    extra = {'delay_limit': 431, 'objective_constants': {**SYSTEM, 'area': {'asap7': 300}}}
+    folder = make_folder(tmp_path / 'f', python=None, objective='swacp', extra=extra, metric=ASAP7)
+    rtlscout['values']['delay'] = 432.5                                                # the limit is in that delay
+    with pytest.raises(DesignDBError, match="the starting point has delay 432.5, above the slot's delay limit 431"):
+        freeze_sim_contract(folder, db=db)
+    monkeypatch.setitem(sys.modules, 'rtlscout.design_db_score', None)                 # RTLScout not importable
+    with pytest.raises(DesignDBError, match='measures its designs with RTLScout .* cannot be imported here'):
+        freeze_sim_contract(folder, db=db)
+    assert slots(db) == []
+    rtlscout = fake_rtlscout(monkeypatch)
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
+    [slot] = slots(db); key = slot.name
+    assert json.loads((slot / 'verification.json').read_text())['rtlscout_metric'] == ASAP7
+    assert all(call == ASAP7 for call in rtlscout['calls']) and rtlscout['calls']       # the setting, as written
+    [seed] = (slot / 'designs').glob('original:*')
+    m = metrics(slot, seed.name)
+    assert m['asap7'] == {'metrics': {'area': 30.0, 'delay': 300.0}, 'objectives': {'area': 'area', 'delay': 'delay'},
+                          'raw': {'target_delay': 500}}
+    assert {'aig', 'transistors'} <= set(m)                                            # the built-in ones stay
+    assert metric_value(m, 'swacp', 'asap7') == (100 - 3 * (20 - 13)) * (30.0 + 300)
+    assert pick_design(key, objective='swacp', db=db).metric == 'asap7'                # the slot's default system
+    fast = tmp_path / 'fast.py'; fast.write_text(design_text('retimed'))
+    rtlscout['values'] = {'area': 20.0, 'delay': 431.0}                                # at the limit
+    cost = cost_design(key, fast, db=db)
+    assert (cost['metric'], cost['area'], cost['delay'], cost['delay_limit']) == ('asap7', 20.0, 431.0, 431)
+    assert cost['system_area'] == 320.0 and cost['swacp'] == cost['system_cycles'] * 320.0
+    assert cost_design(key, fast, db=db, metric='aig')['swacp'] is None                # no constant for that system
+    rtlscout['values']['delay'] = 431.5
+    with pytest.raises(VerificationFailed, match="has delay 431.5, above the slot's delay limit 431 "
+                                                 r"\(delay: the delay of the slot's `asap7` measurement"):
+        cost_design(key, fast, db=db)
+    measured = len(rtlscout['calls'])                                                  # `verify` does not measure
+    assert check_design(key, fast, db=db)['verdict'] == 'PASS' and len(rtlscout['calls']) == measured
+    with pytest.raises(VerificationFailed, match="above the slot's delay limit 431"):
+        insert_design(key, fast, source='x', db=db)
+    rtlscout['values'] = {'area': 20.0}                                                # a cost without a delay
+    with pytest.raises(VerificationFailed, match='reports no delay for the design'):
+        cost_design(key, fast, db=db)
+    rtlscout['values'] = {'area': 20.0, 'delay': 400.0}
+    r = insert_design(key, fast, source='agent:rtl-sim', db=db)
+    assert metrics(slot, r.design_id)['asap7']['metrics'] == {'area': 20.0, 'delay': 400.0}
+    assert rank_designs(key, 'swacp', db=db)['ranking'][0]['design_id'] == r.design_id
+    with pytest.raises(DesignDBError, match="'asap7' is the measurement system this slot's gate stamps"):
+        annotate(key, r.design_id, tech='asap7', values={'area': 1.0}, force=True, db=db)
+    kept = make_folder(tmp_path / 'k', python=None, extra={'keep_registers': True}, metric=ASAP7)
+    measured = len(rtlscout['calls']); freeze_sim_contract(kept, db=tmp_path / 'db_k')
+    assert rtlscout['calls'][measured:] and all(call == {**ASAP7, 'keep_registers': True}       # the slot's, passed on
+                                                for call in rtlscout['calls'][measured:])
 
 
 def test_keep_registers_counts_a_duplicated_register(tmp_path):

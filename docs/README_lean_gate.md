@@ -318,6 +318,7 @@ It reads only these parts of the folder:
 | `metadata.json` → `lean.objective_constants` | with `swacp`, and only with it: the constants of the system the design is a part of (see *The cost* below) |
 | `metadata.json` → `lean.delay_limit` | optional; a design whose delay is above it is rejected (see *The cost* below) |
 | `metadata.json` → `slot_params` | optional, top level; the slot's parameters, part of its key (see *Slot parameters* below) |
+| `metadata.json` → `rtlscout_metric` | optional, top level; area and delay are measured by an RTLScout cost (see *Area and delay from a technology* below) |
 | `context/starting_point.py` | its `build()` is the golden: registered as the slot, kept as `starting_point.py` |
 | `description.md`, `tb.sv`, `vectors.dat` | copied into the slot unchanged (the task text and its testbench) |
 
@@ -403,6 +404,26 @@ is the gate's own, the `delay` of its built-in systems (the AIG depth: the logic
 registers and ports), so the limit does not depend on a technology run. For such a slot there are two objectives
 without the delay, area × cycles: `acp` with the cycles of `arp`, `wacp` with those of `warp`.
 
+**Area and delay from a technology.** Optional: `rtlscout_metric`, at the top level of `metadata.json` (one
+setting, read by the freeze of either arm) and frozen in `verification.json`, names an RTLScout cost and its
+arguments, the ones of RTLScout's `make_cost_metric`:
+
+```json
+"rtlscout_metric": {"name": "area", "technology": "asap7", "target_delay": 500}
+```
+
+The gate then measures every design with that cost (`rtlscout.design_db_score.measure_design`, the measurement of
+`db-score`) and stamps its area and delay into `metrics.json` as a measurement system of its own, next to `aig` and
+`transistors`, named by `technology` (by the cost's `name` when the setting gives none, e.g. `sky130_adp`). It is
+the slot's default system: `cost`, `show` and the selection use it, a `delay_limit` is compared with its delay (ps),
+and `swacp` needs the area of the rest under its name (`"area": {"asap7": …}`). `insert`, `cost` and the freeze
+measure, so they need RTLScout and the cost's tools where they run; a design the cost cannot measure is rejected.
+`verify` does not measure: in such a slot it checks the design against the contract only, and the delay limit is
+checked by `cost` and `insert`. The system is the gate's in such a slot, `annotate` refuses it. A slot's
+`keep_registers` goes to the cost as well (its argument `keep_registers`, not an entry of the setting), so this
+system counts a duplicated register like the built-in ones; the PPA costs (`area`, `delay`, …) take it, and with
+any other cost the freeze fails. Without the setting the slot is measured as before, by the built-in systems alone.
+
 **The design as a part of a system.** When a slot's design is one part of a fixed system (a router next to a
 core), `wacp` values a cycle and a unit of area of the part alone. `swacp` costs the system instead:
 
@@ -438,7 +459,7 @@ copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=
 384 sampled upsets with `pysim.py`. No proof. `metrics.json` gets the same `testbench` block (python checks
 under `checks` with their `summary`) and `worst_cycles = {"value": the longest run observed over the testbench
 runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
-freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.testbench_checks`, `sim.python_checks`, `slot_params`, `context/starting_point.py`,
+freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.keep_registers`, `sim.testbench_checks`, `sim.python_checks`, `slot_params`, `rtlscout_metric`, `context/starting_point.py`,
 `description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
 before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
 one starting point have the same key: use one DB per arm.

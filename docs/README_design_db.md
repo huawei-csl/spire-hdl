@@ -395,7 +395,9 @@ Each design's `metrics.json` contains one block per measurement system. The inse
   `stat -tech cmos` counts it, plus a fixed 16 transistors per register bit (`register_bits`: every flip-flop and
   latch; yosys itself prices only a plain flip-flop, at 16, and leaves out those with a reset or an enable).
 
-Additional systems, such as `asap7`, can be added with `annotate`.
+Additional systems, such as `asap7`, can be added with `annotate`. A contract slot with an `rtlscout_metric`
+setting has one more that the gate itself stamps on every design (see `README_lean_gate.md`, *Area and delay from a
+technology*).
 
 When `metric=None`, selection resolves deterministically in this order:
 
@@ -498,7 +500,8 @@ against it, so rising rediscoveries without new admissions mean the search has c
 
 ## Adding Technology Metrics
 
-The insert gate records only metrics Spire can compute itself. Richer per-technology PPA comes from
+The insert gate records only metrics Spire can compute itself, except in a contract slot whose `rtlscout_metric`
+setting makes the gate call an RTLScout cost. Otherwise richer per-technology PPA comes from
 external tools and is attached with `annotate`; RTLScout's `db-score` is exactly such a producer:
 
 ```bash
