@@ -341,6 +341,11 @@ copy of it, so Lake compiles only what is new: the candidate's circuit and proof
 again. Lake itself decides whether a copied module is still valid (source hash, imports, toolchain). A slot frozen
 before this has no `lean/build/` and compiles the frozen files in every check, as before.
 
+**Cost settings.** `objective`, `objective_constants`, `delay_limit` and `keep_registers` under `lean` (under `sim`
+for the simulation arm) and the top-level `rtlscout_metric` are the slot's cost settings. They are validated by the
+function that validates them for every slot (`verify_sim.cost_settings`; `README_design_db.md`, "Verification"), so
+a slot judged against its golden can carry the same ones (`set-verification --settings`).
+
 **Slot parameters.** A slot's key is the hash of its golden and ports, so two folders with the same starting point
 would be the same slot, whatever their specs and testbenches say. `slot_params` at the top level of
 `metadata.json` (an object of `name: integer | boolean | string`, e.g. `{"port_latency_max": 2}`) names what

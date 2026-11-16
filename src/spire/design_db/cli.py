@@ -236,9 +236,18 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 def _cmd_set_verification(args: argparse.Namespace) -> int:
     """Configure (and, for sim tiers, freeze) a slot's verification oracle — the method every
     later insert/verify for this slot is judged by. Fail-and-choose, never an auto-fallback."""
-    from spire.design_db.verify import DEFAULT_CEC_BUDGET_S, VERIFICATION_SCHEMA
+    from spire.design_db.verify import DEFAULT_CEC_BUDGET_S, freeze_cec_verification
     if args.from_folder is not None:
+        if args.settings is not None:
+            raise DesignDBError("--settings does not go with --from: a benchmark folder's metadata.json has the "
+                                "slot's cost settings")
         return _set_verification_from(args)
+    settings = None
+    if args.settings is not None:                           # the slot's cost settings, one JSON object
+        try:
+            settings = json.loads(Path(args.settings).read_text())
+        except (OSError, ValueError) as exc:
+            raise DesignDBError(f"--settings {args.settings}: {exc}") from None
     if args.testbench:
         raise DesignDBError("--testbench goes with --from FOLDER (the folder's own testbench)")
     if args.slot is None:
@@ -281,25 +290,19 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_verification
         verification = freeze_lean_verification(
             key, author=args.author, db=args.db, dry_run=args.check, keep_dir=_opt_path(args.workspace),
-            auto=mode == "lean-sat",
+            auto=mode == "lean-sat", settings=settings,
             lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
         return _print_frozen(args, key, verification)
     if mode == "cec":
-        if spec.get("class") == "sequential":
-            raise DesignDBError("CEC is inapplicable to sequential slots (no register mapping) — "
-                                "options: --auto | --stimulus <file>")
-        if existing is not None and existing.get("method", "cec") != "cec":
-            raise DesignDBError("slot has a frozen verification (immutable) — CEC cannot replace it")
-        verification = {"schema": VERIFICATION_SCHEMA, "method": "cec", "spec": "golden",
-                        "budget_s": args.budget if args.budget is not None
-                        else DEFAULT_CEC_BUDGET_S}
-        d.write_json(slot / "verification.json", verification)
+        verification = freeze_cec_verification(
+            key, budget_s=args.budget if args.budget is not None else DEFAULT_CEC_BUDGET_S, settings=settings,
+            db=args.db)
     else:
         from spire.design_db.verify_sim import freeze_sim_verification
         verification = freeze_sim_verification(
             key, stimulus_file=args.stimulus, n_vectors=args.vectors, seed=args.seed,
             sim_budget_s=args.budget if args.budget is not None else 300.0,
-            stimulus_author=args.author, db=args.db)
+            stimulus_author=args.author, settings=settings, db=args.db)
     return _print_frozen(args, key, verification)
 
 
@@ -432,6 +435,14 @@ def main(argv: Optional[list] = None) -> int:
                         "whose delay is above it is rejected); rtlscout_metric (top level: area and delay, the "
                         "limit's too, are measured by an RTLScout cost); and copies "
                         "description.md, tb.sv, vectors.dat into the slot. lean.* are metadata.json entries")
+    p.add_argument("--settings", default=None, metavar="FILE",
+                   help="with --cec | --auto | --stimulus | --lean | --lean-sat (a slot judged against its golden): "
+                        "the slot's cost settings, a JSON object with any of objective (area | delay | adp | edap: "
+                        "what ranks the designs), delay_limit (a design above it is rejected), keep_registers and "
+                        'rtlscout_metric (area and delay measured by an RTLScout cost, e.g. {"name": "area", '
+                        '"technology": "asap7", "target_delay": 500}). They are the settings a benchmark folder '
+                        "gives a contract slot, read by the same code; set them at the first freeze, before the "
+                        "golden is seeded")
     p.add_argument("--lean-sat", action="store_true", dest="lean_sat",
                    help="freeze a lean-sat oracle: the gate proves each candidate with a fixed whole-design "
                         "bv_decide template (kernel-checked SAT-as-CEC) — no proof authored or accepted; combinational")

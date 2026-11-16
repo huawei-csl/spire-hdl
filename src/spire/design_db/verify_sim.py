@@ -301,11 +301,15 @@ def run_contract_tb(tb_dir: Path, design_v: Path, workdir: Path, *, args: Sequen
             "cycles_max": int(stats.group(3)) if stats else None, "log": out[-1500:]}
 
 
-def slot_objective(objective: Any, where: Path, arm: str = "lean") -> Optional[str]:
-    """Validate `<arm>.objective` of a folder's metadata: the slot's cost, one of select.CYCLE_OBJECTIVES, or None."""
-    from spire.design_db.select import CYCLE_OBJECTIVES
-    if objective is not None and objective not in CYCLE_OBJECTIVES:
-        raise DesignDBError(f"{where}: {arm}.objective must be one of {CYCLE_OBJECTIVES}, got {objective!r}")
+def slot_objective(objective: Any, where: Any, arm: str = "lean", *, spec: str = "contract") -> Optional[str]:
+    """Validate the `objective` of a slot's cost settings: the slot's cost, or None. A cycle objective needs cycles,
+    which only a contract's testbench reports: spec `contract` takes one of select.CYCLE_OBJECTIVES, spec `golden`
+    one of the other select.OBJECTIVES (`area`, `delay`, `adp`, `edap`)."""
+    from spire.design_db.select import CYCLE_OBJECTIVES, OBJECTIVES
+    allowed = CYCLE_OBJECTIVES if spec == "contract" else tuple(o for o in OBJECTIVES if o not in CYCLE_OBJECTIVES)
+    if objective is not None and objective not in allowed:
+        why = "" if spec == "contract" else " (a slot judged against its golden has no cycles to count)"
+        raise DesignDBError(f"{where}: {arm}.objective must be one of {allowed}, got {objective!r}{why}")
     return objective
 
 
@@ -331,6 +335,71 @@ def slot_objective_constants(constants: Any, objective: Optional[str], where: Pa
                             '{"bound": 661, "slope": 17, "cap": 18, "area": {"transistors": 15498}} (positive '
                             f"numbers, slope × cap at most bound), got {constants!r}")
     return constants
+
+
+COST_SETTINGS = ("objective", "objective_constants", "delay_limit", "keep_registers", "rtlscout_metric")
+
+
+def cost_settings(raw: Any, where: Any, *, spec: str, arm: str = "settings") -> Dict[str, Any]:
+    """A slot's cost settings, validated: what ranks its designs and how they are measured. The one function for every
+    freeze, whatever the method and the spec (verify.METHODS, verify.SPECS); the gate, `spire db cost` and the
+    selection read the same entries from the slot's record.
+
+    - `objective`: the slot's cost (`slot_objective`; which ones a slot can have depends on `spec`);
+    - `objective_constants`: with a system objective, and only with one (`slot_objective_constants`);
+    - `delay_limit`: a design whose delay is above it is rejected (`slot_delay_limit`);
+    - `keep_registers`: the metrics count every register of a design as written, duplicated ones too;
+    - `rtlscout_metric`: area and delay, the limit's too, are measured by an RTLScout cost (`slot_rtlscout_metric`).
+
+    `raw`: an object with any of these entries (`folder_cost_settings` for a benchmark folder; the file of
+    `set-verification --settings` for a slot judged against its golden); `arm` names them in an error. Returns all
+    five, None where not set (`keep_registers`: False); `settings_entries` gives what a record carries of them."""
+    if not isinstance(raw, dict) or set(raw) - set(COST_SETTINGS):
+        raise DesignDBError(f"{where}: {arm} must be an object with entries of {COST_SETTINGS}, got {raw!r}")
+    objective = slot_objective(raw.get("objective"), where, arm, spec=spec)
+    constants = slot_objective_constants(raw.get("objective_constants"), objective, where, arm)
+    return {"objective": objective, "objective_constants": constants,
+            "delay_limit": slot_delay_limit(raw.get("delay_limit"), where, arm),
+            "keep_registers": bool(raw.get("keep_registers")),
+            "rtlscout_metric": slot_rtlscout_metric(raw.get("rtlscout_metric"), where, arm, constants=constants)}
+
+
+def folder_cost_settings(meta: Dict[str, Any], arm: str, where: Path) -> Dict[str, Any]:
+    """`cost_settings` of a benchmark folder's metadata for one arm (`lean` or `sim`): the arm's own entries and the
+    top-level `rtlscout_metric`, which both arms share."""
+    block = meta.get(arm) or {}
+    raw = {k: block.get(k) for k in COST_SETTINGS if k != "rtlscout_metric" and block.get(k) is not None}
+    if meta.get("rtlscout_metric") is not None:
+        raw["rtlscout_metric"] = meta["rtlscout_metric"]
+    return cost_settings(raw, where, spec="contract", arm=arm)
+
+
+def settings_entries(settings: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The entries a verification record carries for `cost_settings` (none for None, a slot without settings): the
+    objective and `keep_registers` always, the others when set."""
+    if settings is None:
+        return {}
+    return {"objective": settings["objective"], "keep_registers": settings["keep_registers"],
+            **{k: settings[k] for k in ("objective_constants", "delay_limit", "rtlscout_metric")
+               if settings[k] is not None}}
+
+
+def golden_settings_entries(d: DesignDB, spec_key: str, raw: Any, where: Any = "set-verification") -> Dict[str, Any]:
+    """The record entries of the cost settings a freeze against the golden was given (`{}` for None): validated
+    (`cost_settings`), and the golden held to them like every later design, measured with the `rtlscout_metric` and
+    within the `delay_limit` (`insert.check_delay_limit`). So a slot whose measurement does not run where it is
+    frozen is refused before anything is written. Also refused when the slot already holds designs: they were
+    admitted without these settings, and their metrics would lack the slot's measurement."""
+    if raw is None:
+        return {}
+    settings = cost_settings(raw, where, spec="golden")
+    if d.derive_index(spec_key):
+        raise DesignDBError(f"slot {spec_key[:12]}… already holds designs, admitted without these settings — set "
+                            "them when the verification is first frozen, before the golden is seeded")
+    from spire.design_db.insert import check_delay_limit
+    with tempfile.TemporaryDirectory(prefix="spire_ddb_set_") as td:
+        check_delay_limit(settings, d.slot_dir(spec_key) / "golden.v", Path(td), err=DesignDBError, what="the golden")
+    return settings_entries(settings)
 
 
 def folder_slot_params(meta: Dict[str, Any], where: Path) -> Dict[str, Any]:
@@ -491,13 +560,7 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
     missing = [str(p.relative_to(folder)) for p in paths.values() if not p.exists()]
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
-    objective = slot_objective(sim.get("objective"), meta_path, arm="sim")
-    constants = slot_objective_constants(sim.get("objective_constants"), objective, meta_path, arm="sim")
-    return {"folder": folder, "objective": objective, "objective_constants": constants,
-            "delay_limit": slot_delay_limit(sim.get("delay_limit"), meta_path, arm="sim"),
-            "keep_registers": bool(sim.get("keep_registers")),
-            "rtlscout_metric": slot_rtlscout_metric(meta.get("rtlscout_metric"), meta_path, arm="sim",
-                                                    constants=constants),
+    return {"folder": folder, **folder_cost_settings(meta, "sim", meta_path),
             "slot_params": folder_slot_params(meta, meta_path),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
@@ -592,12 +655,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
             if not r["pass"]:
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
-    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "contract", "objective": src["objective"],
-                    **({} if src["objective_constants"] is None else
-                       {"objective_constants": src["objective_constants"]}),
-                    **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
-                    "keep_registers": src["keep_registers"],
-                    **({} if src["rtlscout_metric"] is None else {"rtlscout_metric": src["rtlscout_metric"]}),
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "contract", **settings_entries(src),
                     **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),
@@ -631,7 +689,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
 def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path] = None,
                             n_vectors: int = DEFAULT_N_VECTORS, seed: int = 0,
                             sim_budget_s: float = DEFAULT_SIM_BUDGET_S,
-                            stimulus_author: Optional[str] = None,
+                            stimulus_author: Optional[str] = None, settings: Optional[Dict[str, Any]] = None,
                             db: Optional[Any] = None) -> Dict[str, Any]:
     """Build + freeze a sim verification for a slot: golden-simulated ``vectors.dat`` + ``tb.sv``.
 
@@ -640,6 +698,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     layers pass e.g. ``"agent:rtl-dv-prep"``) — it only applies to a ``stimulus_file`` freeze;
     Tier-1 freezes always record ``"auto"``. Immutable once
     frozen (a re-freeze would silently change the oracle designs were admitted against).
+    ``settings``: the slot's cost settings (``cost_settings``, spec ``golden``), kept in the record.
     """
     d = DesignDB.open(db)
     slot = d.slot_dir(spec_key)
@@ -651,6 +710,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
         raise DesignDBError("this slot's sim verification is already frozen (immutable — a "
                             "re-freeze would change the oracle admitted designs were checked "
                             "against)")
+    entries = golden_settings_entries(d, spec_key, settings)
     ins, outs, clk, rst = _ports_split(spec)
     if not ins or not outs:
         raise DesignDBError("slot has no data inputs/outputs to stimulate")
@@ -687,7 +747,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     for f in (slot / "tb.sv", slot / "vectors.dat"):                # frozen = read-only
         f.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
-    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "golden",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "golden", **entries,
                     "stimulus": "authored" if authored else "auto",
                     "author": author, "n_vectors": len(vectors),
                     "seed": None if authored else seed, "sim_budget_s": sim_budget_s,

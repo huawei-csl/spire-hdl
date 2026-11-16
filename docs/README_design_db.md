@@ -90,6 +90,30 @@ meant `sim` with `contract`, and `method: lean` with a `statement` meant `lean` 
 still read (`verify.current_record` maps them, the file stays as it is), so the DBs of earlier runs remain
 usable. Nothing writes this form any more.
 
+**Cost settings.** Independent of method and spec, a slot's record can say what ranks its designs and how they
+are measured. One function validates these entries for every freeze (`verify_sim.cost_settings`), and the gate,
+`spire db cost` and the selection read them from the record:
+
+| Entry | Meaning |
+|---|---|
+| `objective` | the slot's cost. Spec `golden`: `area`, `delay`, `adp` or `edap`. Spec `contract`: one of the cycle objectives (`arp`, `warp`, `acp`, `wacp`, `swacp`), since only a contract's testbench reports cycles |
+| `objective_constants` | with `swacp` only: the constants of the system the design is a part of |
+| `delay_limit` | a design whose delay is above it is rejected |
+| `keep_registers` | the metrics count every register of a design as written, duplicated ones too |
+| `rtlscout_metric` | area and delay, the limit's too, are measured by an RTLScout cost, e.g. `{"name": "area", "technology": "asap7", "target_delay": 500}`; the gate stamps that measurement into every design's metrics as a system of its own |
+
+A contract slot has them from its benchmark folder's `metadata.json` (`README_lean_gate.md`, "Contract slots"). A
+slot judged against its golden takes the same entries as one JSON file:
+
+```bash
+spire db set-verification --slot mmac --cec --settings settings.json     # also --lean-sat, --lean, --auto, --stimulus
+```
+
+The golden is held to them at the freeze like every later design (measured with the `rtlscout_metric`, within the
+`delay_limit`), so set them at the first freeze: a slot that already holds designs refuses them, because those
+designs were admitted without the slot's measurement. A measurement with RTLScout needs RTLScout importable where
+the freeze and the gate run.
+
 ### Lean tier (proof-gated admission)
 
 Step-by-step flow with commands, generated files and checks: `README_lean_gate.md`.
@@ -699,10 +723,12 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `constrained / weighted / lexicographic` | Objective combinators. |
 | `resolve_db_root(db=None, *, create=True)` / `DesignDB` | DB-root resolution and low-level store access. |
 | `cec_check(design_v, golden_v, workdir, *, budget_s=...)` | Standalone Tier-0 CEC. |
-| `freeze_sim_verification(spec_key, *, stimulus_file=None, n_vectors=, seed=, sim_budget_s=, stimulus_author=None, db=None)` | Freeze Tier-1 or Tier-2 simulation verification. |
+| `freeze_sim_verification(spec_key, *, stimulus_file=None, n_vectors=, seed=, sim_budget_s=, stimulus_author=None, settings=None, db=None)` | Freeze Tier-1 or Tier-2 simulation verification. |
 | `check_stimulus(spec_key, *, stimulus_file, n_vectors=, seed=, db=)` | Dry-run an authored stimulus generator against the slot interface; writes nothing (`set-verification --check`). |
 | `run_frozen_tb(spec_key, candidate_v, workdir, *, db=None, budget_s=None)` | Run the frozen simulation oracle. |
-| `freeze_lean_verification(spec_key, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Freeze the Lean oracle: Spec = golden equivalence (`set-verification --lean`). |
+| `freeze_lean_verification(spec_key, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, auto=False, settings=None, db=None)` | Freeze the Lean oracle: Spec = golden equivalence (`set-verification --lean`; `auto`: `--lean-sat`). `settings`: the slot's cost settings. |
+| `freeze_cec_verification(spec_key, *, budget_s=120, settings=None, db=None)` | Set Tier-0 CEC with its budget (`set-verification --cec`). `settings`: the slot's cost settings. |
+| `read_verification(d, spec_key, default=None)` | A slot's record in the current form (`method`, `spec`); the one way to read `verification.json`. |
 | `freeze_sim_contract(folder, *, author=None, sim_budget_s=600, dry_run=False, db=None)` | Register and freeze a contract slot judged by the folder's own testbench and python checks, the simulation arm (`set-verification --testbench --from`; `README_lean_gate.md`, "Contract slots"). |
 | `freeze_lean_contract(folder, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Register and freeze a contract slot from a benchmark folder: its `Spec.lean`, its starting point as the golden, its `GoldenCircuitProof.lean` checked once (`set-verification --lean --from`; `README_lean_gate.md`, "Contract slots"). |
 | `add_spec(spec_key, name, spec_lean, proof_lean, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Admit a spec layer with its `equiv` proof (`add-spec`). |
@@ -782,6 +808,8 @@ Most operations exist on both sides; the gaps are deliberate:
 | `spire db set-verification --auto / --stimulus` | `freeze_sim_verification()` | |
 | `spire db set-verification --check` | `check_stimulus()` / `freeze_lean_verification(dry_run=True)` | |
 | `spire db set-verification --lean` | `freeze_lean_verification()` | `--workspace DIR` ↔ `keep_dir=` |
+| `spire db set-verification --cec` | `freeze_cec_verification()` | |
+| `spire db set-verification … --settings FILE` | `settings=` of the three freezes above and `freeze_sim_verification()` | The slot's cost settings, a JSON object; not with `--from`. |
 | `spire db set-verification --lean --from FOLDER` | `freeze_lean_contract()` | Also registers the slot, from the folder's `context/starting_point.py`. |
 | `spire db set-verification --testbench --from FOLDER` | `freeze_sim_contract()` | Same, judged by the folder's testbench. |
 | `spire db add-spec` | `add_spec()` | |

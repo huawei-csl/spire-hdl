@@ -2,6 +2,8 @@
 benchmark task, its testbench in the rtlscout contract, a python check, and design files."""
 from __future__ import annotations
 
+import sys
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -114,3 +116,19 @@ class Shadow(Component):
 def build():
     return Shadow().to_netlist("mac", with_clock=True, with_reset=True)
 '''
+
+
+ASAP7 = {'name': 'area', 'technology': 'asap7', 'target_delay': 500}           # an `rtlscout_metric`
+
+
+def fake_rtlscout(monkeypatch) -> dict:
+    """RTLScout's `measure_design`, replaced: it returns the readings the test sets and records its arguments."""
+    state = {'values': {'area': 30.0, 'delay': 300.0}, 'calls': []}
+
+    def measure_design(design_v, **setting):
+        state['calls'].append(setting)
+        return dict(state['values']), {'target_delay': setting.get('target_delay')}
+    module = types.ModuleType('rtlscout.design_db_score'); module.measure_design = measure_design
+    monkeypatch.setitem(sys.modules, 'rtlscout', types.ModuleType('rtlscout'))
+    monkeypatch.setitem(sys.modules, 'rtlscout.design_db_score', module)
+    return state

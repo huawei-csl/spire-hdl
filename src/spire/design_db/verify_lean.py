@@ -225,11 +225,13 @@ def _sat_proof_text(circuit_mod: str, proof_mod: str, statement: str, *, solver_
 def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
                              lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False,
                              keep_dir: Optional[Path] = None, auto: bool = False,
+                             settings: Optional[Dict[str, Any]] = None,
                              db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Freeze the Lean oracle: Spec = equivalence to the golden. Compiles the four frozen files once;
     writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
     `lean-sat` slot: the gate proves each candidate with a fixed whole-design `bv_decide` template
-    (SAT-as-CEC), so no proof is authored or accepted — combinational slots only."""
+    (SAT-as-CEC), so no proof is authored or accepted — combinational slots only. `settings`: the slot's cost
+    settings (`verify_sim.cost_settings`, spec `golden`), kept in the record."""
     from spire.design_db.lean.bridge import (LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports, default_spec_lean,
                                              interface_to_lean)
     d = DesignDB.open(db)
@@ -239,6 +241,8 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
     golden = d.read_json(slot / "golden_lean.json", None)
     if golden is None:
         raise DesignDBError("the golden was not translatable to Lean at registration — this slot cannot be Lean-gated")
+    from spire.design_db.verify_sim import golden_settings_entries
+    entries = golden_settings_entries(d, spec_key, settings)
     files = {"SpireSemantics.lean": SEMANTICS_FILE.read_text(), "Structured.lean": STRUCTURED_LEAN.read_text(),
              "Interface.lean": interface_to_lean(data_ports(spec["ports"], spec.get("clock"))),
              "GoldenCircuit.lean": golden["circuit"], "Spec.lean": default_spec_lean(sequential=_sequential(spec))}
@@ -247,6 +251,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
         _build(work, ("Spec", "Structured"), lake_budget_s, DesignDBError, "frozen Lean files do not compile")
         compiled = {} if dry_run else _compiled(work)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean", "spec": "golden",
+                    **entries,
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]), "structured_sha": _sha(files["Structured.lean"]),
@@ -287,8 +292,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
-    from spire.design_db.verify_sim import (folder_slot_params, slot_delay_limit, slot_objective,
-                                            slot_objective_constants, slot_rtlscout_metric, testbench_checks)
+    from spire.design_db.verify_sim import folder_cost_settings, folder_slot_params, testbench_checks
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
@@ -310,15 +314,10 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     shape = lean.get("statement")
-    objective = slot_objective(lean.get("objective"), meta_path)
-    constants = slot_objective_constants(lean.get("objective_constants"), objective, meta_path)
     return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
-            "objective": objective, "objective_constants": constants,
-            "delay_limit": slot_delay_limit(lean.get("delay_limit"), meta_path),
-            "keep_registers": bool(lean.get("keep_registers")),
-            "rtlscout_metric": slot_rtlscout_metric(meta.get("rtlscout_metric"), meta_path, constants=constants),
+            **folder_cost_settings(meta, "lean", meta_path),
             "slot_params": folder_slot_params(meta, meta_path),
             "paths": paths, "metadata_sha": _sha(meta_path.read_text())}
 
@@ -412,7 +411,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                      "the spec or the starting point's proof does not compile")
         axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
         compiled = {} if dry_run else _compiled(work)
-        from spire.design_db.verify_sim import run_testbench
+        from spire.design_db.verify_sim import run_testbench, settings_entries
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
                       what="the starting point", budget_s=None)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean", "spec": "contract",
@@ -422,12 +421,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "structured_sha": _sha(files["Structured.lean"]),
                     "golden_proof_sha": _sha(files[f"{GOLDEN_PROOF}.lean"]),
                     "statement": shape, "state_addressing": src["state_addressing"],
-                    "testbench_checks": src["checks"], "objective": src["objective"],
-                    **({} if src["objective_constants"] is None else
-                       {"objective_constants": src["objective_constants"]}),
-                    **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
-                    "keep_registers": src["keep_registers"],
-                    **({} if src["rtlscout_metric"] is None else {"rtlscout_metric": src["rtlscout_metric"]}),
+                    "testbench_checks": src["checks"], **settings_entries(src),
                     **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "source": {"folder": str(src["folder"]), "metadata_sha": src["metadata_sha"],
                                "files_sha": {n: _sha(text[n]) for n in CONTRACT_FILES}},

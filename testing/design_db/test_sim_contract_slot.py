@@ -6,7 +6,6 @@ from __future__ import annotations
 import json
 import shutil
 import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -21,12 +20,11 @@ from spire.design_db.store import DesignDBError
 pytestmark = pytest.mark.skipif(shutil.which('verilator') is None, reason='the slot runs its testbench')
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from mac_contract_helper import CHECK_CLEAR, COPIED, NO_CLEAR, SHADOW, design_text  # noqa: E402
+from mac_contract_helper import ASAP7, CHECK_CLEAR, COPIED, NO_CLEAR, SHADOW, design_text, fake_rtlscout  # noqa: E402
 
 ADVERSARY = [{'name': 'adversary', 'args': ['-GENV=2']}]                       # longest run 13 cycles
 CLEAR = [{'name': 'clear', 'script': 'check_clear.py', 'files': ['check_clear.py'], 'args': ['--runs=3']}]
 SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          # `swacp`: the rest of a system
-ASAP7 = {'name': 'area', 'technology': 'asap7', 'target_delay': 500}           # an `rtlscout_metric`
 
 
 def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
@@ -236,19 +234,6 @@ def test_swacp_costs_the_system_the_design_is_a_part_of(tmp_path):
     assert cost['system_cycles'] == 100 - 3 * (20 - cost['cycles']) and cost['system_area'] == cost['area'] + 1000
     assert cost['swacp'] == cost['system_cycles'] * cost['system_area'] and 'longest run' in cost['cycles_from']
     assert cost_design(key, fast, db=db)['swacp'] is None                              # default system: transistors
-
-
-def fake_rtlscout(monkeypatch) -> dict:
-    """RTLScout's `measure_design`, replaced: it returns the readings the test sets and records its arguments."""
-    state = {'values': {'area': 30.0, 'delay': 300.0}, 'calls': []}
-
-    def measure_design(design_v, **setting):
-        state['calls'].append(setting)
-        return dict(state['values']), {'target_delay': setting.get('target_delay')}
-    module = types.ModuleType('rtlscout.design_db_score'); module.measure_design = measure_design
-    monkeypatch.setitem(sys.modules, 'rtlscout', types.ModuleType('rtlscout'))
-    monkeypatch.setitem(sys.modules, 'rtlscout.design_db_score', module)
-    return state
 
 
 def test_rtlscout_metric_measures_area_and_delay(tmp_path, monkeypatch):

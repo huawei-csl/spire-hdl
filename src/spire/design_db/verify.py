@@ -90,6 +90,32 @@ def default_verification(circuit_class: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def freeze_cec_verification(spec_key: str, *, budget_s: float = DEFAULT_CEC_BUDGET_S,
+                            settings: Optional[Dict[str, Any]] = None, db: Any = None) -> Dict[str, Any]:
+    """Set Tier-0 CEC as a slot's oracle, with its budget (a CEC slot's budget may be set again; another frozen
+    method is immutable). `settings`: the slot's cost settings (`verify_sim.cost_settings`, spec `golden`), kept
+    in the record; without them the record keeps the ones it has."""
+    from spire.design_db.store import DesignDB, DesignDBError
+    from spire.design_db.verify_sim import COST_SETTINGS, golden_settings_entries
+    d = DesignDB.open(db)
+    slot = d.slot_dir(spec_key)
+    spec = d.read_json(slot / "spec.json", None)
+    if spec is None:
+        raise DesignDBError(f"unknown slot {spec_key[:12]}… — register it first")
+    if spec.get("class") == "sequential":
+        raise DesignDBError("CEC is inapplicable to sequential slots (no register mapping) — "
+                            "options: --auto | --stimulus <file>")
+    existing = read_verification(d, spec_key)
+    if existing is not None and existing.get("method", "cec") != "cec":
+        raise DesignDBError("slot has a frozen verification (immutable) — CEC cannot replace it")
+    kept = {k: existing[k] for k in COST_SETTINGS if k in (existing or {})}      # the budget set again: they stay
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "cec", "spec": "golden",
+                    **(kept if settings is None else golden_settings_entries(d, spec_key, settings)),
+                    "budget_s": float(budget_s)}
+    d.write_json(slot / "verification.json", verification)
+    return verification
+
+
 def current_record(record: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """A verification record in the current form (`method` of METHODS, `spec` of SPECS), or None for None. A record
     that has `spec` is returned as it is; an older one is returned as a copy in the current form, the file untouched
