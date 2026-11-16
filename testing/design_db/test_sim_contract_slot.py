@@ -62,7 +62,8 @@ def test_sim_contract_slot_from_a_folder(tmp_path):
     assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
     [slot] = slots(db); key = slot.name
     v = json.loads((slot / 'verification.json').read_text())
-    assert v['method'] == 'testbench' and v['objective'] == 'warp' and v['testbench_checks'] == ADVERSARY
+    assert (v['method'], v['spec'], v['schema']) == ('sim', 'contract', 2)     # simulation, against the contract
+    assert v['objective'] == 'warp' and v['testbench_checks'] == ADVERSARY
     assert v['python_checks'] == CLEAR and set(v['source']['files_sha']) == {*COPIED, 'harness/check_clear.py'}
     assert all((slot / n).read_text() == t for n, t in COPIED.items())
     assert (slot / 'harness' / 'check_clear.py').read_text() == CHECK_CLEAR and not (slot / 'lean').exists()
@@ -79,7 +80,8 @@ def test_sim_contract_slot_from_a_folder(tmp_path):
 
     retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
     advisory = check_design(key, retimed, db=db)                               # a verdict, nothing admitted
-    assert (advisory['verdict'], advisory['method']) == ('PASS', 'testbench') and 'axioms' not in advisory
+    assert (advisory['verdict'], advisory['method'], advisory['spec']) == ('PASS', 'sim', 'contract')
+    assert 'axioms' not in advisory
     assert advisory['testbench']['checks']['clear']['pass'] and len(list((slot / 'designs').iterdir())) == 1
     cost = cost_design(key, retimed, db=db)                                    # the cost before any insert:
     assert (cost['admitted'], cost['objective'], cost['metric']) == (False, 'warp', 'transistors')   # the slot's own
@@ -112,6 +114,29 @@ def test_sim_contract_slot_from_a_folder(tmp_path):
     split = insert_design(key, mods / 'design.py', source='agent:rtl-sim', db=db)
     assert (slot / 'designs' / split.design_id / 'source' / 'mac_parts.py').exists()   # stored for a rerun
     assert pick_design(key, objective='warp', metric='aig', db=db) is not None
+
+
+def test_a_record_of_the_deprecated_form_is_still_gated(tmp_path):
+    """The DBs of earlier runs have records without `spec` (`method: testbench`). Their slots keep working: the
+    record is read in the current form and stays as it is on disk."""
+    folder = make_folder(tmp_path / 'mac_clear', python=None); db = tmp_path / 'db'
+    key = freeze_sim_contract(folder, db=db)['spec_key']
+    d = DesignDB.open(db); path = d.slot_dir(key) / 'verification.json'
+    seed_original(key, db=db)
+    old = {**json.loads(path.read_text()), 'schema': 1, 'method': 'testbench'}; del old['spec']
+    path.write_text(json.dumps(old, indent=2, sort_keys=True))                # as freeze_sim_contract wrote it before
+    retimed = tmp_path / 'retimed.py'; retimed.write_text(design_text('retimed'))
+    with pytest.warns(DeprecationWarning, match='without `spec`'):
+        advisory = check_design(key, retimed, db=db)
+        cost = cost_design(key, retimed, db=db)
+        r = insert_design(key, retimed, source='agent:rtl-sim', db=db)
+    assert (advisory['verdict'], advisory['method'], advisory['spec']) == ('PASS', 'sim', 'contract')
+    assert cost['cycles_from'] == 'the longest run the testbench observed' and cost['objective'] == 'warp'
+    slot = d.slot_dir(key)
+    assert metrics(slot, r.design_id)['worst_cycles'] == {'value': cost['cycles'], 'kind': 'observed'}
+    assert json.loads(path.read_text()) == old                                # immutable: read, never rewritten
+    with pytest.warns(DeprecationWarning), pytest.raises(DesignDBError, match='already has a frozen verification'):
+        freeze_sim_contract(folder, db=db)
 
 
 def test_the_starting_point_must_pass_everything(tmp_path):

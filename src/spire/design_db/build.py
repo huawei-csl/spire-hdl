@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 from spire.design_db.insert import check_design, insert_design
 from spire.design_db.keys import golden_and_key
 from spire.design_db.store import DesignDB, DesignDBError, register_slot
+from spire.design_db.verify import read_verification
 from spire.design_db.verify_lean import freeze_lean_verification
 from spire.design_db.verify_sim import freeze_sim_verification
 
@@ -41,7 +42,7 @@ def ensure_verification(spec_key: str, *, lean: bool = False, tier: Optional[str
     still has none (``insert_design`` then raises ``SlotUnverified`` with the CLI hint).
     """
     d = DesignDB.open(db)
-    method = (d.read_json(d.slot_dir(spec_key) / "verification.json", None) or {}).get("method")
+    method = read_verification(d, spec_key, {}).get("method")
     if lean:
         if method not in (None, "cec", "lean"):
             raise DesignDBError(f"slot {spec_key[:12]}… is frozen with {method!r}; a Lean proof cannot be used")

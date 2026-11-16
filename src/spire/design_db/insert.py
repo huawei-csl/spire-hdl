@@ -24,8 +24,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
-from spire.design_db.verify import (CECInapplicable, SlotUnverified, VerificationError, VerificationFailed,
-                                    cec_check)
+from spire.design_db.verify import (METHODS, SPECS, CECInapplicable, SlotUnverified, VerificationError,
+                                    VerificationFailed, cec_check, is_contract, read_verification)
 
 
 @dataclass
@@ -360,14 +360,16 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
     """(verification dict, method, budget) for a slot's frozen oracle — or raise. Shared by the
     gate (``insert_design``) and the advisory check (``check_design``) so both apply exactly the
     same oracle."""
-    verification = d.read_json(d.slot_dir(spec_key) / "verification.json", None)
+    verification = read_verification(d, spec_key)
     if verification is None:
         raise SlotUnverified(
             "slot has no verification set — choose one first: "
             "spire db set-verification --slot <key> [--cec | --auto | --stimulus <file> | --lean-spec <file>]")
-    method = verification.get("method")
-    if method not in ("cec", "sim", "lean", "lean-sat", "testbench"):
+    method, kind = verification.get("method"), verification.get("spec")
+    if method not in METHODS:
         raise DesignDBError(f"verification method {method!r} is not supported")
+    if kind not in SPECS or (kind == "contract" and method not in ("lean", "sim")):
+        raise DesignDBError(f"verification spec {kind!r} is not supported with method {method!r}")
     if method == "cec" and spec.get("class") == "sequential":
         raise CECInapplicable("CEC is inapplicable to sequential slots (no register mapping)")
     if budget_s is not None:
@@ -385,12 +387,12 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
               budget: float, db: Optional[str | Path], *, netlist: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
               hash10: str = "", constants: Optional[Dict[str, int]] = None,
-              design_py: Optional[Path] = None) -> Optional[Dict[str, Any]]:
+              design_py: Optional[Path] = None, contract: bool = False) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
     returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
     Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values.
-    A contract sim slot (`testbench`) returns its testbench block and the observed worst case; `design_py` is the
-    design file its python checks run."""
+    `contract`: the slot's spec is a contract. Method `sim` then returns its testbench block and the observed worst
+    case; `design_py` is the design file its python checks run."""
     if method == "cec":
         cec_check(design_v, d.slot_dir(spec_key) / "golden.v", tdir / "cec", budget_s=budget)
     elif method in ("lean", "lean-sat"):
@@ -408,7 +410,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
         evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
                                  budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
-    elif method == "testbench":                      # contract sim slot: the folder's own testbench is the oracle
+    elif contract:                                   # sim against a contract: the folder's own testbench is the oracle
         from spire.design_db.verify_sim import run_sim_contract
         if _is_golden(d, spec_key, design_v, netlist):
             design_py = d.slot_dir(spec_key) / "starting_point.py"
@@ -523,7 +525,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
         _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
         metrics = _measure(aag_lines, design_v, verification, tech)
         constants = (python_src or {}).get("constants") or {}
-        if method == "testbench":                    # contract sim slot: the cycles as its gate observes them
+        if method == "sim" and is_contract(verification):   # the cycles as the slot's gate observes them
             from spire.design_db.verify_sim import DEFAULT_CONTRACT_SIM_BUDGET_S, run_testbench
             block = run_testbench(slot, design_v, tdir / "tb", checks=verification.get("testbench_checks") or [],
                                   declared={}, err=VerificationFailed, what="the design",
@@ -613,13 +615,13 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
                                  constants=(python_src or {}).get("constants"),
-                                 design_py=(python_src or {}).get("entry"))
+                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification))
         except VerificationError as exc:
             if not handout:
                 _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
             raise
         _log_gate(d, spec_key, "verify", design, aag_lines, method, budget)
-    result = {"verdict": "PASS", "method": method}
+    result = {"verdict": "PASS", "method": method, "spec": verification["spec"]}
     if evidence:
         if "axioms" in evidence:                    # a simulation contract slot has a testbench block only
             result["axioms"] = evidence["axioms"]
@@ -689,7 +691,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
-                                 design_py=(python_src or {}).get("entry"))
+                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification))
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -712,7 +714,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         shutil.copyfile(design_v, tmp_dir / "design.v")
         (tmp_dir / "design.aag").write_text("\n".join(aag_lines) + "\n")   # precomputed splice input
         prov = {"schema": 1, "source": source, "created": now, "struct_hash": struct_hash,
-                "verification": {"method": method,
+                "verification": {"method": method, "spec": verification["spec"],
                                  "verdict": "PASS", "budget_s": budget}}
         if design_key != struct_hash:         # contract slots with declared values: structure + claim
             prov["design_key"] = design_key

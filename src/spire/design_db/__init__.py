@@ -23,10 +23,11 @@ from spire.design_db.select import (SelectionResult, constrained, lexicographic,
                                     weighted)
 from spire.design_db.store import (DB_DIRNAME, DB_ENV, DesignDB, DesignDBError,  # noqa: F401
                                    register_slot, resolve_db_root)
-from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, CECInapplicable, CECTimeout,  # noqa: F401
+from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, METHODS, SPECS, CECInapplicable, CECTimeout,  # noqa: F401
                                     ProofFailed, ProofRejected, SlotUnverified, SpecRejected,
                                     TestbenchDisagrees, VerificationError, VerificationFailed,
-                                    cec_check, default_verification, detect_class)
+                                    cec_check, current_record, default_verification, detect_class, is_contract,
+                                    read_verification)
 from spire.design_db.verify_lean import (add_lean_module, add_spec, freeze_lean_contract,  # noqa: F401
                                          freeze_lean_verification, run_lean_gate)
 from spire.design_db.verify_sim import (SimTimeout, check_stimulus,  # noqa: F401

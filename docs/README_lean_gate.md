@@ -452,7 +452,8 @@ simulation on the same task:
 spire db set-verification --testbench --from accel_contracts/c3_upset [--author A] [--budget S] [--check]
 ```
 
-Method `testbench`: the gate runs the folder's `tb.sv` with its frozen defaults and every
+Method `sim` with spec `contract` (in records of schema 1, deprecated: method `testbench`): the gate runs the
+folder's `tb.sv` with its frozen defaults and every
 `sim.testbench_checks` run (`-G` overrides, each must pass; a numeric `max_cycles` is held), then every
 `sim.python_checks` script on the design file (`python <script> <design.py> <args>` beside the script's files,
 copied into the slot's `harness/`; it must print `PASS`, and its `TB_<NAME> key=value` lines are kept), e.g. C3's

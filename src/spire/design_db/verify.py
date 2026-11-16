@@ -11,11 +11,21 @@ with yosys, then compared with ``yosys-abc``'s ``cec`` command.
 from __future__ import annotations
 
 import subprocess
+import warnings
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 DEFAULT_CEC_BUDGET_S = 120.0
-VERIFICATION_SCHEMA = 1
+# The frozen-verification record (`verification.json`). Two fields say what a slot's gate is:
+#   method  how a design is checked: one of METHODS
+#   spec    against what: one of SPECS. `golden`: the design is equivalent to the slot's golden. `contract`: the design
+#           meets the task of the benchmark folder the slot was frozen from (`set-verification --from`): its
+#           `Spec.lean` statement (method `lean`) or its own testbench and checks (method `sim`).
+# `cec` and `lean-sat` are equivalence checks, so they go with `golden` only. Everything else in the record (budgets,
+# hashes, the cost settings) follows from the freeze that wrote it. Schema 2: the record has `spec`.
+VERIFICATION_SCHEMA = 2
+METHODS = ("cec", "lean-sat", "lean", "sim")
+SPECS = ("golden", "contract")
 
 
 class VerificationError(Exception):
@@ -75,9 +85,43 @@ def default_verification(circuit_class: str) -> Optional[Dict[str, Any]]:
     """The verification a slot gets at registration: combinational → Tier-0 CEC; sequential → none
     (unverified until a sim-tier verification is frozen — S3)."""
     if circuit_class == "combinational":
-        return {"schema": VERIFICATION_SCHEMA, "method": "cec",
+        return {"schema": VERIFICATION_SCHEMA, "method": "cec", "spec": "golden",
                 "budget_s": DEFAULT_CEC_BUDGET_S}
     return None
+
+
+def current_record(record: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A verification record in the current form (`method` of METHODS, `spec` of SPECS), or None for None. A record
+    that has `spec` is returned as it is; an older one is returned as a copy in the current form, the file untouched
+    (a frozen record is immutable).
+
+    DEPRECATED: records without `spec` (schema 1, written before the two fields existed). There the spec was implicit:
+    method `testbench` was simulation against a contract, and method `lean` with a `statement` was a proof against a
+    contract; every other record was against the golden. They are still read, through this function only, so that the
+    DBs of earlier runs stay usable; nothing writes them any more. Do not add readers of the old form."""
+    if record is None or "spec" in record:
+        return record
+    warnings.warn("verification record without `spec` (schema 1): read in the deprecated form", DeprecationWarning,
+                  stacklevel=2)
+    out = dict(record)
+    if out.get("method") == "testbench":                             # deprecated name of sim + contract
+        out["method"], out["spec"] = "sim", "contract"
+    elif out.get("method") == "lean" and out.get("statement"):       # deprecated marker of lean + contract
+        out["spec"] = "contract"
+    else:
+        out["spec"] = "golden"
+    return out
+
+
+def read_verification(d: Any, spec_key: str, default: Any = None) -> Any:
+    """The frozen verification of a slot of the DesignDB `d` in the current form (`current_record`), or `default` when
+    the slot has none. The one way to read `verification.json`."""
+    return current_record(d.read_json(d.slot_dir(spec_key) / "verification.json", None)) or default
+
+
+def is_contract(record: Optional[Dict[str, Any]]) -> bool:
+    """The slot judges designs against a contract (its folder's task), not against the golden."""
+    return (current_record(record) or {}).get("spec") == "contract"
 
 
 # --- Tier-0 CEC -----------------------------------------------------------------------------

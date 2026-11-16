@@ -247,7 +247,7 @@ def test_lean_proof_on_a_sim_frozen_slot_is_refused(db):
     with build_context(db=db):
         key = Mul4().design_db.spec_key
     d = DesignDB.open(db)
-    d.write_json(d.slot_dir(key) / "verification.json", {"schema": 1, "method": "sim"})
+    d.write_json(d.slot_dir(key) / "verification.json", {"schema": 2, "method": "sim", "spec": "golden"})
 
     class Proven(Mul4):
         def lean_proof(self):

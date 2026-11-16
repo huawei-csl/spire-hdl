@@ -74,6 +74,22 @@ designs in a slot are judged by the same yardstick.
 Combinational slots get Tier-0 CEC by default at registration. Sequential slots register
 successfully but stay unverified until a simulation tier is frozen.
 
+The slot's record, `verification.json`, names the oracle with two fields:
+
+| Field | Values | Meaning |
+|---|---|---|
+| `method` | `cec`, `lean-sat`, `lean`, `sim` | how a design is checked: yosys/abc CEC, a whole-design `bv_decide` the gate writes, a Lean proof the author writes, simulation |
+| `spec` | `golden`, `contract` | against what: equivalence to the slot's golden, or the task of the benchmark folder the slot was frozen from (`set-verification --from`) |
+
+`cec` and `lean-sat` are equivalence checks and go with `golden` only; `lean` and `sim` go with either. With
+`contract`, `lean` proves the folder's `Spec.lean` statement and `sim` runs the folder's own testbench and checks
+(`README_lean_gate.md`, "Contract slots"). Read the record with `spire.design_db.read_verification`.
+
+Deprecated: records written before the two fields existed (schema 1) have no `spec`; there `method: testbench`
+meant `sim` with `contract`, and `method: lean` with a `statement` meant `lean` with `contract`. Such records are
+still read (`verify.current_record` maps them, the file stays as it is), so the DBs of earlier runs remain
+usable. Nothing writes this form any more.
+
 ### Lean tier (proof-gated admission)
 
 Step-by-step flow with commands, generated files and checks: `README_lean_gate.md`.

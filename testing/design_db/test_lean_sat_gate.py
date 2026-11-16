@@ -36,7 +36,7 @@ def sat_slot(tmp_path_factory):
     db = tmp_path_factory.mktemp("db"); c = _candidates()
     key = register_slot(c.CANDIDATES["BalancedMmac"](), db=db, name="mmac")
     v = freeze_lean_verification(key, auto=True, db=db)
-    assert v["method"] == "lean-sat"
+    assert (v["method"], v["spec"]) == ("lean-sat", "golden")
     seed_original(key, db=db)
     return dict(db=db, key=key, files=tmp_path_factory.mktemp("designs"))
 

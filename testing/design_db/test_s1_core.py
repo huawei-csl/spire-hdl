@@ -86,6 +86,29 @@ def test_slot_params_enter_the_key(db):
         register_slot(Adder(), params={"latency_max": 1.5})
 
 
+def test_verification_record_has_method_and_spec():
+    """A record says how a design is checked (`method`) and against what (`spec`). Records written before the two
+    fields existed are read in the deprecated form: `testbench` was simulation against a contract, `lean` with a
+    statement a proof against a contract, everything else against the golden."""
+    from spire.design_db import METHODS, SPECS, current_record, is_contract
+    assert METHODS == ("cec", "lean-sat", "lean", "sim") and SPECS == ("golden", "contract")
+    new = {"schema": 2, "method": "sim", "spec": "contract"}
+    assert current_record(new) is new and current_record(None) is None and is_contract(new)
+    old = {"schema": 1, "method": "testbench", "sim_budget_s": 600.0}
+    with pytest.warns(DeprecationWarning, match="without `spec`"):
+        cur = current_record(old)
+    assert (cur["method"], cur["spec"], cur["sim_budget_s"]) == ("sim", "contract", 600.0)
+    assert old == {"schema": 1, "method": "testbench", "sim_budget_s": 600.0}             # the record is not changed
+    with pytest.warns(DeprecationWarning):
+        forms = [current_record(r) for r in ({"method": "lean", "statement": "Spec.Correct <Circuit>.machine"},
+                                             {"method": "lean"}, {"method": "lean-sat"}, {"method": "sim"},
+                                             {"method": "cec"})]
+    assert [(r["method"], r["spec"]) for r in forms] == [("lean", "contract"), ("lean", "golden"),
+                                                         ("lean-sat", "golden"), ("sim", "golden"), ("cec", "golden")]
+    with pytest.warns(DeprecationWarning):
+        assert not is_contract({"method": "lean"}) and is_contract({"method": "testbench"})
+
+
 def test_register_creates_slot_with_default_cec(db):
     key = register_slot(Adder(), name="adder8")
     slot = _slot_dir(db, key)
@@ -94,7 +117,7 @@ def test_register_creates_slot_with_default_cec(db):
     assert spec["class"] == "combinational"
     assert [p["name"] for p in spec["ports"]] == ["a", "b", "s"]
     verification = json.loads((slot / "verification.json").read_text())
-    assert verification["method"] == "cec"
+    assert (verification["method"], verification["spec"], verification["schema"]) == ("cec", "golden", 2)
     manifest = json.loads((db / VERSION_DIR / "manifest.json").read_text())
     assert manifest["slots"]["adder8"]["spec_key"] == key
 

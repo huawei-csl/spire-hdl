@@ -24,6 +24,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from spire.design_db.store import DesignDB, DesignDBError
+from spire.design_db.verify import read_verification
 
 # Systems written by the insert gate (and legacy spellings) — never overwritten via annotate.
 RESERVED_SYSTEMS = {"intrinsic", "aig", "transistors", "transistors_heavy"}
@@ -108,7 +109,7 @@ def annotate(spec_key: str, design_ref: str, *, tech: str, values: Dict[str, flo
     d = DesignDB.open(db, create=False)
     design_id = _resolve_design(d, spec_key, design_ref)
     slot = d.slot_dir(spec_key)
-    own = (d.read_json(slot / "verification.json", None) or {}).get("rtlscout_metric")
+    own = read_verification(d, spec_key, {}).get("rtlscout_metric")
     if own and tech == rtlscout_system(own):
         raise DesignDBError(f"{tech!r} is the measurement system this slot's gate stamps (its rtlscout_metric "
                             f"{own}) — it is not annotated")

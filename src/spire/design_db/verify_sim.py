@@ -33,7 +33,8 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
-from spire.design_db.verify import TestbenchDisagrees, VerificationError, VerificationFailed
+from spire.design_db.verify import (VERIFICATION_SCHEMA, TestbenchDisagrees, VerificationError, VerificationFailed,
+                                    read_verification)
 
 DEFAULT_N_VECTORS = 256
 DEFAULT_SIM_BUDGET_S = 300.0
@@ -534,12 +535,12 @@ def run_python_check(files_dir: Path, check: Dict[str, Any], design_py: Path, wo
 
 def run_sim_contract(d: DesignDB, spec_key: str, design_v: Path, workdir: Path, *,
                      design_py: Optional[Path]) -> Dict[str, Any]:
-    """The gate of a simulation contract slot (`method: testbench`): the slot's testbench is the oracle. Its frozen
-    defaults, every testbench check (must pass, a numeric limit held), then every python check on the design file.
-    Returns the evidence: {"testbench": the metrics.json block, "worst_cycles": {"value": the longest run observed
+    """The gate of a simulation contract slot (method `sim`, spec `contract`): the slot's testbench is the oracle. Its
+    frozen defaults, every testbench check (must pass, a numeric limit held), then every python check on the design
+    file. Returns the evidence: {"testbench": the metrics.json block, "worst_cycles": {"value": the longest run observed
     over the testbench runs, "kind": "observed"}}; raises VerificationFailed."""
     slot = d.slot_dir(spec_key)
-    verification = d.read_json(slot / "verification.json", {})
+    verification = read_verification(d, spec_key, {})
     budget = float(verification.get("sim_budget_s", DEFAULT_CONTRACT_SIM_BUDGET_S))
     block = run_testbench(slot, design_v, workdir, checks=verification.get("testbench_checks") or [], declared={},
                           err=VerificationFailed, what="the design", budget_s=budget)
@@ -575,7 +576,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     net = info["netlist"]
     golden_verilog, _ports, key = golden_and_key(net, src["slot_params"])
     d = DesignDB.open(db)
-    existing = d.read_json(d.slot_dir(key) / "verification.json", None)
+    existing = read_verification(d, key)
     if existing is not None and existing.get("method", "cec") != "cec":
         raise DesignDBError(f"slot {key[:12]}… already has a frozen verification (immutable)")
     text = {n: p.read_text() for n, p in src["paths"].items()}
@@ -591,7 +592,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
             if not r["pass"]:
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
-    verification = {"schema": 1, "method": "testbench", "objective": src["objective"],
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "contract", "objective": src["objective"],
                     **({} if src["objective_constants"] is None else
                        {"objective_constants": src["objective_constants"]}),
                     **({} if src["delay_limit"] is None else {"delay_limit": src["delay_limit"]}),
@@ -645,7 +646,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     spec = d.read_json(slot / "spec.json", None)
     if spec is None:
         raise DesignDBError(f"unknown slot {spec_key[:12]}… — register it first")
-    existing = d.read_json(slot / "verification.json", None)
+    existing = read_verification(d, spec_key)
     if existing is not None and existing.get("method", "cec") != "cec":
         raise DesignDBError("this slot's sim verification is already frozen (immutable — a "
                             "re-freeze would change the oracle admitted designs were checked "
@@ -686,7 +687,8 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
     for f in (slot / "tb.sv", slot / "vectors.dat"):                # frozen = read-only
         f.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
-    verification = {"schema": 1, "method": "sim", "stimulus": "authored" if authored else "auto",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "golden",
+                    "stimulus": "authored" if authored else "auto",
                     "author": author, "n_vectors": len(vectors),
                     "seed": None if authored else seed, "sim_budget_s": sim_budget_s,
                     "sequential": sequential, "frozen": now_ts()}
@@ -703,8 +705,7 @@ def run_frozen_tb(spec_key: str, candidate_v: Path, workdir: Path, *,
     if not tb.exists() or not vectors.exists():
         raise VerificationError("slot has no frozen sim verification artifacts (tb.sv/vectors.dat)")
     budget = float(budget_s) if budget_s is not None else \
-        float((d.read_json(slot / "verification.json", {}) or {}).get("sim_budget_s",
-                                                                      DEFAULT_SIM_BUDGET_S))
+        float(read_verification(d, spec_key, {}).get("sim_budget_s", DEFAULT_SIM_BUDGET_S))
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(vectors, workdir / "vectors.dat")

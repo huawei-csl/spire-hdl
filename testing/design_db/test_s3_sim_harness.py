@@ -61,12 +61,12 @@ def test_comb_switch_to_sim_and_gate(db):
     """Combinational slot: explicit CEC→sim switch; the gate then checks via the frozen trace."""
     key = register_slot(Adder(), name="adder8")
     ver = freeze_sim_verification(key, n_vectors=64, seed=1)
-    assert ver["stimulus"] == "auto" and ver["method"] == "sim" and ver["author"] == "auto"
+    assert ver["stimulus"] == "auto" and (ver["method"], ver["spec"]) == ("sim", "golden") and ver["author"] == "auto"
     slot = _slot(db, key)
     assert (slot / "tb.sv").exists() and (slot / "vectors.dat").exists()
     res = insert_design(key, EQUIV_V, source="test")
     prov = json.loads((slot / "designs" / res.design_id / "provenance.json").read_text())
-    assert prov["verification"]["method"] == "sim"
+    assert (prov["verification"]["method"], prov["verification"]["spec"]) == ("sim", "golden")
     with pytest.raises(VerificationFailed, match="vector mismatches"):
         insert_design(key, WRONG_V, source="test")
 

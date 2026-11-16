@@ -170,7 +170,8 @@ def test_contract_slot_from_a_folder(tmp_path):
     assert all((slot / n).read_text() == t for n, t in COPIED.items())
     assert (slot / 'starting_point.py').read_text() == design_text('golden')
     v = json.loads((slot / 'verification.json').read_text())
-    assert v['method'] == 'lean' and v['state_addressing'] is False and v['source']['folder'] == str(folder.resolve())
+    assert (v['method'], v['spec']) == ('lean', 'contract')                 # a proof, against the contract
+    assert v['state_addressing'] is False and v['source']['folder'] == str(folder.resolve())
     assert set(v['source']['files_sha']) == set(COPIED) and v['golden_proof_sha']
     assert v['statement'] == 'Spec.Correct <Circuit>.machine'             # the default shape
     assert v['objective'] is None and v['keep_registers'] is False

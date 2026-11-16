@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import (VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, TestbenchDisagrees,
-                                    VerificationFailed)
+                                    VerificationFailed, is_contract, read_verification)
 
 DEFAULT_LAKE_BUDGET_S = 600.0
 FROZEN = ("SpireSemantics.lean", "Structured.lean", "Interface.lean", "GoldenCircuit.lean", "Spec.lean")
@@ -246,7 +246,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         _build(work, ("Spec", "Structured"), lake_budget_s, DesignDBError, "frozen Lean files do not compile")
         compiled = {} if dry_run else _compiled(work)
-    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean", "spec": "golden",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]), "structured_sha": _sha(files["Structured.lean"]),
@@ -332,8 +332,8 @@ def contract_testbench(d: DesignDB, spec_key: str, design_v: Path, workdir: Path
     `err` VerificationFailed."""
     from spire.design_db.verify_sim import run_testbench
     slot = d.slot_dir(spec_key)
-    verification = d.read_json(slot / "verification.json", {})
-    if not verification.get("source") or not (slot / "tb.sv").exists():
+    verification = read_verification(d, spec_key, {})
+    if not is_contract(verification) or not (slot / "tb.sv").exists():
         return None
     return run_testbench(slot, design_v, workdir, checks=verification.get("testbench_checks") or [],
                          declared=declared, err=err, what=what)
@@ -381,7 +381,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     net = info["netlist"]
     golden_verilog, ports, key = golden_and_key(net, src["slot_params"])
     d = DesignDB.open(db)
-    existing = d.read_json(d.slot_dir(key) / "verification.json", None)
+    existing = read_verification(d, key)
     if existing is not None and existing.get("method", "cec") != "cec":
         raise DesignDBError(f"slot {key[:12]}… already has a frozen verification (immutable)")
     clk, rst = getattr(net, "clk", None), getattr(net, "rst", None)
@@ -415,7 +415,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         from spire.design_db.verify_sim import run_testbench
         run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
                       what="the starting point", budget_s=None)
-    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean",
+    verification = {"schema": VERIFICATION_SCHEMA, "method": "lean", "spec": "contract",
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]),
@@ -528,7 +528,7 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
                                              rename_pre_translation)
     d = DesignDB.open(db)
     slot_dir, spec = _slot(d, spec_key)
-    verification = d.read_json(slot_dir / "verification.json", {})
+    verification = read_verification(d, spec_key, {})
     addressed = bool(verification.get("state_addressing"))         # contract slots: stateBits, flipBit
     ctx = _context(d, spec_key)
     circuit_mod, proof_mod = design_modules(hash10)

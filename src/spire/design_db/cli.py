@@ -15,7 +15,7 @@ from typing import Any, Optional
 
 from spire.design_db.select import OBJECTIVES
 from spire.design_db.store import DB_ENV, DesignDB, DesignDBError, fmt_ts_local, resolve_db_root
-from spire.design_db.verify import VerificationError
+from spire.design_db.verify import VerificationError, read_verification
 
 
 def _open(db_arg: Optional[str], *, create: bool = False) -> DesignDB:
@@ -86,7 +86,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
     out = {
         "spec_key": key,
         "spec": d.read_json(slot / "spec.json"),
-        "verification": d.read_json(slot / "verification.json"),
+        "verification": read_verification(d, key),              # in the current form (method, spec)
         "designs": designs,
     }
     if args.pareto:
@@ -274,7 +274,7 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         return 0
     if args.author is not None and mode not in ("stimulus", "lean"):
         raise DesignDBError("--author only applies to --stimulus and --lean freezes")
-    existing = d.read_json(slot / "verification.json", None)
+    existing = read_verification(d, key)
     if mode in ("lean", "lean-sat"):
         if existing is not None and existing.get("method", "cec") != "cec" and not args.check:
             raise DesignDBError("slot already has a frozen verification (immutable); --check still dry-runs")
@@ -290,7 +290,7 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
                                 "options: --auto | --stimulus <file>")
         if existing is not None and existing.get("method", "cec") != "cec":
             raise DesignDBError("slot has a frozen verification (immutable) — CEC cannot replace it")
-        verification = {"schema": VERIFICATION_SCHEMA, "method": "cec",
+        verification = {"schema": VERIFICATION_SCHEMA, "method": "cec", "spec": "golden",
                         "budget_s": args.budget if args.budget is not None
                         else DEFAULT_CEC_BUDGET_S}
         d.write_json(slot / "verification.json", verification)

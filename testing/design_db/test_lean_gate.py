@@ -116,7 +116,7 @@ def test_freeze_dry_run_writes_nothing(env):
 def test_freeze_lean_oracle_needs_no_author_and_no_proof(env):
     v = freeze_lean_verification(env['key'], author='agent:x', db=env['db'])
     lean = slot_dir(env) / 'lean'
-    assert v['method'] == 'lean'
+    assert (v['method'], v['spec']) == ('lean', 'golden')
     assert {p.name for p in lean.iterdir()} == {'SpireSemantics.lean', 'Structured.lean', 'Interface.lean',
                                                 'GoldenCircuit.lean', 'Spec.lean', 'specs', 'build'}
     assert (lean / 'build' / 'lib' / 'lean' / 'Spec.olean').exists()                 # kept as compiled, for the gate
