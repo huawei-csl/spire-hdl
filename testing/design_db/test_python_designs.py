@@ -113,6 +113,24 @@ def test_py_insert_multifile_closure(db, tmp_path):
     assert prov["python_source"]["local_modules"] == ["cs_helper.py"]
 
 
+def test_py_insert_refuses_helper_named_like_a_python_module(db, tmp_path, monkeypatch):
+    """A helper beside the design with the name of a standard or installed module is refused at insert, with the
+    rename in the message; the same helper under its own name is no such module, also from the design's folder."""
+    from spire.design_db.insert import shadows_installed_module
+    key = register_slot(Adder(), name="adder8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "cs_entry.py").write_text(MULTIFILE_ENTRY.replace("cs_helper", "sched"))
+    (proj / "sched.py").write_text(MULTIFILE_HELPER)
+    with pytest.raises(DesignDBError, match=r"'sched\.py' has the name of a standard or installed Python module"):
+        insert_design(key, proj / "cs_entry.py", source="human")
+    assert shadows_installed_module("sched") and shadows_installed_module("pytest")
+    (proj / "cs_helper.py").write_text(MULTIFILE_HELPER)
+    monkeypatch.chdir(proj)
+    monkeypatch.syspath_prepend(str(proj))
+    assert not shadows_installed_module("cs_helper", proj)
+
+
 def test_py_verify_advisory_and_cli(db, tmp_path, capsys):
     key = register_slot(Adder(), name="adder8")
     cand = tmp_path / "cs_adder.py"

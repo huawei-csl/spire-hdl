@@ -104,6 +104,29 @@ def _local_import_closure(entry: Path) -> Dict[str, Path]:
     return closure
 
 
+def shadows_installed_module(name: str, beside: Optional[Path] = None) -> bool:
+    """Whether a design's helper module `name` carries the name of a standard-library or installed module. Such a
+    helper resolves only by accident of load order, so a design with one is refused: at insert, while its author can
+    still rename the file, and by a promoting judge. Probed with the name out of `sys.modules` and without `beside`
+    (the design's directory) on the path: neither the helper itself nor an earlier design's helper of that name, loaded
+    in this process, reads as installed."""
+    import importlib.util
+    if name in sys.stdlib_module_names:
+        return True
+    here = Path(beside).resolve() if beside is not None else None
+    loaded, path = sys.modules.pop(name, None), sys.path[:]
+    try:
+        if here is not None:
+            sys.path[:] = [p for p in path if Path(p or ".").resolve() != here]
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+    finally:
+        sys.path[:] = path
+        if loaded is not None:
+            sys.modules[name] = loaded
+
+
 def _pre_translate(net, ports, state_addressing: bool = False) -> None:
     """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the netlist
     for `run_lean_gate`. Emission runs a structural CSE that merges identical slices across folds (a constant second-
@@ -198,6 +221,11 @@ def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing:
     if isinstance(design, (str, Path)) and "\n" not in str(design) \
             and str(design).endswith(".py"):
         target, info = _elaborate_python(Path(design), tdir, lean_ports, state_addressing)
+        for rel in sorted(info["closure"]):              # the helper modules beside the design, see the function
+            name = Path(rel).parts[0].removesuffix(".py")
+            if shadows_installed_module(name, Path(design).resolve().parent):
+                raise DesignDBError(f"helper module {rel!r} has the name of a standard or installed Python module "
+                                    f"({name!r}): rename the file and its import, e.g. to {name}_lib")
         return target, info, info.pop("netlist")
     net = None
     if hasattr(design, "_ports") or hasattr(design, "to_netlist"):
