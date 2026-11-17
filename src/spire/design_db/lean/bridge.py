@@ -112,6 +112,21 @@ def final_statement(circuit_module: str, *, sequential: bool, spec_module: str =
     return f"{spec_module}.Correct {circuit_module}.{'machine' if sequential else 'eval'}"
 
 
+def has_no_reset(netlist) -> bool:
+    """True iff the netlist has registers without reset (Register(..., reset=False))."""
+    return any(r._no_reset for r in registers(netlist))
+
+
+def quantify_no_reset(statement: str, circuit_module: str) -> str:
+    """The statement for a design with registers without reset: it must hold for every start value `u` of those
+    registers, so `<C>.machine` becomes `(<C>.machineFrom u)` under `∀ u : <C>.Unreset`."""
+    pattern = rf'\b{re.escape(circuit_module)}\.machine\b'
+    if not re.search(pattern, statement):
+        raise ValueError(f'statement {statement!r} does not name {circuit_module}.machine')
+    return (f'∀ u : {circuit_module}.Unreset, '
+            + re.sub(pattern, lambda _: f'({circuit_module}.machineFrom u)', statement))
+
+
 def layer_statement(name: str, *, sequential: bool, spec_module: str = 'Spec', interface_module: str = 'Interface') -> str:
     """What a spec layer proof must prove."""
     if sequential:
@@ -389,6 +404,16 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
         return '\n'.join(head + pre + ['def eval (i : Inputs) : Outputs :=', *lets, '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
     rn = v.reg_names; st = [(rn[id(r)], r) for r in regs]
     init = lambda r: v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
+    # registers without reset: their values after reset are unknown, so the start state takes them as a parameter
+    # `u : Unreset` and the gate's statement holds for every `u` (quantify_no_reset); no `init`/`machine` then
+    nr = [(n, r) for n, r in st if r._no_reset]
+    start = ['def init : State :=', '  {', *fields(st, init), '  }', ''] if not nr else [
+        '/-- The registers without reset: their values after reset are unknown. -/', 'structure Unreset where',
+        *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in nr], '',
+        'def initFrom (u : Unreset) : State :=', '  {',
+        *fields(st, lambda r: f'u.{rn[id(r)]}' if r._no_reset else init(r)), '  }', '']
+    machine = ('def machine : Machine Inputs Outputs State := ⟨init, next, out⟩' if not nr else
+               'def machineFrom (u : Unreset) : Machine Inputs Outputs State := ⟨initFrom u, next, out⟩')
     # each def gets its own let-prelude from its own roots (_shared_lets resets v.bound + the cache)
     next_lets = _shared_lets([r._driver for r in regs], v, reserved)
     next_body = [f"    {n} := {v._fit(r._driver, r.typ.width)}{',' if ix + 1 < len(st) else ''}" for ix, (n, r) in enumerate(st)]
@@ -396,10 +421,10 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
     return '\n'.join(head + [
         '@[ext] structure State where', *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in st], '',
         *(_state_addressing(st) if options.state_addressing else []),
-        'def init : State :=', '  {', *fields(st, init), '  }', '', *pre,
+        *start, *pre,
         'def next (s : State) (i : Inputs) : State :=', *next_lets, '  {', *next_body, '  }', '',
         'def out (s : State) (i : Inputs) : Outputs :=', *out_lets, '  {', *fields(outs, v.visit), '  }', '',
-        'def machine : Machine Inputs Outputs State := ⟨init, next, out⟩', '', f'end {options.namespace}', ''])
+        machine, '', f'end {options.namespace}', ''])
 
 
 def _all_exprs(netlist):

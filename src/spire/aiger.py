@@ -42,6 +42,7 @@ class _AIG:
         self.next_var: int = 1  # AIGER variable indices start at 1
         self.inputs: List[int] = []  # list of even literals (2*var)
         self.latches: List[Tuple[int, int]] = []  # (curr_even_lit, next_lit)
+        self.uninit: set = set()  # curr literals of latches without a start value (registers without reset)
         self.outputs: List[int] = []  # general literals
         self.ands: List[Tuple[int, int, int]] = []  # (lhs_even_lit, rhs_lit0, rhs_lit1)
 
@@ -547,7 +548,8 @@ class AigerExporter:
     - Supports: Const, Signal (input/output/wire/reg), Op1(~), Op2(& | ^ + - * << >> == != < <= > >=),
                 Ternary (mux), Concat, Slice, Resize.
     - Registers become AIGER latches; async reset is encoded in next-state as ITE(rst, init, next).
-      (Per AIGER v20071012, latches _initialize to 0_.)
+      (Per AIGER v20071012, latches _initialize to 0_.) A register without reset has no ITE and is written as an
+      uninitialized latch (AIGER 1.9: the latch's own literal as its reset value).
     """
 
     def __init__(self, module: Any):
@@ -620,7 +622,9 @@ class AigerExporter:
             next_bits = self._fit_bits(next_bits, s.typ.width, signed=getattr(s.typ, "signed", False))
 
             # build ITE(rst, init, next) if reset present
-            if rst_lit is not None:
+            if s._no_reset:
+                self.aig.uninit.update(self._bits_of_signal(s))
+            elif rst_lit is not None:
                 if s._init is not None:
                     init_bits = self._eval_expr_bits(s._init)
                     init_bits = self._fit_bits(init_bits, s.typ.width, signed=getattr(s._init.typ, "signed", False))
@@ -711,7 +715,7 @@ class AigerExporter:
 
         # inputs, latches, outputs
         lines.extend(str(l) for l in self.aig.inputs)
-        lines.extend(f"{l} {n}" for (l, n) in self.aig.latches)
+        lines.extend(f"{l} {n} {l}" if l in self.aig.uninit else f"{l} {n}" for (l, n) in self.aig.latches)
         lines.extend(str(o) for o in self.aig.outputs)
 
         # AND gates

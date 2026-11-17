@@ -143,6 +143,45 @@ end {proof}
 '''
 
 
+# The golden MAC with its accumulator in a register without reset: clear makes y = 0 whatever the register held, so
+# the contract holds for every start value.
+NO_RESET = '''from spire import Bool, Component, IORecord, Input, Output, Register, SInt
+from spire.expr import mux
+
+
+class NoReset(Component):
+    def __init__(self):
+        self.io = IORecord(a=Input(SInt(8)), b=Input(SInt(8)), en=Input(Bool()), clear=Input(Bool()),
+                           y=Output(SInt(24)))
+        self.elaborate()
+
+    def elaborate(self):
+        acc = Register(SInt(24), name="acc", reset=False)
+        acc <<= mux(self.io.clear, 0, mux(self.io.en, acc + self.io.a * self.io.b, acc))
+        self.io.y <<= acc
+
+
+def build():
+    return NoReset().to_netlist("mac", with_clock=True, with_reset=True)
+'''
+
+
+def no_reset_proof(circuit: str, proof: str) -> str:
+    """The contract for every start value `u` of the registers without reset."""
+    return f'''import {circuit}
+import Spec
+import Std.Tactic.BVDecide
+open SpireSemantics Interface
+namespace {proof}
+theorem implements : ∀ u : {circuit}.Unreset, Spec.Correct ({circuit}.machineFrom u) := by
+  intro u s i j h
+  simp only [{circuit}.machineFrom, {circuit}.out, {circuit}.next]
+  spire_unfold
+  bv_decide
+end {proof}
+'''
+
+
 def slots(db: Path) -> list:
     return sorted(p.parent for p in (Path(db) / 'v1').glob('*/verification.json'))
 
@@ -416,3 +455,24 @@ def test_a_proven_design_that_fails_the_testbench_is_rejected(tmp_path):
     with pytest.raises(DesignDBError, match="the starting point fails the slot's testbench check 'adversary'"):
         freeze_lean_contract(make_folder(tmp_path / 'tight', checks=tight), db=tmp_path / 'db2')
     assert slots(tmp_path / 'db2') == []
+
+
+def test_a_register_without_reset_is_proved_for_every_start_value(tmp_path):
+    """`Register(..., reset=False)`: the gate asks for the contract under `∀ u : <C>.Unreset` (the start value of
+    those registers), a proof of the plain `machine` statement does not check, and the testbench starts them random."""
+    v = freeze_lean_contract(make_folder(tmp_path / 'mac_clear'), db=tmp_path / 'db')
+    key, slot = v['spec_key'], DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
+    design = tmp_path / 'no_reset.py'; design.write_text(NO_RESET)
+    with pytest.raises(VerificationFailed, match=r'∀ u : (D[0-9a-f]{10}_Circuit)\.Unreset, Spec\.Correct '
+                                                 r'\(\1\.machineFrom u\)') as e:
+        check_design(key, design, workdir=tmp_path / 'ws', db=tmp_path / 'db')
+    circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+    with pytest.raises(ProofFailed):                                        # there is no `machine` to prove it of
+        insert_design(key, design, source='agent:rtl-lean-proof', proof=candidate_proof(circuit, proof),
+                      db=tmp_path / 'db')
+    r = insert_design(key, design, source='agent:rtl-lean-proof', proof=no_reset_proof(circuit, proof),
+                      db=tmp_path / 'db')
+    assert provenance(slot, r.design_id)['statement'] == \
+        f'∀ u : {circuit}.Unreset, Spec.Correct ({circuit}.machineFrom u)'
+    assert (slot / 'designs' / r.design_id / 'design.v').read_text().count('SPIRE_RANDOM_INIT') == 1
+    assert metrics(slot, r.design_id)['testbench']['cycles'] == 30           # passes from a random start

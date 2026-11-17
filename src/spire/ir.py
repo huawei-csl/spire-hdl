@@ -295,30 +295,38 @@ class Netlist:
                 rhs = fit_width(s._driver, s.typ).to_verilog()
                 lines.append(f"  assign {s.name} = {rhs};")
 
-        # Sequential logic for normal regs.
+        # Sequential logic for normal regs. Registers without reset (Register(..., reset=False)) get a clock-only
+        # block, and in simulation with SPIRE_RANDOM_INIT defined a random start value.
         lines.append("// Sequential logic")
         emit_regs = [r for r in regs if not r._no_emit_drive]
         if emit_regs:
             if self.clk is None:
                 raise ValueError(f"module '{self.name}' contains registers but was built with "
                                  f"with_clock=False; registers need the global clock")
-            sens = f"posedge {self.clk.name}"
-            if self.with_reset:
-                sens += f" or posedge {self.rst.name}"
-            lines.append(f"  always @({sens}) begin")
-            if self.with_reset:
+            reset_regs = [r for r in emit_regs if self.with_reset and not r._no_reset]
+            plain_regs = [r for r in emit_regs if not self.with_reset or r._no_reset]
+            if reset_regs:
+                lines.append(f"  always @(posedge {self.clk.name} or posedge {self.rst.name}) begin")
                 lines.append(f"    if ({self.rst.name}) begin")
-                for r in emit_regs:
+                for r in reset_regs:
                     init = r._init.to_verilog() if r._init is not None else f"{r.typ.width}'d0"
                     lines.append(f"      {r.name} <= {init};")
                 lines.append("    end else begin")
-                for r in emit_regs:
+                for r in reset_regs:
                     lines.append(f"      {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
                 lines.append("    end")
-            else:
-                for r in emit_regs:
+                lines.append("  end")
+            if plain_regs:
+                lines.append(f"  always @(posedge {self.clk.name}) begin")
+                for r in plain_regs:
                     lines.append(f"    {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
-            lines.append("  end")
+                lines.append("  end")
+            random_start = [r for r in emit_regs if r._no_reset]
+            if random_start:
+                lines += ["`ifdef SPIRE_RANDOM_INIT", "  // verilator lint_off WIDTHTRUNC", "  initial begin"]
+                lines += [f"    {r.name} = {{{', '.join(['$urandom'] * ((r.typ.width + 31) // 32))}}};"
+                          for r in random_start]
+                lines += ["  end", "  // verilator lint_on WIDTHTRUNC", "`endif"]
 
         # Custom Verilog blocks (one per Component that provides `custom_verilog`).
         if custom_blocks:

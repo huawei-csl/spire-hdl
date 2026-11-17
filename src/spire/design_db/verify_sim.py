@@ -39,7 +39,8 @@ from spire.design_db.verify import (VERIFICATION_SCHEMA, TestbenchDisagrees, Ver
 DEFAULT_N_VECTORS = 256
 DEFAULT_SIM_BUDGET_S = 300.0
 EXHAUSTIVE_BITS = 12
-_VL_FLAGS = ["--sv", "-Wno-fatal", "-Wno-lint"]
+_RANDOM_INIT = "-DSPIRE_RANDOM_INIT"       # registers without reset start with random values (Register(reset=False))
+_VL_FLAGS = ["--sv", "-Wno-fatal", "-Wno-lint", _RANDOM_INIT]
 
 
 class SimTimeout(VerificationError):
@@ -263,7 +264,7 @@ def _parse_summary(out: str) -> Tuple[int, int, bool]:
 
 # The vanilla RTLScout flow's Verilator flags (rtlscout/correctness.py): the same cycle counts as in the agent image.
 _TB_FLAGS = ["--sv", "-Wall", "-Wno-DECLFILENAME", "-Wno-WIDTHEXPAND", "-Wno-UNUSEDSIGNAL", "--Wno-EOFNEWLINE",
-             "-Wno-BLKSEQ", "-Wno-fatal", "--timescale", "1ns/10ps"]
+             "-Wno-BLKSEQ", "-Wno-fatal", "--timescale", "1ns/10ps", _RANDOM_INIT]
 TB_PARAM = re.compile(r"-G[A-Za-z_][A-Za-z0-9_]*=[0-9]+")          # the only arguments a check may pass
 _TB_COUNT = re.compile(r"^TB_(CYCLES|READS|WRITES) total=(\d+)", re.M)
 _TB_RUNSTATS = re.compile(r"^TB_RUNSTATS runs=(\d+) mean=([0-9.]+) max=(\d+)", re.M)

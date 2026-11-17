@@ -198,7 +198,9 @@ def golden_lean_capture(netlist, ports, clock: Optional[Dict[str, Any]] = None, 
     cover it (the slot then cannot be Lean-gated). Clock/reset ports are not part of the model.
     `state_addressing` adds `stateBits` / `flipBit` (a contract freeze whose folder asks for them)."""
     from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes, data_ports,
-                                             is_sequential, netlist_to_lean)
+                                             has_no_reset, is_sequential, netlist_to_lean)
+    if has_no_reset(netlist):              # a golden defines the reset state: every register of it must reset
+        return None
     try:
         circuit = netlist_to_lean(netlist, options=LeanExportOptions(namespace="GoldenCircuit", source_name="golden",
                                                                      ports=data_ports(ports, clock),
@@ -518,8 +520,8 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     declared values (design.py), filled into a contract slot's statement shape. Returns
     {files, axioms, log, depends_on, statement, declared}; raises ProofFailed / ProofRejected / VerificationFailed."""
     from spire.design_db.lean.bridge import (FINAL_THEOREM, InterfaceMismatch, LeanExportOptions, data_ports, design_modules,
-                                             final_statement, is_sequential, lean_imports, netlist_to_lean,
-                                             rename_pre_translation)
+                                             final_statement, has_no_reset, is_sequential, lean_imports,
+                                             netlist_to_lean, quantify_no_reset, rename_pre_translation)
     d = DesignDB.open(db)
     slot_dir, spec = _slot(d, spec_key)
     verification = read_verification(d, spec_key, {})
@@ -539,6 +541,8 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     shape = verification.get("statement")                           # contract slots: the frozen shape
     statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
         final_statement(circuit_mod, sequential=_sequential(spec))
+    if has_no_reset(netlist):                                       # for every start value of those registers
+        statement = quantify_no_reset(statement, circuit_mod)
     declared = {n: (constants or {})[n] for n in shape_constants(shape)} if shape else None   # contract slots only
     files = {f"{circuit_mod}.lean": circuit}
     if auto:
