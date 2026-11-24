@@ -150,6 +150,14 @@ def is_contract(record: Optional[Dict[str, Any]]) -> bool:
     return (current_record(record) or {}).get("spec") == "contract"
 
 
+def starting_point_admitted(record: Optional[Dict[str, Any]]) -> bool:
+    """False for a contract slot that was frozen with a starting point that does not meet its contract (the
+    folder's `starting_point_admitted: false`, recorded as `starting_point.admitted`). Such a starting point gives
+    the slot its key, ports and files, but it is not a design of the slot: it is never seeded, and the slot holds
+    no design until one is admitted through the gate. True for every other record."""
+    return ((current_record(record) or {}).get("starting_point") or {}).get("admitted", True) is not False
+
+
 # --- Tier-0 CEC -----------------------------------------------------------------------------
 
 

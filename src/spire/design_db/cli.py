@@ -331,8 +331,11 @@ def _set_verification_from(args: argparse.Namespace) -> int:
 
 
 def _print_frozen(args: argparse.Namespace, key: str, verification: dict) -> int:
-    """Common tail of set-verification: seed the golden (all tiers, unless --no-seed or a dry run), print."""
-    if not args.check and not args.no_seed and not verification.get("dry_run"):
+    """Common tail of set-verification: seed the golden (all tiers, unless --no-seed, a dry run, or a contract
+    folder whose starting point is not admitted), print."""
+    from spire.design_db.verify import starting_point_admitted
+    if (not args.check and not args.no_seed and not verification.get("dry_run")
+            and starting_point_admitted(verification)):
         import contextlib, io
         from spire.design_db.insert import seed_original
         with contextlib.redirect_stdout(io.StringIO()):

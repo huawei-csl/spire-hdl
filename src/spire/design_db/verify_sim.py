@@ -414,6 +414,17 @@ def folder_slot_params(meta: Dict[str, Any], where: Path) -> Dict[str, Any]:
         raise DesignDBError(str(exc)) from None
 
 
+def folder_starting_point_admitted(meta: Dict[str, Any], where: Path) -> bool:
+    """`starting_point_admitted` of a folder's metadata (top level, default true; one slot, whichever arm freezes
+    it). False: the starting point does not meet the contract. It gives the slot its key, ports and files as
+    always, but the freeze does not judge it (its delay and its testbench runs are recorded, not required to pass),
+    it is not seeded, and the slot starts without a design. The contract every candidate is held to is the same."""
+    admitted = meta.get("starting_point_admitted", True)
+    if not isinstance(admitted, bool):
+        raise DesignDBError(f"{where}: starting_point_admitted must be true or false, got {admitted!r}")
+    return admitted
+
+
 def slot_delay_limit(limit: Any, where: Path, arm: str = "lean") -> Optional[float]:
     """Validate `<arm>.delay_limit` of a folder's metadata: the largest delay a design of the slot may have, as the
     gate measures it (`insert.gate_delay`), or None."""
@@ -498,6 +509,24 @@ def run_testbench(tb_dir: Path, design_v: Path, workdir: Path, *, checks: Sequen
     return block
 
 
+def observe_testbench(tb_dir: Path, design_v: Path, workdir: Path, *, checks: Sequence[Dict[str, Any]],
+                      budget_s: Optional[float] = None) -> Dict[str, Any]:
+    """The contract testbench on a starting point that is not judged (`starting_point_admitted: false`): the frozen
+    defaults and every check are run and what they give is returned for the freeze record; nothing has to pass, and
+    a named limit (`<NAME>`) has no value here. A testbench that does not build with the starting point, or that
+    crashes, still raises (`run_contract_tb`): the slot's later designs could not be judged either. Returns
+    {pass, cycles_max, checks: {name: {args, pass, cycles_max, limit (a numeric one)}}}."""
+    budget = budget_s if budget_s is not None else DEFAULT_SIM_BUDGET_S
+    base = run_contract_tb(tb_dir, design_v, workdir / "tb", budget_s=budget)
+    out: Dict[str, Any] = {"pass": base["pass"], "cycles_max": base["cycles_max"], "checks": {}}
+    for c in checks:
+        r = run_contract_tb(tb_dir, design_v, workdir / f"tb_{c['name']}", args=c["args"], budget_s=budget)
+        limit = c.get("max_cycles")
+        out["checks"][c["name"]] = {"args": c["args"], "pass": r["pass"], "cycles_max": r["cycles_max"],
+                                    **({"limit": limit} if isinstance(limit, int) else {})}
+    return out
+
+
 # --- contract slots, simulation arm: the folder's own testbench is the oracle -------------------
 
 SIM_CONTRACT_FILES = ("description.md", "tb.sv", "vectors.dat")    # copied from the folder to the slot
@@ -541,8 +570,9 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
       `sim.testbench_checks` (optional, extra testbench runs with `-G` overrides that must pass, a numeric
       `max_cycles` held; their longest runs count for the observed worst case) and `sim.python_checks` (optional,
       scripts run on the design file in Spire's simulator, e.g. C3's upsets); `slot_params` (optional, top level:
-      the slot's parameters, part of its key) and `rtlscout_metric` (optional, top level: area and delay are
-      measured by an RTLScout cost, `slot_rtlscout_metric`);
+      the slot's parameters, part of its key), `rtlscout_metric` (optional, top level: area and delay are
+      measured by an RTLScout cost, `slot_rtlscout_metric`) and `starting_point_admitted` (optional, top level,
+      default true: `folder_starting_point_admitted`);
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat` and the python checks' files, copied into the slot."""
     folder = Path(folder).resolve()
@@ -563,6 +593,7 @@ def read_sim_folder(folder: str | Path) -> Dict[str, Any]:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     return {"folder": folder, **folder_cost_settings(meta, "sim", meta_path),
             "slot_params": folder_slot_params(meta, meta_path),
+            "starting_point_admitted": folder_starting_point_admitted(meta, meta_path),
             "checks": checks, "python_checks": python_checks(sim.get("python_checks") or [], folder, meta_path),
             "paths": paths, "metadata_sha": hashlib.sha256(meta_path.read_bytes()).hexdigest()}
 
@@ -630,7 +661,11 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     see `read_sim_folder` for what is read): the starting point becomes the golden and must pass the folder's
     testbench and checks, and keep the folder's delay limit if it has one; every later design is judged by them
     alone. Everything is checked before anything is written: on failure, or with `dry_run`, the DB is unchanged.
-    Returns the verification record plus `spec_key`; the caller seeds the golden."""
+    Returns the verification record plus `spec_key`; the caller seeds the golden.
+
+    With the folder's `starting_point_admitted: false` the starting point is not judged: its delay, its testbench
+    runs and the python checks are run and recorded (`starting_point` in the record), none has to pass, and the
+    caller does not seed it."""
     from spire.design_db.insert import _elaborate_python, check_delay_limit
     from spire.design_db.keys import golden_and_key
     from spire.design_db.store import register_slot
@@ -647,16 +682,26 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     harness = {f: (src["folder"] / f).read_text() for c in src["python_checks"] for f in c["files"]}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_simfrz_") as td:
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
-        check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point")
-        run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared={}, err=DesignDBError,
-                      what="the starting point", budget_s=sim_budget_s)
+        admitted = src["starting_point_admitted"]
+        delay = check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point",
+                                  enforce=admitted)
+        if admitted:
+            run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared={}, err=DesignDBError,
+                          what="the starting point", budget_s=sim_budget_s)
+        else:
+            observed = observe_testbench(src["folder"], golden_v, Path(td), checks=src["checks"],
+                                         budget_s=sim_budget_s)
         for c in src["python_checks"]:
             r = run_python_check(src["folder"], c, src["paths"]["starting_point.py"], Path(td) / f"py_{c['name']}",
                                  budget_s=sim_budget_s)
-            if not r["pass"]:
+            if not admitted:
+                observed["checks"][c["name"]] = {"script": c["script"], "pass": r["pass"]}
+            elif not r["pass"]:
                 raise DesignDBError(f"the starting point fails the slot's check {c['name']!r}:\n{r['log']}")
     sha = lambda t: hashlib.sha256(t.encode("utf-8")).hexdigest()
     verification = {"schema": VERIFICATION_SCHEMA, "method": "sim", "spec": "contract", **settings_entries(src),
+                    **({} if admitted else {"starting_point": {"admitted": False, "delay": delay,
+                                                               "testbench": observed}}),
                     **({"slot_params": src["slot_params"]} if src["slot_params"] else {}),
                     "testbench_checks": src["checks"], "python_checks": src["python_checks"],
                     "sim_budget_s": float(sim_budget_s),

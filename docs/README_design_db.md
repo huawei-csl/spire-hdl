@@ -312,6 +312,10 @@ original if the original is present and eligible.
 Seeding is idempotent through structural dedup. It is not automatic during registration because
 registration must stay cost-free; fillers are expected to seed before generating.
 
+A contract slot frozen with `"starting_point_admitted": false` (`README_lean_gate.md`) is never seeded: its starting
+point does not meet the contract, `set-verification` skips the seed, `seed` refuses, and the slot holds no design
+until one is admitted through the gate.
+
 ## Component-level slots: `VerifiedComponent` and `build_context`
 
 `@from_design_db` works on a function. `VerifiedComponent` is the same idea at the class level, with the roles made

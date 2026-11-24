@@ -29,13 +29,15 @@ SYSTEM = {'bound': 100, 'slope': 3, 'cap': 20, 'area': {'aig': 1000}}          #
 
 def make_folder(root: Path, *, checks: list | None = ADVERSARY, python: list | None = CLEAR,
                 objective: str | None = 'warp', extra: dict | None = None, params: dict | None = None,
-                metric: dict | None = None) -> Path:
-    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the simulation freeze reads."""
+                metric: dict | None = None, admitted: object = None) -> Path:
+    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the simulation freeze reads. `admitted`:
+    the folder's `starting_point_admitted` (None: not set)."""
     (root / 'context').mkdir(parents=True)
     sim = {k: v for k, v in (('objective', objective), ('testbench_checks', checks), ('python_checks', python))
            if v is not None}
     meta = {'name': root.name, 'sim': {**sim, **(extra or {})}, **({} if params is None else {'slot_params': params}),
-            **({} if metric is None else {'rtlscout_metric': metric})}
+            **({} if metric is None else {'rtlscout_metric': metric}),
+            **({} if admitted is None else {'starting_point_admitted': admitted})}
     (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'context' / 'starting_point.py').write_text(design_text('golden'))
     (root / 'check_clear.py').write_text(CHECK_CLEAR)
@@ -150,6 +152,41 @@ def test_the_starting_point_must_pass_everything(tmp_path):
     slot = DesignDB.open(tmp_path / 'db').slot_dir(v['spec_key'])
     [seed] = (slot / 'designs').glob('original:*')
     assert metrics(slot, seed.name)['worst_cycles'] == {'value': 9, 'kind': 'observed'}
+
+
+def test_a_starting_point_that_does_not_meet_the_contract(tmp_path):
+    """`starting_point_admitted: false`: a starting point that fails the testbench, a python check and the delay
+    limit still gives the slot its key and files. The freeze records what it measured, the slot starts without a
+    design, and the gate judges every candidate as in any slot, the starting point among them."""
+    db = tmp_path / 'db'
+    with pytest.raises(DesignDBError, match='starting_point_admitted must be true or false'):
+        freeze_sim_contract(make_folder(tmp_path / 'a', admitted=0), db=db)
+    folder = make_folder(tmp_path / 'f', extra={'delay_limit': 32}, admitted=False)
+    (folder / 'context' / 'starting_point.py').write_text(NO_CLEAR)                # it ignores clear
+    assert cli(['db', 'set-verification', '--db', str(db), '--testbench', '--from', str(folder)]) == 0
+    [slot] = slots(db); key = slot.name
+    sp = json.loads((slot / 'verification.json').read_text())['starting_point']
+    assert sp['admitted'] is False and sp['delay'] > 32 and sp['testbench']['pass'] is False
+    assert sp['testbench']['checks']['adversary']['pass'] is False and sp['testbench']['checks']['clear'] == {
+        'script': 'check_clear.py', 'pass': False}
+    assert not list((slot / 'designs').iterdir())                                  # nothing seeded
+    with pytest.raises(DesignDBError, match='is not seeded'):
+        seed_original(key, db=db)
+    assert cli(['db', 'seed', '--db', str(db), '--slot', key]) == 1
+    with pytest.raises(VerificationFailed):                                        # the golden as a candidate
+        insert_design(key, slot / 'golden.v', source='x', db=db)
+    assert pick_design(key, objective='warp', metric='aig', db=db) is None
+    fast = tmp_path / 'fast.py'; fast.write_text(design_text('retimed'))           # delay 32, meets the contract
+    cost = cost_design(key, fast, db=db)
+    assert cost['delay'] == 32 and 'best_admitted' not in cost
+    r = insert_design(key, fast, source='agent:rtl-slot', db=db)
+    assert [p.name for p in (slot / 'designs').iterdir()] == [r.design_id]
+    assert pick_design(key, objective='warp', metric='aig', db=db).design_id == r.design_id
+    refused = make_folder(tmp_path / 'g', extra={'delay_limit': 32})               # the same folder without the flag
+    (refused / 'context' / 'starting_point.py').write_text(NO_CLEAR)
+    with pytest.raises(DesignDBError, match='the starting point'):
+        freeze_sim_contract(refused, db=tmp_path / 'db2')
+    assert slots(tmp_path / 'db2') == []
 
 
 @pytest.mark.parametrize('sim, match', [

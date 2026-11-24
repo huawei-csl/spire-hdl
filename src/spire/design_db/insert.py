@@ -25,7 +25,8 @@ from typing import Any, Dict, List, Optional
 
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import (METHODS, SPECS, CECInapplicable, SlotUnverified, VerificationError,
-                                    VerificationFailed, cec_check, is_contract, read_verification)
+                                    VerificationFailed, cec_check, is_contract, read_verification,
+                                    starting_point_admitted)
 
 
 @dataclass
@@ -372,15 +373,21 @@ def _within_delay_limit(limit: Optional[float], aag_lines: List[str], tech: Opti
                   f"{kind}, as `spire db cost` reports it); the slot rejects it whatever its cost")
 
 
-def check_delay_limit(settings: Dict[str, Any], design_v: Path, workdir: Path, *, err: type, what: str) -> None:
+def check_delay_limit(settings: Dict[str, Any], design_v: Path, workdir: Path, *, err: type, what: str,
+                      enforce: bool = True) -> Optional[float]:
     """The delay limit at a contract freeze (`settings`: the folder's, as read): the starting point has to keep it
     like every later design. With an `rtlscout_metric` the starting point is measured with or without a limit: a
-    slot whose measurement does not run where it is frozen is refused before anything is written."""
+    slot whose measurement does not run where it is frozen is refused before anything is written. `enforce=False`
+    (a starting point that is not admitted, `starting_point_admitted: false`): measured, not held to the limit.
+    Returns the delay measured, None when the folder has neither a limit nor an `rtlscout_metric`."""
     tech = _technology_block(settings, design_v, err, what)
-    if settings.get("delay_limit") is not None:
-        work = workdir / "delay_limit"; work.mkdir()
-        aag_lines = _candidate_aag(design_v, work, bool(settings.get("keep_registers")))
+    if settings.get("delay_limit") is None:
+        return gate_delay([], tech) if tech else None
+    work = workdir / "delay_limit"; work.mkdir()
+    aag_lines = _candidate_aag(design_v, work, bool(settings.get("keep_registers")))
+    if enforce:
         _within_delay_limit(settings["delay_limit"], aag_lines, tech, err, what)
+    return gate_delay(aag_lines, tech)
 
 
 def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
@@ -799,6 +806,10 @@ def seed_original(spec_key: str, *, db: Optional[str | Path] = None,
     golden = d.slot_dir(spec_key) / "golden.v"
     if not golden.exists():
         raise DesignDBError(f"slot {spec_key[:12]}… has no golden.v — register it first")
+    if not starting_point_admitted(read_verification(d, spec_key)):
+        raise DesignDBError(f"slot {spec_key[:12]}…: its starting point does not meet the slot's contract (frozen "
+                            "with starting_point_admitted: false) and is not seeded; the slot holds only designs "
+                            "admitted through the gate")
     starting_point = d.slot_dir(spec_key) / "starting_point.py"
     return insert_design(spec_key, golden, source="original", db=db, budget_s=budget_s,
                          python_copy=starting_point if starting_point.exists() else None)

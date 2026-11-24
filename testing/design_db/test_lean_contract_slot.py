@@ -95,10 +95,11 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 checks: list | None = None, objective: str | None = None,
                 keep_registers: bool | None = None, delay_limit: int | None = None,
                 objective_constants: dict | None = None, params: dict | None = None,
-                rtlscout_metric: dict | None = None) -> Path:
-    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads."""
+                rtlscout_metric: dict | None = None, admitted: object = None) -> Path:
+    """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads. `admitted`: the
+    folder's `starting_point_admitted` (None: not set); `theorem=None`: no starting-point theorem."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
-    lean = {'dir': 'lean/slot', 'starting_point_proof': {'theorem': theorem}}
+    lean = {'dir': 'lean/slot', **({} if theorem is None else {'starting_point_proof': {'theorem': theorem}})}
     if statement is not None:
         lean['statement'] = statement
     if state_addressing is not None:
@@ -114,7 +115,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
     if objective_constants is not None:
         lean['objective_constants'] = objective_constants
     meta = {'name': root.name, 'lean': lean, **({} if params is None else {'slot_params': params}),
-            **({} if rtlscout_metric is None else {'rtlscout_metric': rtlscout_metric})}
+            **({} if rtlscout_metric is None else {'rtlscout_metric': rtlscout_metric}),
+            **({} if admitted is None else {'starting_point_admitted': admitted})}
     (root / 'metadata.json').write_text(json.dumps(meta, indent=2))
     (root / 'lean' / 'slot' / 'Spec.lean').write_text(spec)
     (root / 'lean' / 'slot' / 'GoldenCircuitProof.lean').write_text(proof)
@@ -476,3 +478,81 @@ def test_a_register_without_reset_is_proved_for_every_start_value(tmp_path):
         f'∀ u : {circuit}.Unreset, Spec.Correct ({circuit}.machineFrom u)'
     assert (slot / 'designs' / r.design_id / 'design.v').read_text().count('SPIRE_RANDOM_INIT') == 1
     assert metrics(slot, r.design_id)['testbench']['cycles'] == 30           # passes from a random start
+
+
+# The starting point's lemmas without the final theorem: what a folder with `starting_point_admitted: false` holds.
+GOLDEN_LEMMAS = GOLDEN_PROOF.replace(
+    'theorem implements : Spec.Correct GoldenCircuit.machine := fun s i j h => clear_empties s i j h\n', '')
+
+
+def test_a_starting_point_that_does_not_meet_the_contract(tmp_path):
+    """`starting_point_admitted: false`: the starting point gives the slot its key and files; the freeze records what
+    it measures and judges nothing; the slot starts without a design. Here the starting point is above the delay
+    limit (43 against 40) and has no proof of the statement, only lemmas. Candidates are held to the contract as in
+    every slot, the starting point among them."""
+    assert 'implements' not in GOLDEN_LEMMAS and 'clear_empties' in GOLDEN_LEMMAS
+    shape = 'Spec.Correct <WORST_CYCLES> <Circuit>.machine'
+    checks = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]
+    db = tmp_path / 'db'
+    with pytest.raises(DesignDBError, match='starting_point_admitted must be true or false'):
+        freeze_lean_contract(make_folder(tmp_path / 'a', admitted='no'), db=db)
+    with pytest.raises(DesignDBError, match='starting_point_proof.theorem must be absent'):
+        freeze_lean_contract(make_folder(tmp_path / 'b', admitted=False), db=db)
+    with pytest.raises(DesignDBError, match='must read'):                          # admitted: the theorem is needed
+        freeze_lean_contract(make_folder(tmp_path / 'c', theorem=None), db=db)
+    folder = make_folder(tmp_path / 'f', spec=SPEC_BOUND, proof=GOLDEN_LEMMAS, theorem=None, admitted=False,
+                         statement=shape, checks=checks, objective='warp', delay_limit=40)
+    assert slots(db) == []
+    assert cli(['db', 'set-verification', '--db', str(db), '--lean', '--from', str(folder)]) == 0   # seeds nothing
+    [slot] = slots(db); key = slot.name
+    v = json.loads((slot / 'verification.json').read_text())
+    assert v['starting_point'] == {'admitted': False, 'delay': 43, 'testbench': {
+        'pass': True, 'cycles_max': 9, 'checks': {'adversary': {'args': ['-GENV=2'], 'pass': True, 'cycles_max': 13}}}}
+    assert v['delay_limit'] == 40 and v['statement'] == shape and v['testbench_checks'] == checks
+    lean = slot / 'lean'
+    assert not (lean / 'GoldenCircuitProof.json').exists()                         # no evidence for the golden
+    assert (lean / 'build' / 'lib' / 'lean' / 'GoldenCircuitProof.olean').exists() # its lemmas: compiled once
+    assert not list((slot / 'designs').iterdir())                                  # the slot starts without a design
+    with pytest.raises(DesignDBError, match='is not seeded'):
+        seed_original(key, db=db)
+    assert cli(['db', 'seed', '--db', str(db), '--slot', key]) == 1
+    assert pick_design(key, objective='warp', metric='aig', db=db) is None
+
+    def design(name, value):
+        f = tmp_path / f'{name}_{value}.py'
+        f.write_text(design_text(name, f'WORST_CYCLES = {value}\n')); return f
+
+    with pytest.raises(VerificationFailed, match="has delay 43, above the slot's delay limit 40"):
+        cost_design(key, design('golden', 13), db=db)                              # the starting point, as a candidate
+    cost = cost_design(key, design('retimed', 13), db=db)                          # delay 32
+    assert cost['cycles'] == 13 and 'best_admitted' not in cost and 'ratio_to_best' not in cost
+    with pytest.raises(VerificationFailed, match=r'Spec\.Correct 13 D[0-9a-f]{10}_Circuit\.machine') as e:
+        check_design(key, design('retimed', 13), workdir=tmp_path / 'ws', db=db)
+    assert (tmp_path / 'ws' / 'GoldenCircuitProof.lean').read_text() == GOLDEN_LEMMAS
+    circuit, proof = design_modules(re.search(r'D([0-9a-f]{10})_Proof', str(e.value)).group(1))
+    r = insert_design(key, design('retimed', 13), source='agent:rtl-lean-proof', db=db,
+                      proof=candidate_proof(circuit, proof, 13))                   # it imports the lemma file
+    assert [p.name for p in (slot / 'designs').iterdir()] == [r.design_id]         # the slot's first design
+    assert metrics(slot, r.design_id)['worst_cycles'] == {'value': 13, 'kind': 'proved'}
+    assert pick_design(key, objective='warp', metric='aig', db=db).design_id == r.design_id
+    assert cost_design(key, design('retimed', 20), db=db)['best_admitted']['design_id'] == r.design_id
+
+
+def test_a_contract_golden_without_its_freeze_record_is_refused(tmp_path):
+    """The golden of a contract slot is admitted on the record of its proof (`lean/GoldenCircuitProof.json`). Without
+    the record there is no evidence for it: a contract is not met "by definition", as an equivalence slot's spec is."""
+    db = tmp_path / 'db'
+    v = freeze_lean_contract(make_folder(tmp_path / 'f', proof=GOLDEN_LEMMAS, theorem=None, admitted=False), db=db)
+    slot = DesignDB.open(db).slot_dir(v['spec_key'])
+    with pytest.raises(VerificationFailed, match='not an admitted design'):
+        check_design(v['spec_key'], slot / 'golden.v', db=db)
+    with pytest.raises(VerificationFailed, match='not an admitted design'):
+        insert_design(v['spec_key'], slot / 'golden.v', source='x', db=db)
+    assert not list((slot / 'designs').iterdir())
+    w = freeze_lean_contract(make_folder(tmp_path / 'g', params={'k': 1}), db=db)   # a slot with a proved golden
+    assert w['spec_key'] != v['spec_key'] and 'starting_point' not in w
+    other = DesignDB.open(db).slot_dir(w['spec_key'])
+    (other / 'lean' / 'GoldenCircuitProof.json').unlink()                          # the record is gone
+    with pytest.raises(VerificationFailed, match='not an admitted design'):
+        seed_original(w['spec_key'], db=db)
+    assert not list((other / 'designs').iterdir())

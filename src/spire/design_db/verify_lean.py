@@ -13,6 +13,9 @@ module, `<NAME>` a whole-number constant its design.py declares (the bound it cl
 After a passing proof the gate also runs the slot's testbench (`tb.sv`, copied from the folder): its frozen
 defaults give the cycles the cost uses, and the folder's checks (e.g. C2's adversary within `<WORST_CYCLES>`) must
 hold; a proven design that fails it is rejected as TestbenchDisagrees.
+A folder may say that its starting point does not meet the contract (`starting_point_admitted: false`): the freeze
+then builds the spec and the starting point's lemma file, checks no final theorem, records the starting point as not
+admitted, and the slot starts without a design.
 
 Spec layer (`add-spec NAME Spec.lean SpecProof.lean`): a nicer formulation `NAME.Correct`, admitted with
 `NAME.equiv : ∀ e, NAME.Correct e ↔ Spec.Correct e`. Append-only; earlier proofs stay valid because
@@ -286,7 +289,9 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       rejected) and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a
       design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`); `slot_params` (optional,
       top level: the slot's parameters, part of its key) and `rtlscout_metric` (optional, top level: area and delay
-      are measured by an RTLScout cost, `verify_sim.slot_rtlscout_metric`);
+      are measured by an RTLScout cost, `verify_sim.slot_rtlscout_metric`) and `starting_point_admitted` (optional,
+      top level, default true; false: the starting point does not meet the contract, `lean.starting_point_proof`
+      names no theorem, and `GoldenCircuitProof.lean` holds lemmas about the starting point without `implements`);
     - `<lean.dir>/Spec.lean` (defines `Spec.Correct`) and `<lean.dir>/GoldenCircuitProof.lean`;
     - `context/starting_point.py`, whose `build()` is the golden;
     - `description.md`, `tb.sv`, `vectors.dat`, copied into the slot.
@@ -294,7 +299,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read: the freeze translates the golden
     itself, and the proof has to build against that translation."""
     from spire.design_db.lean.bridge import FINAL_THEOREM
-    from spire.design_db.verify_sim import folder_cost_settings, folder_slot_params, testbench_checks
+    from spire.design_db.verify_sim import (folder_cost_settings, folder_slot_params, folder_starting_point_admitted,
+                                            testbench_checks)
     folder = Path(folder).resolve()
     meta_path = folder / "metadata.json"
     if not meta_path.exists():
@@ -303,9 +309,14 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     lean = meta.get("lean") or {}
     if not lean.get("dir"):
         raise DesignDBError(f"{meta_path}: lean.dir is missing (the folder of the slot's Lean files)")
+    admitted = folder_starting_point_admitted(meta, meta_path)
     theorem = (lean.get("starting_point_proof") or {}).get("theorem", "")
     name, sep, statement = theorem.partition(" : ")
-    if not sep or name.strip() != f"{GOLDEN_PROOF}.{FINAL_THEOREM}" or not statement.strip():
+    if not admitted and theorem:
+        raise DesignDBError(f"{meta_path}: starting_point_admitted is false, so lean.starting_point_proof.theorem must "
+                            f"be absent, got {theorem!r} (a starting point that proves the statement is an admitted "
+                            "one)")
+    if admitted and (not sep or name.strip() != f"{GOLDEN_PROOF}.{FINAL_THEOREM}" or not statement.strip()):
         raise DesignDBError(f"{meta_path}: lean.starting_point_proof.theorem must read "
                             f"'{GOLDEN_PROOF}.{FINAL_THEOREM} : <statement>', got {theorem!r}")
     paths = {"Spec.lean": folder / lean["dir"] / "Spec.lean",
@@ -316,7 +327,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     if missing:
         raise DesignDBError(f"{folder}: missing {', '.join(missing)}")
     shape = lean.get("statement")
-    return {"folder": folder, "statement": statement.strip(), "state_addressing": bool(lean.get("state_addressing")),
+    return {"folder": folder, "statement": statement.strip() if admitted else None,
+            "starting_point_admitted": admitted, "state_addressing": bool(lean.get("state_addressing")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
             **folder_cost_settings(meta, "lean", meta_path),
@@ -369,7 +381,13 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     must prove the metadata's statement against the golden as translated here, with only allowed axioms, and the
     golden must keep the folder's delay limit if it has one. Everything is checked before anything is written: on
     failure, or with `dry_run`, the DB is unchanged. Returns the verification record plus `spec_key`; the caller seeds
-    the golden (its evidence: the proof's axioms)."""
+    the golden (its evidence: the proof's axioms).
+
+    With the folder's `starting_point_admitted: false` the starting point is not judged. `Spec.lean` and
+    `GoldenCircuitProof.lean` (its lemmas, importable by later proofs) must still compile against the golden as
+    translated here; no final theorem is checked and no `GoldenCircuitProof.json` is written, so the gate has no
+    evidence for the golden and refuses it (`golden_evidence`). Its delay and its testbench runs are measured and
+    recorded (`starting_point` in the record), not held to the limits. The caller does not seed it."""
     from spire.design_db.insert import _elaborate_python, check_delay_limit
     from spire.design_db.keys import golden_and_key
     from spire.design_db.select import CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES
@@ -391,7 +409,9 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     if capture is None:
         raise DesignDBError("the starting point is not translatable to Lean — this slot cannot be Lean-gated")
     shape = src["shape"] or f"Spec.Correct <Circuit>.{'machine' if capture['sequential'] else 'eval'}"
-    declared = _shape_values(shape, src["statement"])              # e.g. the starting point's WORST_CYCLES
+    admitted = src["starting_point_admitted"]
+    # the constants a design declares: the starting point's values (e.g. its WORST_CYCLES), or only their names
+    declared = _shape_values(shape, src["statement"]) if admitted else dict.fromkeys(shape_constants(shape))
     unknown = [c["max_cycles"] for c in src["checks"]
                if isinstance(c.get("max_cycles"), str) and c["max_cycles"][1:-1] not in declared]
     if unknown:
@@ -407,16 +427,23 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     theorem = f"{GOLDEN_PROOF}.{FINAL_THEOREM}"
     with tempfile.TemporaryDirectory(prefix="spire_ddb_frz_") as td:
         golden_v = Path(td) / "golden.v"; golden_v.write_text(golden_verilog)
-        check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point")
+        delay = check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point",
+                                  enforce=admitted)
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
         log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
-                     "the spec or the starting point's proof does not compile")
-        axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError)
+                     "the spec or the starting point's proof does not compile" if admitted else
+                     "the spec or the starting point's lemma file does not compile")
+        axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError) if admitted else None
         compiled = {} if dry_run else _compiled(work)
-        from spire.design_db.verify_sim import run_testbench, settings_entries
-        run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared, err=DesignDBError,
-                      what="the starting point", budget_s=None)
+        from spire.design_db.verify_sim import observe_testbench, run_testbench, settings_entries
+        if admitted:
+            run_testbench(src["folder"], golden_v, Path(td), checks=src["checks"], declared=declared,
+                          err=DesignDBError, what="the starting point", budget_s=None)
+        else:
+            observed = observe_testbench(src["folder"], golden_v, Path(td), checks=src["checks"])
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean", "spec": "contract",
+                    **({} if admitted else {"starting_point": {"admitted": False, "delay": delay,
+                                                               "testbench": observed}}),
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]),
@@ -437,7 +464,9 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
               "author": author, "admitted": verification["frozen"]}
     tmp, final = slot / "lean.tmp", slot / "lean"
     shutil.rmtree(tmp, ignore_errors=True)
-    _publish(tmp, {**files, f"{GOLDEN_PROOF}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"})
+    # the record of the starting point's proof is the gate's evidence for the golden: none when it is not admitted
+    _publish(tmp, {**files, **({f"{GOLDEN_PROOF}.json": json.dumps(record, indent=2, sort_keys=True) + "\n"}
+                               if admitted else {})})
     (tmp / "specs").mkdir()
     _publish(tmp / COMPILED, compiled)
     shutil.rmtree(final, ignore_errors=True)
@@ -598,8 +627,14 @@ def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = 
 def golden_evidence(d: Optional[DesignDB] = None, spec_key: Optional[str] = None) -> Dict[str, Any]:
     """The golden's evidence when it is seeded; either way the seeded design stores no proof file. An equivalence
     slot's golden satisfies Spec by definition. A contract slot's golden was proved at freeze
-    (`lean/GoldenCircuitProof.json`): its axioms are the evidence."""
+    (`lean/GoldenCircuitProof.json`): its axioms are the evidence. A contract slot without that record has no
+    evidence for its golden (a starting point frozen as not admitted, or a slot whose record is missing): the
+    golden is refused, since a contract is not met by definition."""
     record = d.read_json(d.slot_dir(spec_key) / "lean" / f"{GOLDEN_PROOF}.json", None) if d is not None else None
+    if record is None and d is not None and is_contract(read_verification(d, spec_key)):
+        raise VerificationFailed("the slot's starting point was not proved against the contract when the slot was "
+                                 f"frozen (no lean/{GOLDEN_PROOF}.json): it is not an admitted design. Insert a "
+                                 "design with its own proof of the statement")
     if record is None:
         return {"files": {}, "axioms": {}, "log": "golden: Spec.Correct holds by definition\n", "depends_on": []}
     return {"files": {}, "axioms": record["axioms"], "log": f"golden: {record['theorem']} checked at freeze\n",

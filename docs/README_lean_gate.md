@@ -355,6 +355,28 @@ alone. The parameters are fixed at the freeze for every design of the slot; a va
 proves for itself belongs in the statement instead (`<WORST_CYCLES>` below), where it enters the design's id.
 Both arms read the same `slot_params`, so the Lean and the simulation slot of one folder still share a key.
 
+**A starting point that does not meet the contract.** By default the freeze holds the starting point to the
+contract like every later design: its proof of the statement, the delay limit, the testbench and its checks; a
+failure refuses the slot. `"starting_point_admitted": false` at the top level of `metadata.json` (both arms) says
+that the starting point is not a design of the slot. It then still gives the slot its key, ports, `golden.v`,
+`starting_point.py`, `Interface.lean` and `GoldenCircuit.lean`, and the contract every candidate is held to is the
+same. What changes:
+
+- `lean.starting_point_proof.theorem` must be absent. `GoldenCircuitProof.lean` holds lemmas about the starting
+  point without a theorem `implements`; it must compile against the golden as translated at the freeze and is kept
+  compiled, so later proofs can import it. No final theorem is checked and no `lean/GoldenCircuitProof.json` is
+  written.
+- The starting point's delay, its testbench runs and (simulation arm) the python checks are run and recorded in
+  `verification.json` as `starting_point: {"admitted": false, "delay": …, "testbench": {…}}`; none has to pass. A
+  testbench that does not build with the starting point still refuses the slot.
+- The golden is not seeded, `spire db seed` refuses it, and the slot starts without a design. Offered as a candidate
+  the starting point is judged like any design.
+
+Use it for a slot whose contract is tighter than any design at hand, when the starting point should still fix the
+slot's key (for example so that the Design DBs of earlier runs on the same starting point can serve as references).
+A Lean contract slot never takes its golden "by definition": without the freeze record of its proof the gate refuses
+the golden.
+
 **The statement.** The shape is `Spec.Correct` applied to `<Circuit>.<name>` and `<NAME>` arguments. The gate
 fills `<Circuit>` with the candidate's circuit module and `<NAME>` with a whole-number constant the candidate's
 `design.py` declares at module level. A bounded-response contract, for example:
@@ -467,5 +489,6 @@ under `checks` with their `summary`) and `worst_cycles = {"value": the longest r
 runs, "kind": "observed"}`, so `arp` and `warp` mean the same in both arms. `sim.objective` names the cost. The
 freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`, `sim.keep_registers`, `sim.testbench_checks`, `sim.python_checks`, `slot_params`, `rtlscout_metric`, `context/starting_point.py`,
 `description.md`, `tb.sv`, `vectors.dat` and the python checks' files; the starting point must pass everything
-before the slot is written. A design must be a `.py` file when the slot has python checks. Lean and sim slots of
-one starting point have the same key: use one DB per arm.
+before the slot is written (unless the folder says `"starting_point_admitted": false`, see "A starting point that
+does not meet the contract" above). A design must be a `.py` file when the slot has python checks. Lean and sim
+slots of one starting point have the same key: use one DB per arm.
