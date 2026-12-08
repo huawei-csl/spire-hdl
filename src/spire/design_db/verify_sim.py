@@ -128,8 +128,10 @@ def _decl(name: str, w: int) -> str:
 
 
 def _tb_text(mode: str, ins: List[dict], outs: List[dict], clk: Optional[str],
-             rst: Optional[str]) -> str:
-    """One template, two modes: ``gen`` (drive golden, record outputs) / ``check`` (compare)."""
+             rst: Optional[str], rst_active_low: bool = False) -> str:
+    """One template, two modes: ``gen`` (drive golden, record outputs) / ``check`` (compare). The reset is held
+    for two edges at its asserted level (low when ``rst_active_low``), which resets either kind of reset."""
+    on, off = ("0", "1") if rst_active_low else ("1", "0")
     seq = clk is not None
     L: List[str] = ["module tb;", "  int total_checks;", "  int total_errors;", ""]
     for p in ins:
@@ -154,11 +156,11 @@ def _tb_text(mode: str, ins: List[dict], outs: List[dict], clk: Optional[str],
         L.append("  integer ofd;")
     L += ["", "  initial begin", "    total_checks = 0;", "    total_errors = 0;"]
     if seq:
-        L += ["    clk_i = 0;"] + ([f"    rst_i = 1;"] if rst else [])
+        L += ["    clk_i = 0;"] + ([f"    rst_i = {on};"] if rst else [])
         L += [f"    {p['name']} = 0;" for p in ins]
         L += ["    repeat (2) @(posedge clk_i);", "    #1;"]
         if rst:
-            L.append("    rst_i = 0;")
+            L.append(f"    rst_i = {off};")
     src = "inputs.dat" if mode == "gen" else "vectors.dat"
     L += [f'    fd = $fopen("{src}", "r");',
           "    if (fd == 0) begin",
@@ -280,6 +282,7 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
                             "re-freeze would change the oracle admitted designs were checked "
                             "against)")
     ins, outs, clk, rst = _ports_split(spec)
+    rst_low = bool((spec.get("clock") or {}).get("rst_active_low"))
     if not ins or not outs:
         raise DesignDBError("slot has no data inputs/outputs to stimulate")
     if spec.get("class") == "sequential" and clk is None:
@@ -304,14 +307,14 @@ def freeze_sim_verification(spec_key: str, *, stimulus_file: Optional[str | Path
         (w / "inputs.dat").write_text(
             "# " + " ".join(p["name"] for p in ins) + "\n"
             + "\n".join(" ".join(str(v[p["name"]]) for p in ins) for v in vectors) + "\n")
-        (w / "tb_gen.sv").write_text(_tb_text("gen", ins, outs, clk, rst))
+        (w / "tb_gen.sv").write_text(_tb_text("gen", ins, outs, clk, rst, rst_low))
         out = _run_verilator([w / "tb_gen.sv", w / "golden.v"], w, dut_top, sim_budget_s)
         total, _errors, passed = _parse_summary(out)
         if not passed or total != len(vectors):
             raise VerificationError(f"golden simulation failed while recording the trace "
                                     f"({total}/{len(vectors)} vectors):\n" + out[-800:])
         d.atomic_write_text(slot / "vectors.dat", (w / "vectors.dat").read_text())
-    d.atomic_write_text(slot / "tb.sv", _tb_text("check", ins, outs, clk, rst))
+    d.atomic_write_text(slot / "tb.sv", _tb_text("check", ins, outs, clk, rst, rst_low))
     for f in (slot / "tb.sv", slot / "vectors.dat"):                # frozen = read-only
         f.chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 

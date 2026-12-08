@@ -3,6 +3,7 @@ from spire.expr import *
 from spire.expr import Signal, Expr, Const, Op1, Op2, Ternary, Concat, Slice, Resize, WIRE_LIKE_KINDS
 from spire.memory import _MemoryArray, _ArrayIndex
 from spire.simulator_base import SimulatorBase
+from spire.reset import ResetLike
 from spire.visitor import ExprVisitor
 
 
@@ -136,14 +137,18 @@ class Simulator(SimulatorBase):
     - step(): one rising edge of clk (if module has clock)
     - set(): set an input or (optionally) force a reg
     - get(): read any signal (inputs, wires, outputs, regs)
-    - reset(): asynchronous reset (like posedge rst)
+    - reset(): assert/deassert the module's reset (spire.reset.Reset): drives the pin to the level its polarity
+      names; an asynchronous reset loads the init values at once, a synchronous one at the next step()
     - eval(): recompute combinational paths (lazy anyway)
     """
 
-    def __init__(self, module: "Netlist | Component"):
-        # Accept a Component directly and lower it to its netlist IR (a Netlist is used as-is).
+    def __init__(self, module: "Netlist | Component", with_reset: ResetLike = None):
+        # Accept a Component directly and lower it to its netlist IR (a Netlist is used as-is). `with_reset`
+        # (a flag or a spire.reset.Reset) is passed to that lowering; a Netlist already carries its own.
         if isinstance(module, Component):
-            module = module.to_netlist()
+            module = module.to_netlist(with_reset=with_reset)
+        elif with_reset is not None:
+            raise ValueError("with_reset applies when a Component is lowered; a Netlist carries its own reset")
         self.m = module
         # A _MemoryArray and its port wires are constructed standalone. Collecting signals pulls them in via the
         # design graph (the walker traverses `read_data._memory_parent` back-edges and the store's port-children).
@@ -191,7 +196,7 @@ class Simulator(SimulatorBase):
         self._mem_state: dict[int, list[int]] = {id(m): m.init_sim_state() for m in self.mems}
 
         if self.m.with_reset:
-            self._in[_sid(self.m.rst)] = 0
+            self._in[_sid(self.m.rst)] = self.m.reset_style.deasserted_level
         if self.m.with_clock:
             self._in[_sid(self.m.clk)] = 0
 
@@ -247,11 +252,18 @@ class Simulator(SimulatorBase):
             self.record_expr_snapshot()
         return self
 
+    def _reset_asserted(self) -> bool:
+        """True iff the reset pin is at the level that means 'in reset' (polarity from the module's style)."""
+        return self.m.with_reset and self._in.get(_sid(self.m.rst), 0) == self.m.reset_style.asserted_level
+
     def reset(self, asserted: bool = True):
+        """Assert (or deassert) the reset, in logical terms. An asynchronous reset loads every register's init
+        value at once, as its RTL does at the reset edge; a synchronous one waits for the next step()."""
         if not self.m.with_reset:
             return self
-        self._in[_sid(self.m.rst)] = 1 if asserted else 0
-        if asserted:
+        style = self.m.reset_style
+        self._in[_sid(self.m.rst)] = style.asserted_level if asserted else style.deasserted_level
+        if asserted and style.is_async:
             for r in self.regs:
                 if r._init is not None:
                     v = self._eval_expr_bits(r._init)
@@ -265,7 +277,7 @@ class Simulator(SimulatorBase):
 
     def deassert_reset(self):
         if self.m.with_reset:
-            self._in[_sid(self.m.rst)] = 0
+            self._in[_sid(self.m.rst)] = self.m.reset_style.deasserted_level
             self._invalidate()
             self._capture_watches()
         return self
@@ -323,7 +335,7 @@ class Simulator(SimulatorBase):
         here — it evaluates like any other reg, sampling pre-edge memory before ``step`` runs.
         """
         res: dict[int, int] = {}
-        rst_high = self.m.with_reset and self._in.get(_sid(self.m.rst), 0) != 0
+        rst_high = self._reset_asserted()     # either kind loads init on an edge while reset is held
         for r in self.regs:
             if rst_high:
                 if r._init is not None:
@@ -436,7 +448,7 @@ class Simulator(SimulatorBase):
                 break
         if reg is None:
             raise KeyError(f"{reg_name} is not a register.")
-        if self.m.with_reset and self._in.get(_sid(self.m.rst), 0):
+        if self._reset_asserted():
             # While reset is asserted, the next state is the init value, not the driver.
             init_bits = _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
             return self._bits_to_int(init_bits)
