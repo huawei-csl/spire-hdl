@@ -25,6 +25,7 @@ from spire.expr import (
     mux,
 )
 from spire.component import CustomVerilogComponent
+from spire.ir import clocking_of, emitting_netlist
 from spire.io_record import IORecord, Input, Output
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
 from spire.primitives.primitive_fifo import FifoIO
@@ -152,6 +153,8 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
         dpu    = f"{n}__do_push"
         dpo    = f"{n}__do_pop"
 
+        # The module's clock and reset style (spire.reset.Reset), not a hardcoded `posedge rst`.
+        clk, sens, in_reset = clocking_of(emitting_netlist())
         L: list[str] = []
         L.append(f"  // --- FIFOPrimitive_via_reg (uid={u}, depth={D}, width={W}) ---")
         L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
@@ -163,8 +166,8 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
         L.append(f"  wire {fl_w} = ({cnt} == {D});")
         L.append(f"  wire {dpu} = {push} & ~{fl_w};")
         L.append(f"  wire {dpo} = {pop}  & ~{ep_w};")
-        L.append(f"  always @(posedge clk or posedge rst) begin")
-        L.append(f"    if (rst) begin")
+        L.append(f"  always @({sens}) begin")
+        L.append(f"    if ({in_reset}) begin")
         L.append(f"      {wr_ptr} <= 0;")
         L.append(f"      {rd_ptr} <= 0;")
         L.append(f"      {cnt}    <= 0;")

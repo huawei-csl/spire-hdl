@@ -8,6 +8,7 @@ lead with it. `IOCollector` remains available as a deprecated alias.
 """
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import random
 import time
@@ -17,18 +18,41 @@ from spire import VERILOG_BANNER
 from spire.expr import (Bool, Expr, ExprLike, HDLType, Signal, UInt, WIRE_LIKE_KINDS, cat,
                                fit_width, get_shared_wires)
 from spire.memory import _MemoryArray
+from spire.reset import DEFAULT_RESET, Reset, ResetLike, split_reset
+
+# The Netlist whose Verilog is being emitted, while its custom-Verilog blocks are collected: how a primitive's
+# hand-written always block learns the module's clock and reset style (see `emitting_netlist`).
+_EMITTING: "contextvars.ContextVar[Optional[Netlist]]" = contextvars.ContextVar("spire_emitting_netlist",
+                                                                                 default=None)
+
+
+def emitting_netlist() -> "Optional[Netlist]":
+    """The Netlist currently emitting Verilog, or None outside emission. A ``custom_verilog()`` that writes its
+    own clocked block reads its clock name, sensitivity list and reset condition from here, so the block follows
+    the module's :class:`~spire.reset.Reset` instead of assuming ``posedge rst``."""
+    return _EMITTING.get()
+
+
+def clocking_of(netlist: "Optional[Netlist]") -> "tuple[str, str, str]":
+    """``(clock name, sensitivity list, reset condition)`` for a clocked, reset block in ``netlist``; the
+    default style (``posedge clk or posedge rst`` / ``rst``) when there is no netlist or it has no reset."""
+    clk = netlist.clk.name if netlist is not None and netlist.clk is not None else "clk"
+    style = netlist.reset_style if netlist is not None and netlist.rst is not None else DEFAULT_RESET
+    return clk, style.sensitivity(clk), style.condition()
 from spire.analyzer import _Analyzer, GraphReport
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
 
 
 class Netlist:
-    def __init__(self, name: str, with_clock: bool = True, with_reset: bool = True):
+    def __init__(self, name: str, with_clock: bool = True, with_reset: ResetLike = True):
         if not is_legal_verilog_identifier(name):
             raise ValueError(f"Module name {name!r} is not a legal Verilog identifier")
         self.name = name
         self.with_clock = with_clock
-        self.with_reset = with_reset
+        self.with_reset = bool(split_reset(with_reset)[0])
+        # How the reset port is named and what it does (spire.reset). A `with_reset=Reset(...)` sets it.
+        self.reset_style: Reset = DEFAULT_RESET
         self._signals: List[Signal] = []
         self._ports: List[Signal] = []
         self.clk: Optional[Signal] = None
@@ -36,9 +60,16 @@ class Netlist:
         self._attach_clock_reset(with_clock, with_reset)   # default clock/reset inputs
         self.component : Optional["Component"] = None
 
-    def _attach_clock_reset(self, with_clock: Optional[bool], with_reset: Optional[bool]) -> None:
-        """Create the framework ``clk``/``rst`` inputs ahead of the data ports. ``None`` follows the collected
-        design: clock iff registers/clocked memories (or a reset was asked for), reset iff registers and a clock."""
+    def _attach_clock_reset(self, with_clock: Optional[bool], with_reset: ResetLike) -> None:
+        """Create the framework clock and reset inputs ahead of the data ports. ``None`` follows the collected
+        design: clock iff registers/clocked memories (or a reset was asked for), reset iff registers and a clock.
+        A :class:`Reset` for ``with_reset`` asks for a reset of that style (its port is named by the style)."""
+        with_reset, style = split_reset(with_reset)
+        if style is not None:
+            if self.rst is not None and style != self.reset_style:
+                raise ValueError(f"module {self.name!r} already has a {self.reset_style} reset; "
+                                 f"cannot re-attach it as {style}")
+            self.reset_style = style
         if with_clock is None:
             with_clock = bool(with_reset) or self.needs_clock()
         if with_reset is None:
@@ -54,7 +85,7 @@ class Netlist:
         if with_clock and self.clk is None:
             self.clk = framework_input("clk", 0)
         if with_reset and self.rst is None:
-            self.rst = framework_input("rst", 1 if self.clk is not None else 0)
+            self.rst = framework_input(self.reset_style.port_name, 1 if self.clk is not None else 0)
         self.with_clock = self.clk is not None
         self.with_reset = self.rst is not None
 
@@ -238,9 +269,13 @@ class Netlist:
             if hasattr(comp, "custom_verilog"):
                 seen_owners.add(id(comp))
                 custom_blocks.append(comp.custom_verilog())
-        _maybe_collect(self.component)
-        for s in self._signals:
-            _maybe_collect(getattr(s, "_owning_component", None))
+        token = _EMITTING.set(self)     # a custom block reads this module's clock and reset style
+        try:
+            _maybe_collect(self.component)
+            for s in self._signals:
+                _maybe_collect(getattr(s, "_owning_component", None))
+        finally:
+            _EMITTING.reset(token)
 
         lines: List[str] = [VERILOG_BANNER, ""]
         # Ports list
@@ -302,12 +337,10 @@ class Netlist:
             if self.clk is None:
                 raise ValueError(f"module '{self.name}' contains registers but was built with "
                                  f"with_clock=False; registers need the global clock")
-            sens = f"posedge {self.clk.name}"
-            if self.with_reset:
-                sens += f" or posedge {self.rst.name}"
+            sens = self.reset_style.sensitivity(self.clk.name) if self.with_reset else f"posedge {self.clk.name}"
             lines.append(f"  always @({sens}) begin")
             if self.with_reset:
-                lines.append(f"    if ({self.rst.name}) begin")
+                lines.append(f"    if ({self.reset_style.condition()}) begin")
                 for r in emit_regs:
                     init = r._init.to_verilog() if r._init is not None else f"{r.typ.width}'d0"
                     lines.append(f"      {r.name} <= {init};")

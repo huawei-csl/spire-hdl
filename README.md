@@ -161,6 +161,10 @@ class Counter(Component):
 print(Counter().to_verilog(name="Counter", with_clock=True, with_reset=True))
 ```
 
+`with_reset=True` is an asynchronous, active-high reset named `rst`. Pass a `Reset` for another style:
+`with_reset=Reset.sync()`, or `Reset.sync(active_low=True, name="rst_ni")` (`from spire import Reset`;
+[semantics](docs/README_semantics.md)).
+
 ### 2. Simulate the design
 
 ```python
@@ -295,7 +299,7 @@ The simulator supports both combinational and sequential designs:
 
 - `eval()` recomputes combinational logic and captures registered probes.
 - `set()` and `get()` let you drive or inspect signals by name.
-- `step()` advances the clock, committing register next-state expressions while honoring asynchronous resets.
+- `step()` advances the clock, committing register next-state expressions while honoring the reset (asynchronous or synchronous, per the module's `Reset`).
 - `watch()` and `peek_next()` provide scope-style visibility for debugging complex pipelines.
 
 For waveforms, set `sim.trace_enabled = True` before driving the design, then dump the captured trace to a VCD file:
