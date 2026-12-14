@@ -228,11 +228,11 @@ def test_wrong_design_fails_its_proof(env):
 def test_weakened_and_forged_proofs_are_rejected(env):
     circuit, proof = design_modules(env['ids']['left'])
     head = f'import {circuit}\nimport Spec\nnamespace {proof}\n'
-    with pytest.raises(ProofRejected, match='does not establish'):
+    with pytest.raises(ProofRejected, match='statement.? do not match|does not establish'):
         check_design(env['key'], env['left_py'], proof=head + f'theorem implements : True := trivial\nend {proof}\n', db=env['db'])
     forged = head + 'axiom fake._native.bv_decide.ax_1_1 : False\n' \
              f'theorem implements : Spec.Correct {circuit}.eval := False.elim fake._native.bv_decide.ax_1_1\nend {proof}\n'
-    with pytest.raises(ProofRejected, match='disallowed axioms'):
+    with pytest.raises(ProofRejected, match='is not allowed|disallowed axioms'):
         check_design(env['key'], env['left_py'], proof=forged, db=env['db'])
 
 

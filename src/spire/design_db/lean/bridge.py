@@ -23,7 +23,8 @@ from spire.visitor import ExprVisitor, expr_children
 from spire.design_db.lean.structured.combinators import STRUCTURED_LEAN
 from spire.design_db.lean.structured.ir import IRComposite, Iter, iter_structured
 
-LEAN_TOOLCHAIN = 'leanprover/lean4:v4.33.1'
+# Strict checking uses leanexport, the Lake comparator and kernel replay.
+LEAN_TOOLCHAIN = 'leanprover/lean4:v4.36.0'
 SEMANTICS_MODULE = 'SpireSemantics'
 STRUCTURED_MODULE = 'Structured'      # generic structured-IR library (applyAt, pack); design-agnostic
 SEMANTICS_FILE = Path(__file__).with_name(f'{SEMANTICS_MODULE}.lean')
@@ -457,8 +458,10 @@ class ProofCheckError(RuntimeError):
 
 def write_lean_project(lean_dir: Path, roots: Iterable[str], *,
                        package: str = 'spireAutoLeanMatmul',
-                       lib: str = 'SpireAutoLeanMatmul') -> Dict[str, Path]:
-    """Write lakefile.lean, lean-toolchain and copies of SpireSemantics.lean + Structured.lean into lean_dir."""
+                       lib: str = 'SpireAutoLeanMatmul',
+                       toolchain: Optional[str] = None) -> Dict[str, Path]:
+    """Write lakefile.lean, lean-toolchain and copies of SpireSemantics.lean + Structured.lean into lean_dir.
+    `toolchain`: the Lean version of the project, default LEAN_TOOLCHAIN; a slot passes the one it was frozen on."""
     lean_dir = Path(lean_dir); lean_dir.mkdir(parents=True, exist_ok=True)
     fixed = [SEMANTICS_MODULE, STRUCTURED_MODULE]
     all_roots = fixed + [r for r in roots if r not in fixed]
@@ -474,9 +477,8 @@ def write_lean_project(lean_dir: Path, roots: Iterable[str], *,
         '@[default_target]\n'
         f'lean_lib «{lib}» where\n'
         f'  roots := #[\n{root_lines}\n  ]\n')
-    toolchain = lean_dir / 'lean-toolchain'
-    toolchain.write_text(LEAN_TOOLCHAIN + '\n')
-    return {'semantics': sem, 'lakefile': lakefile, 'toolchain': toolchain}
+    (lean_dir / 'lean-toolchain').write_text((toolchain or LEAN_TOOLCHAIN) + '\n')
+    return {'semantics': sem, 'lakefile': lakefile, 'toolchain': lean_dir / 'lean-toolchain'}
 
 
 def find_lake() -> str:
@@ -489,10 +491,16 @@ def find_lake() -> str:
     return lake
 
 
-def lake_build(lean_dir: Path, *targets: str, timeout: float = 900) -> str:
+def _run_lake(lean_dir: Path, *args: str, sandbox: bool, timeout: float):
+    if sandbox:
+        from spire.design_db.lean.proof_check import sandboxed_lake
+        return sandboxed_lake(lean_dir, *args, timeout=timeout)
+    return subprocess.run([find_lake(), *args], cwd=lean_dir, capture_output=True, text=True, timeout=timeout)
+
+
+def lake_build(lean_dir: Path, *targets: str, timeout: float = 900, sandbox: bool = False) -> str:
     """Run `lake build [targets]` in lean_dir. Raises LakeNotFoundError / LeanBuildError; returns the log."""
-    lake = find_lake()
-    proc = subprocess.run([lake, 'build', *targets], cwd=str(lean_dir), capture_output=True, text=True, timeout=timeout)
+    proc = _run_lake(lean_dir, 'build', *targets, sandbox=sandbox, timeout=timeout)
     log = proc.stdout + proc.stderr
     if proc.returncode != 0:
         raise LeanBuildError(f'lake build failed in {lean_dir} (exit {proc.returncode}):\n{log}')
@@ -539,14 +547,14 @@ def _allowed_axiom(name: str, module: str, typ: str, check: TheoremCheck) -> boo
     return name in BASE_AXIOMS or typ.startswith(BV_DECIDE_CERT_HEAD)
 
 
-def check_theorems(lean_dir: Path, checks: Sequence[TheoremCheck], *, timeout: float = 300) -> Dict[str, List[str]]:
+def check_theorems(lean_dir: Path, checks: Sequence[TheoremCheck], *, timeout: float = 300,
+                   sandbox: bool = False) -> Dict[str, List[str]]:
     """Type-check each theorem against its expected statement and audit its axioms.
 
     Returns {theorem: [axioms]}. Raises ProofCheckError if a theorem does not have the expected type
     (e.g. the statement was weakened) or depends on sorry / a disallowed axiom. Axioms are judged by
     their *statement* (with their origin module reported), never by their name.
     """
-    lake = find_lake()
     L = ['-- GENERATED scratch file; deleted after the check.', 'import Lean']
     L += [f'import {c.module}' for c in checks]
     for c in checks:
@@ -555,8 +563,7 @@ def check_theorems(lean_dir: Path, checks: Sequence[TheoremCheck], *, timeout: f
     scratch = Path(lean_dir) / '_CheckProofs.lean'
     scratch.write_text('\n'.join(L) + '\n')
     try:
-        proc = subprocess.run([lake, 'env', 'lean', scratch.name], cwd=str(lean_dir),
-                              capture_output=True, text=True, timeout=timeout)
+        proc = _run_lake(lean_dir, 'env', 'lean', scratch.name, sandbox=sandbox, timeout=timeout)
     finally:
         scratch.unlink(missing_ok=True)
     log = proc.stdout + proc.stderr

@@ -422,7 +422,8 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
               budget: float, db: Optional[str | Path], *, netlist: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
               hash10: str = "", constants: Optional[Dict[str, int]] = None,
-              design_py: Optional[Path] = None, contract: bool = False) -> Optional[Dict[str, Any]]:
+              design_py: Optional[Path] = None, contract: bool = False,
+              sandbox: Optional[bool] = None) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
     returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
     Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values.
@@ -443,7 +444,8 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
         evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
-                                 budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v)
+                                 budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v,
+                                 sandbox=sandbox)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
     elif contract:                                   # sim against a contract: the folder's own testbench is the oracle
         from spire.design_db.verify_sim import run_sim_contract
@@ -618,7 +620,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
 
 def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                  budget_s: Optional[float] = None, proof: Any = None,
-                 workdir: Optional[str | Path] = None) -> Dict[str, Any]:
+                 workdir: Optional[str | Path] = None, sandbox: Optional[bool] = None) -> Dict[str, Any]:
     """Advisory verification: run the slot's frozen oracle against ``design`` **without admitting
     anything** — the same check ``insert_design`` gates on (the run is logged like an insert's). Returns
     ``{"verdict": "PASS", "method": …}``; raises the same ``VerificationError`` subclasses (and a
@@ -650,7 +652,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
                                  constants=(python_src or {}).get("constants"),
-                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification))
+                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
+                                 sandbox=sandbox)
         except VerificationError as exc:
             if not handout:
                 _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
@@ -672,7 +675,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
 def insert_design(spec_key: str, design: Any, *, source: str,
                   db: Optional[str | Path] = None, budget_s: Optional[float] = None,
                   python_copy: Optional[str | Path] = None,
-                  provenance: Optional[Dict[str, Any]] = None, proof: Any = None) -> InsertResult:
+                  provenance: Optional[Dict[str, Any]] = None, proof: Any = None,
+                  sandbox: Optional[bool] = None) -> InsertResult:
     """Verify ``design`` against the slot's frozen verification and, if correct, admit it.
 
     ``design`` may be a **python design file** (``*.py`` defining ``build() -> Component/Netlist``
@@ -726,7 +730,8 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
-                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification))
+                                 design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
+                                 sandbox=sandbox)
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -773,6 +778,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             (tmp_dir / "lean" / "axioms.json").write_text(_json(evidence["axioms"]))
             (tmp_dir / "lean" / "build.log").write_text(evidence["log"])
             prov["verification"]["depends_on"] = evidence["depends_on"]
+            if "proof_check" in evidence:
+                prov["verification"]["proof_check"] = evidence["proof_check"]
+                prov["verification"]["proof_sandbox"] = evidence["proof_sandbox"]
             if evidence.get("declared") is not None:   # contract slots: the statement proved, the values it claims
                 prov["verification"]["statement"] = evidence["statement"]
                 prov["verification"]["declared"] = evidence["declared"]

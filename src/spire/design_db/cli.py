@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any, Optional
@@ -114,12 +115,21 @@ def _gated_insert(run) -> int:
     return 0
 
 
+def _proof_sandbox() -> Optional[bool]:
+    """The CLI in a disposable agent container may lack user namespaces."""
+    value = os.environ.get("SPIRE_PROOF_SANDBOX")
+    if value not in (None, "0", "1"):
+        raise DesignDBError("SPIRE_PROOF_SANDBOX must be 0 or 1")
+    return None if value is None else value == "1"
+
+
 def _cmd_insert(args: argparse.Namespace) -> int:
     from spire.design_db.insert import insert_design
     d = _open(args.db, create=True)
     key = _resolve_slot(d, args.slot)
     return _gated_insert(lambda: insert_design(key, Path(args.design), source=args.source, db=args.db,
-                                               budget_s=args.budget, proof=_opt_path(args.proof)))
+                                               budget_s=args.budget, proof=_opt_path(args.proof),
+                                               sandbox=_proof_sandbox()))
 
 
 def _opt_path(value: Optional[str]) -> Optional[Path]:
@@ -218,7 +228,7 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     workdir = args.workspace
     try:
         result = check_design(key, Path(args.design), db=args.db, budget_s=args.budget,
-                              proof=_opt_path(args.proof), workdir=workdir)
+                              proof=_opt_path(args.proof), workdir=workdir, sandbox=_proof_sandbox())
     except (SlotUnverified, CECInapplicable) as exc:
         raise DesignDBError(str(exc))                    # a setup problem, not a candidate verdict
     except VerificationError as exc:
@@ -241,6 +251,8 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         if args.settings is not None:
             raise DesignDBError("--settings does not go with --from: a benchmark folder's metadata.json has the "
                                 "slot's cost settings")
+        if args.proof_check is not None:
+            raise DesignDBError("with --from, set lean.proof_check in metadata.json")
         return _set_verification_from(args)
     settings = None
     if args.settings is not None:                           # the slot's cost settings, one JSON object
@@ -275,6 +287,8 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
                                 "--auto (Tier-1 sim harness) | --stimulus <file> (authored); "
                                 "CEC is inapplicable")
     mode = chosen[0]
+    if args.proof_check is not None and mode != "lean":
+        raise DesignDBError("--proof-check only applies to --lean")
     if args.check and mode == "stimulus":
         from spire.design_db.verify_sim import check_stimulus
         result = check_stimulus(key, stimulus_file=args.stimulus, n_vectors=args.vectors,
@@ -290,7 +304,7 @@ def _cmd_set_verification(args: argparse.Namespace) -> int:
         from spire.design_db.verify_lean import DEFAULT_LAKE_BUDGET_S, freeze_lean_verification
         verification = freeze_lean_verification(
             key, author=args.author, db=args.db, dry_run=args.check, keep_dir=_opt_path(args.workspace),
-            auto=mode == "lean-sat", settings=settings,
+            auto=mode == "lean-sat", settings=settings, proof_check=args.proof_check,
             lake_budget_s=args.budget if args.budget is not None else DEFAULT_LAKE_BUDGET_S)
         return _print_frozen(args, key, verification)
     if mode == "cec":
@@ -418,6 +432,9 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--lean", action="store_true",
                    help="freeze the Lean oracle: Spec = equivalence to the golden (model captured at registration); "
                         "add nicer, proven-equivalent specs later with `add-spec`")
+    p.add_argument("--proof-check", choices=("strict", "basic"),
+                   help="with --lean: compare exports and replay the kernel (strict, default), "
+                        "or check the statement and axioms in process (basic, trusted proofs only)")
     p.add_argument("--testbench", action="store_true",
                    help="with --from: a contract slot judged by the folder's own testbench (the simulation arm): "
                         "tb.sv with its frozen defaults and sim.testbench_checks (-G overrides; their longest runs "
@@ -433,7 +450,8 @@ def main(argv: Optional[list] = None) -> int:
                         "Reads only <lean.dir>/Spec.lean and GoldenCircuitProof.lean, which must prove "
                         "lean.starting_point_proof.theorem (checked here, once); lean.statement, the shape of every "
                         "candidate's statement (e.g. 'Spec.Correct <WORST_CYCLES> <Circuit>.machine', <NAME> a "
-                        "constant the candidate's design.py declares); lean.state_addressing; lean.keep_registers (the "
+                        "constant the candidate's design.py declares); lean.state_addressing; lean.proof_check (strict or basic); "
+                        "lean.keep_registers (the "
                         "metrics count every register as written, duplicated ones too); lean.delay_limit (a design "
                         "whose delay is above it is rejected); rtlscout_metric (top level: area and delay, the "
                         "limit's too, are measured by an RTLScout cost); and copies "

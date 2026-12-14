@@ -95,9 +95,10 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
                 checks: list | None = None, objective: str | None = None,
                 keep_registers: bool | None = None, delay_limit: int | None = None,
                 objective_constants: dict | None = None, params: dict | None = None,
-                rtlscout_metric: dict | None = None, admitted: object = None) -> Path:
+                rtlscout_metric: dict | None = None, admitted: object = None, proof_check: object = None) -> Path:
     """A benchmark folder as `gen_benchmarks.py` writes one, reduced to what the freeze reads. `admitted`: the
-    folder's `starting_point_admitted` (None: not set); `theorem=None`: no starting-point theorem."""
+    folder's `starting_point_admitted` (None: not set); `theorem=None`: no starting-point theorem; `proof_check`: the
+    folder's `lean.proof_check` (None: not set)."""
     (root / 'lean' / 'slot').mkdir(parents=True); (root / 'context').mkdir()
     lean = {'dir': 'lean/slot', **({} if theorem is None else {'starting_point_proof': {'theorem': theorem}})}
     if statement is not None:
@@ -114,6 +115,8 @@ def make_folder(root: Path, *, spec: str = SPEC, proof: str = GOLDEN_PROOF,
         lean['delay_limit'] = delay_limit
     if objective_constants is not None:
         lean['objective_constants'] = objective_constants
+    if proof_check is not None:
+        lean['proof_check'] = proof_check
     meta = {'name': root.name, 'lean': lean, **({} if params is None else {'slot_params': params}),
             **({} if rtlscout_metric is None else {'rtlscout_metric': rtlscout_metric}),
             **({} if admitted is None else {'starting_point_admitted': admitted})}
@@ -216,6 +219,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     assert set(v['source']['files_sha']) == set(COPIED) and v['golden_proof_sha']
     assert v['statement'] == 'Spec.Correct <Circuit>.machine'             # the default shape
     assert v['objective'] is None and v['keep_registers'] is False
+    assert v['proof_check'] == 'strict'
     [seed] = (slot / 'designs').glob('original:*')                        # the golden, its evidence the proof's axioms
     assert provenance(slot, seed.name)['proof'].startswith('slot lean/GoldenCircuitProof.lean')
     assert 'GoldenCircuitProof.implements' in json.loads((seed / 'lean' / 'axioms.json').read_text())
@@ -250,6 +254,15 @@ def test_a_wrong_starting_point_proof_writes_nothing(tmp_path, proof, match):
     with pytest.raises(DesignDBError, match=match):
         freeze_lean_contract(folder, db=tmp_path / 'db')
     assert slots(tmp_path / 'db') == [] and not list((tmp_path / 'db' / 'v1').glob('*/lean'))
+
+
+def test_folder_proof_check(tmp_path):
+    from spire.design_db.verify_lean import read_contract_folder
+    assert read_contract_folder(make_folder(tmp_path / 'd'))['proof_check'] == 'strict'
+    with pytest.raises(DesignDBError, match='lean.proof_check must be strict or basic'):
+        freeze_lean_contract(make_folder(tmp_path / 'bad', proof_check='no'), db=tmp_path / 'db')
+    v = freeze_lean_contract(make_folder(tmp_path / 'f', proof_check='basic'), db=tmp_path / 'db', dry_run=True)
+    assert v['proof_check'] == 'basic'
 
 
 def test_folder_checks_come_before_any_build(tmp_path):

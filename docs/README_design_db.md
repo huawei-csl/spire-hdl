@@ -153,9 +153,9 @@ theorem step (i : Inputs) : Da_Circuit.eval i = Db_Circuit.eval i := by simp onl
 theorem implements : Spec.Correct Da_Circuit.eval := fun i => (step i).trans (Db_Proof.implements i)
 ```
 
-Either way the gate checks the same statement and audits the axioms transitively (judged by type, not
-name), so a proof through three layers and two earlier designs is exactly as trustworthy as the pieces
-it imports. Adding a layer never invalidates stored proofs because `Spec.Correct` never changes.
+New Lean slots use [strict verification](README_lean_gate.md#submitted-proofs) by default.
+Use `--proof-check basic` for trusted submissions. Contract folders set `lean.proof_check`.
+Adding a layer preserves the frozen `Spec.Correct` statement.
 
 Rejections: `ProofFailed` (does not build; Lean log attached), `ProofRejected` (builds but weakens the
 statement, uses `sorry`, or a disallowed axiom), `SpecRejected` (a layer's `equiv` fails),

@@ -216,8 +216,33 @@ slots/<key>/
 | dry run / workspace | `--check` | `--check`; `--workspace DIR` |
 | gate | Verilator, exact trace match | `lake build` + statement + transitive axiom audit |
 
-Requirements: `lake` on PATH (`elan` with `leanprover/lean4:v4.33.1`); its absence is an error, never a
+Requirements: `lake` on PATH (`elan` with `leanprover/lean4:v4.36.0`); its absence is an error, never a
 silent pass. Combinational and sequential (registers) slots; memories not yet.
+
+## Submitted proofs
+
+New `--lean` slots default to `--proof-check strict`. In a contract folder use
+`lean.proof_check` in `metadata.json`. The slot records the choice in `verification.json`.
+Each admitted proof records its check under `verification.proof_check` in `provenance.json`.
+
+* **strict** builds a reference theorem from frozen sources and the generated circuit.
+  Bubblewrap isolates the builds and exports. `CheckExport.lean` compares the statement
+  and its dependencies, audits axioms and rechecks each `bv_decide` certificate.
+  `leanchecker` must also replay the solution export successfully.
+* **basic** imports the proof to check the theorem and its axioms. This is faster and
+  suitable for trusted authors or provisional feedback. Submitted Lean code can affect
+  how this check interprets the statement.
+
+Isolation is a runtime choice. Strict checking defaults to Bubblewrap (`bwrap`),
+basic checking runs locally by default. The CLI reads `SPIRE_PROOF_SANDBOX=0` or
+`1` for `verify` and `insert`. Python callers can pass `sandbox=False` or `True`.
+Use unsandboxed strict checks only in a disposable environment. A proof build
+can otherwise change the files that establish the verdict. Each proof records
+`verification.proof_sandbox`. Missing isolation is an error when requested.
+
+Existing slots keep their recorded Lean version and verification method. Slots predating
+strict verification use basic checking. `lean-sat` generates its own proof, so it has no
+choice of submitted-proof check.
 
 ## Supported operators and their Lean meaning
 

@@ -23,7 +23,10 @@ Spec layer (`add-spec NAME Spec.lean SpecProof.lean`): a nicer formulation `NAME
 
 Gate (`insert --proof`): the candidate becomes `D<hash>_Circuit.lean`; the submitted `D<hash>_Proof.lean`
 must prove `implements : Spec.Correct D<hash>_Circuit.eval` (`.machine` for sequential slots: trace equivalence). It may import any layer and any admitted
-design (delta proofs). The checker audits the final statement and the transitive axioms only.
+design (delta proofs).
+
+New Lean slots default to checking submitted proofs against an independent reference export.
+Older slots retain their original toolchain and in-process theorem check.
 """
 from __future__ import annotations
 
@@ -83,12 +86,14 @@ def _publish(dst: Path, files: Dict[str, str | bytes]) -> None:
         (dst / name).chmod(stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
 
 
-def _project(workdir: Path, files: Dict[str, str], compiled: Optional[Path] = None) -> Path:
+def _project(workdir: Path, files: Dict[str, str], compiled: Optional[Path] = None,
+             toolchain: Optional[str] = None) -> Path:
     """Write a Lake project. `compiled`: a slot's `lean/build`, the frozen files as compiled at freeze. A new project
-    starts with a copy of it, and Lake compiles no module again whose source and imports are the frozen ones."""
+    starts with a copy of it, and Lake compiles no module again whose source and imports are the frozen ones.
+    `toolchain`: the Lean version, default the package's; a slot passes the one it was frozen on."""
     from spire.design_db.lean.bridge import write_lean_project
     workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
-    write_lean_project(workdir, [n[:-5] for n in files if n.endswith(".lean")])
+    write_lean_project(workdir, [n[:-5] for n in files if n.endswith(".lean")], toolchain=toolchain)
     for name, text in files.items():
         (workdir / name).write_text(text)
     build = workdir / ".lake" / "build"
@@ -133,22 +138,43 @@ def lean_errors(text: str, limit: int = 6000, each: int = 1500) -> str:
     return "\n".join(out)
 
 
-def _build(workdir: Path, target: str | Sequence[str], budget_s: float, err, what: str) -> str:
+def _build(workdir: Path, target: str | Sequence[str], budget_s: float, err, what: str, *, sandbox=False) -> str:
     from spire.design_db.lean.bridge import LeanBuildError, lake_build
     try:
-        return lake_build(workdir, *([target] if isinstance(target, str) else target), timeout=budget_s)
+        return lake_build(workdir, *([target] if isinstance(target, str) else target), timeout=budget_s, sandbox=sandbox)
     except LeanBuildError as exc:
         raise err(f"{what}:\n{lean_errors(str(exc))}") from None
     except subprocess.TimeoutExpired:
         raise err(f"{what}: lake build exceeded {budget_s:g} s") from None
 
 
-def _check(workdir: Path, module: str, theorem: str, expected: str, err) -> Dict[str, Any]:
+def _check(workdir: Path, module: str, theorem: str, expected: str, err, *, sandbox=False) -> Dict[str, Any]:
     from spire.design_db.lean.bridge import ProofCheckError, TheoremCheck, check_theorems
     try:
-        return check_theorems(workdir, [TheoremCheck(module=module, theorem=theorem, expected_type=expected)])
+        return check_theorems(workdir, [TheoremCheck(module=module, theorem=theorem, expected_type=expected)],
+                              sandbox=sandbox)
     except ProofCheckError as exc:
         raise err(lean_errors(str(exc))) from None
+
+
+def _validate_proof_check(value: str) -> str:
+    if value not in ("strict", "basic"):
+        raise DesignDBError(f"lean.proof_check must be strict or basic, got {value!r}")
+    return value
+
+
+def proof_check(verification: Dict[str, Any]) -> str:
+    """Read both the current policy and records from before proof_check was introduced."""
+    if "proof_check" in verification:
+        policy = _validate_proof_check(verification["proof_check"])
+        version = re.search(r"v(\d+)\.(\d+)", verification.get("toolchain") or "")
+        if policy == "strict" and version and tuple(map(int, version.groups())) < (4, 35):
+            raise DesignDBError("strict checking requires Lean 4.35 or newer, use basic for this older slot")
+        return policy
+    legacy = verification.get("judge", "none")
+    if legacy not in ("export+kernel", "none"):
+        raise DesignDBError(f"unknown legacy proof check: {legacy!r}")
+    return "strict" if legacy == "export+kernel" else "basic"
 
 
 # --- contract statements -------------------------------------------------------------------------
@@ -230,19 +256,22 @@ def _sat_proof_text(circuit_mod: str, proof_mod: str, statement: str, *, solver_
 def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
                              lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False,
                              keep_dir: Optional[Path] = None, auto: bool = False,
-                             settings: Optional[Dict[str, Any]] = None,
+                             settings: Optional[Dict[str, Any]] = None, proof_check: Optional[str] = None,
                              db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Freeze the Lean oracle: Spec = equivalence to the golden. Compiles the four frozen files once;
     writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
     `lean-sat` slot: the gate proves each candidate with a fixed whole-design `bv_decide` template
     (SAT-as-CEC), so no proof is authored or accepted — combinational slots only. `settings`: the slot's cost
-    settings (`verify_sim.cost_settings`, spec `golden`), kept in the record."""
+    settings. Submitted proofs use strict checking by default."""
     from spire.design_db.lean.bridge import (LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports, default_spec_lean,
                                              interface_to_lean)
     d = DesignDB.open(db)
     slot, spec = _slot(d, spec_key)
     if auto and _sequential(spec):
         raise DesignDBError("lean-sat (whole-design bv_decide) applies to combinational slots only")
+    if auto and proof_check is not None:
+        raise DesignDBError("proof_check only applies to submitted Lean proofs")
+    policy = {} if auto else {"proof_check": _validate_proof_check("strict" if proof_check is None else proof_check)}
     golden = d.read_json(slot / "golden_lean.json", None)
     if golden is None:
         raise DesignDBError("the golden was not translatable to Lean at registration — this slot cannot be Lean-gated")
@@ -256,7 +285,7 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
         _build(work, ("Spec", "Structured"), lake_budget_s, DesignDBError, "frozen Lean files do not compile")
         compiled = {} if dry_run else _compiled(work)
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean-sat" if auto else "lean", "spec": "golden",
-                    **entries,
+                    **entries, **policy,
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
                     "spec_sha": _sha(files["Spec.lean"]), "interface_sha": _sha(files["Interface.lean"]),
                     "semantics_sha": _sha(files["SpireSemantics.lean"]), "structured_sha": _sha(files["Structured.lean"]),
@@ -287,7 +316,8 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
       `<WORST_CYCLES>` in the statement) and `lean.objective_constants` (with `swacp`: the constants of the system
       the design is a part of) and `lean.delay_limit` (optional: a design whose delay is above it is
       rejected) and `lean.keep_registers` (optional, default false: the slot's metrics count every register of a
-      design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`); `slot_params` (optional,
+      design as written, duplicated ones too, see `spire.helpers.KEEP_REGISTERS_PASSES`) and `lean.proof_check`
+      (strict by default, or basic); `slot_params` (optional,
       top level: the slot's parameters, part of its key) and `rtlscout_metric` (optional, top level: area and delay
       are measured by an RTLScout cost, `verify_sim.slot_rtlscout_metric`) and `starting_point_admitted` (optional,
       top level, default true; false: the starting point does not meet the contract, `lean.starting_point_proof`
@@ -329,6 +359,7 @@ def read_contract_folder(folder: str | Path) -> Dict[str, Any]:
     shape = lean.get("statement")
     return {"folder": folder, "statement": statement.strip() if admitted else None,
             "starting_point_admitted": admitted, "state_addressing": bool(lean.get("state_addressing")),
+            "proof_check": _validate_proof_check(lean.get("proof_check", "strict")),
             "shape": check_statement_shape(shape) if shape is not None else None,
             "checks": testbench_checks(lean.get("testbench_checks") or [], meta_path),
             **folder_cost_settings(meta, "lean", meta_path),
@@ -442,6 +473,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         else:
             observed = observe_testbench(src["folder"], golden_v, Path(td), checks=src["checks"])
     verification = {"schema": VERIFICATION_SCHEMA, "method": "lean", "spec": "contract",
+                    "proof_check": src["proof_check"],
                     **({} if admitted else {"starting_point": {"admitted": False, "delay": delay,
                                                                "testbench": observed}}),
                     "lake_budget_s": float(lake_budget_s), "toolchain": LEAN_TOOLCHAIN,
@@ -527,7 +559,7 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
     expected = layer_statement(name, sequential=_sequential(_spec))
     with tempfile.TemporaryDirectory(prefix="spire_ddb_spec_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files},
-                        slot / "lean" / COMPILED)
+                        slot / "lean" / COMPILED, toolchain=read_verification(d, spec_key, {}).get("toolchain"))
         log = _build(work, f"{name}Proof", lake_budget_s, SpecRejected, f"spec layer {name}: equiv proof does not build")
         axioms = _check(work, f"{name}Proof", f"{name}.equiv", expected, SpecRejected)
     record = {"name": name, "author": author, "admitted": now_ts(), "statement": expected, "axioms": axioms,
@@ -541,7 +573,7 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 # --- gate ----------------------------------------------------------------------------------------
 
 def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
-                  auto: bool = False, constants: Optional[Dict[str, int]] = None,
+                  auto: bool = False, sandbox: Optional[bool] = None, constants: Optional[Dict[str, int]] = None,
                   db: Optional[str | Path] = None, design_v: Optional[Path] = None) -> Dict[str, Any]:
     """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
     D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write; a contract slot also runs its
@@ -555,6 +587,7 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     slot_dir, spec = _slot(d, spec_key)
     verification = read_verification(d, spec_key, {})
     addressed = bool(verification.get("state_addressing"))         # contract slots: stateBits, flipBit
+    tc = verification.get("toolchain")                              # the Lean version the slot was frozen on
     ctx = _context(d, spec_key)
     circuit_mod, proof_mod = design_modules(hash10)
     pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
@@ -579,24 +612,44 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
             raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
         files[f"{proof_mod}.lean"] = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
     elif proof is None:
-        work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED)
+        work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED, toolchain=tc)
         _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
         todo = (f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                 f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
         raise VerificationFailed(_handout_testbench(d, spec_key, design_v, declared or {}, todo))
     else:
         files[f"{proof_mod}.lean"] = _text(proof)
-    work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED)
-    log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check")
-    axioms = _check(work, proof_mod, f"{proof_mod}.{FINAL_THEOREM}", statement, ProofRejected)
+    work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED, toolchain=tc)
+    theorem = f"{proof_mod}.{FINAL_THEOREM}"
+    policy = "basic" if auto else proof_check(verification)
+    if sandbox is None:
+        sandbox = policy == "strict"
+    if policy == "strict":
+        from spire.design_db.lean.proof_check import CheckError, check_proof
+        challenge = {**{n: ctx[n] for n in FROZEN}, f"{circuit_mod}.lean": circuit}
+        try:
+            verdict = check_proof(solution=work, solution_module=proof_mod, theorem=theorem, statement=statement,
+                                  circuit_module=circuit_mod, challenge_files=challenge,
+                                  workdir=Path(workdir) / "_check", build_budget_s=budget_s, toolchain=tc,
+                                  sandbox=sandbox)
+        except CheckError as exc:
+            if exc.kind == "build":
+                raise ProofFailed(f"proof does not check:\n{lean_errors(str(exc))}") from None
+            if exc.kind == "reject":
+                raise ProofRejected(str(exc)) from None
+            raise DesignDBError(f"strict proof check unavailable: {exc}") from None
+        axioms, log = verdict["axioms"], verdict["log"]
+    else:
+        log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check", sandbox=sandbox)
+        axioms = _check(work, proof_mod, theorem, statement, ProofRejected, sandbox=sandbox)
     return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
-            "statement": statement, "declared": declared}
+            "statement": statement, "declared": declared, "proof_check": policy, "proof_sandbox": sandbox}
 
 
 
 # --- library modules -----------------------------------------------------------------------------
 
-def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = None,
+def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = None, sandbox: bool = False,
                lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False, keep_dir: Optional[Path] = None,
                db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Admit a library module `<Name>.lean` into the slot so any later proof may `import <Name>` — e.g. a
@@ -615,8 +668,8 @@ def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = 
     files = {f"{name}.lean": _text(path)}
     with tempfile.TemporaryDirectory(prefix="spire_ddb_mod_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files},
-                        slot / "lean" / COMPILED)
-        log = _build(work, name, lake_budget_s, SpecRejected, f"module {name}: does not build")
+                        slot / "lean" / COMPILED, toolchain=read_verification(d, spec_key, {}).get("toolchain"))
+        log = _build(work, name, lake_budget_s, SpecRejected, f"module {name}: does not build", sandbox=sandbox)
     record = {"name": name, "author": author, "admitted": now_ts(), "depends_on": lean_imports(files[f"{name}.lean"])}
     if dry_run:
         return {**record, "dry_run": True, "log": log}
