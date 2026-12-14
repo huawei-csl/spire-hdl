@@ -23,6 +23,7 @@ from spire.visitor import expr_children
 # The flat netlist IR now lives in spire.ir (one-way layering: component -> ir -> spire).
 # Re-exported here so existing `from spire.component import IOCollector/...` keep working.
 from spire.ir import (Netlist, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
+from spire.reset import DEFAULT_RESET, Reset, ResetLike, split_reset
 # IO normalization helpers live in the composite layer; re-exported here for back-compat
 # (e.g. `from spire.component import iter_values`).
 from spire.composite.record import CompositeRecord, _to_composite, iter_values
@@ -89,39 +90,44 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     # convenience helpers -------------------------------------------------------
 
     def to_verilog(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None, **emit_opts) -> str:
+                   with_reset: ResetLike = None, **emit_opts) -> str:
         """Lower to the netlist IR and emit Verilog. Users never touch the IR directly."""
         return self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).to_verilog(**emit_opts)
 
     def to_verilog_file(self, filepath: str, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                        with_reset: Optional[bool] = None, **emit_opts) -> None:
+                        with_reset: ResetLike = None, **emit_opts) -> None:
         self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).to_verilog_file(filepath, **emit_opts)
 
     def to_aag(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-               with_reset: Optional[bool] = None) -> List[str]:
+               with_reset: ResetLike = None) -> List[str]:
         """Lower to the netlist IR and export AIGER (AAG) lines."""
         from spire.aiger import AigerExporter
         return AigerExporter(self.to_netlist(name, with_clock=with_clock, with_reset=with_reset)).get_aag()
 
     def analyze(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                with_reset: Optional[bool] = None, **opts) -> GraphReport:
+                with_reset: ResetLike = None, **opts) -> GraphReport:
         """Lower to the netlist IR and run combinational-cone analysis."""
         return self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).analyze(**opts)
 
     def to_netlist(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None) -> 'Netlist':
+                   with_reset: ResetLike = None) -> 'Netlist':
         """Lower to the netlist IR. A flag left at ``None`` (the default) follows the design: ``clk``/``rst`` are
-        added iff it holds registers or clocked memories. Explicit True/False always wins."""
+        added iff it holds registers or clocked memories. Explicit True/False always wins. ``with_reset`` may also
+        be a :class:`spire.reset.Reset` -- synchronous or asynchronous, either polarity, any port name -- which
+        means True with that style; ``True`` is ``Reset()``, asynchronous and active-high ``rst``."""
         # Deterministic default name: the component's class name. Clock/reset are attached after signal
         # collection, once the auto mode can see the registers.
         module = Netlist(name or self.name, with_clock=False, with_reset=False)
 
+        # The framework's port names: the clock, and the reset the style names ("rst" unless one says otherwise).
+        style = split_reset(with_reset)[1] or DEFAULT_RESET
+        reserved = ("clk", style.port_name)
         for sig in self.get_ios().to_list():
             sig: Signal
 
             # Clock and reset are framework-provided, never IO leaves: added automatically for registered designs,
             # or requested via with_clock/with_reset.
-            if sig.name in ("clk", "rst"):
+            if sig.name in reserved:
                 raise ValueError(f"IO leaf '{sig.name}': clock/reset are not declared in a component's IO — "
                                  f"they are added automatically when the design has registers (or pass "
                                  f"with_clock=True / with_reset=True to to_netlist()/to_verilog())")

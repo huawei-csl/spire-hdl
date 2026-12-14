@@ -36,6 +36,7 @@ from spire.expr import (
     mux,
 )
 from spire.component import CustomVerilogComponent
+from spire.ir import clocking_of, emitting_netlist
 from spire.io_record import IORecord, Input, Output
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
 
@@ -203,6 +204,8 @@ class FIFOPrimitive(CustomVerilogComponent):
         dpu    = f"{n}__do_push"
         dpo    = f"{n}__do_pop"
 
+        # The module's clock and reset style (spire.reset.Reset), not a hardcoded `posedge rst`.
+        clk, sens, in_reset = clocking_of(emitting_netlist())
         L: list[str] = []
         L.append(f"  // --- FIFOPrimitive (uid={u}, depth={D}, width={W}) ---")
         L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
@@ -214,18 +217,18 @@ class FIFOPrimitive(CustomVerilogComponent):
         L.append(f"  wire {fl_w} = ({cnt} == {D});")
         L.append(f"  wire {dpu} = {push} & ~{fl_w};")
         L.append(f"  wire {dpo} = {pop}  & ~{ep_w};")
-        # Storage write lives in its OWN clock-only always block (no `posedge rst` in the
+        # Storage write lives in its OWN clock-only always block (no reset in the
         # sensitivity list). yosys can only infer a memory for `mem` when its write port is
         # single-clock; with the write inside the async-reset block below it would flatten to
         # D discrete flip-flops. The async read `mem[rd_ptr]` (captured into dout_r) then
         # becomes the inferred memory's read port. Both blocks are posedge-clk NBA, so the
         # write/read ordering (readFirst) is unchanged.
-        L.append(f"  always @(posedge clk) begin")
+        L.append(f"  always @(posedge {clk}) begin")
         L.append(f"    if ({dpu}) {mem}[{wr_ptr}] <= {din};")
         L.append(f"  end")
-        # Control state (pointers / count / registered output) keeps the async reset.
-        L.append(f"  always @(posedge clk or posedge rst) begin")
-        L.append(f"    if (rst) begin")
+        # Control state (pointers / count / registered output) takes the module's reset, whatever its style.
+        L.append(f"  always @({sens}) begin")
+        L.append(f"    if ({in_reset}) begin")
         L.append(f"      {wr_ptr} <= 0;")
         L.append(f"      {rd_ptr} <= 0;")
         L.append(f"      {cnt}    <= 0;")

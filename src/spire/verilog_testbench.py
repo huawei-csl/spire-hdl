@@ -136,7 +136,8 @@ class TestbenchGenSimulator(SimulatorBase):
         if not self.m.with_reset:
             return self
         self._sim.reset(asserted)
-        value = 1 if asserted else 0
+        style = self.m.reset_style      # the pin level follows the reset's polarity
+        value = style.asserted_level if asserted else style.deasserted_level
         self._events.append(
             _Event(
                 action="set",
@@ -147,7 +148,10 @@ class TestbenchGenSimulator(SimulatorBase):
                 },
             )
         )
-        if asserted:
+        # Check the outputs with reset asserted only where the RTL's state is defined there: an asynchronous
+        # reset has just loaded it, a synchronous one has not, and before the first clock edge the registers
+        # hold power-on values the 2-state Python simulator starts at init and the RTL does not.
+        if asserted and (style.is_async or self._sim._time_steps > 0):
             # allow combinational paths to settle with reset asserted
             self._events.append(
                 _Event(
@@ -275,8 +279,15 @@ class TestbenchGenSimulator(SimulatorBase):
 
         lines.append("")
         for s in self.inputs:
-            init_literal = self._literal(0, s.typ.width)
+            # Every input starts at 0, except the reset pin, which starts deasserted: an active-low reset
+            # starting at 0 would make its first assertion no edge at all.
+            level = self.m.reset_style.deasserted_level if s is self.m.rst else 0
+            init_literal = self._literal(level, s.typ.width)
             lines.append(f"    {s.name} = {init_literal};")
+        if self.m.with_reset and self.m.reset_style.active_low:
+            # Let the deasserted 1 settle before the first event: an assertion in the same time step would be
+            # 0 -> 1 -> 0 to a simulator that starts the reg at 0 and compares between steps, and no negedge.
+            lines.append(f"    #{self._format_delay(self.eval_delay)};")
         lines.append("")
 
         for event in self._events:
@@ -367,7 +378,7 @@ class TestbenchGenSimulator(SimulatorBase):
                           expected value columns. If None, all outputs are checked.
         """
         if input_stimuli is None:
-            data_inputs = [s for s in self.inputs if s.name not in ("clk", "rst")]
+            data_inputs = [s for s in self.inputs if s is not self.m.clk and s is not self.m.rst]
         else:
             data_inputs = [self._by_name[nm] for nm in input_stimuli]
         if not data_inputs:
@@ -422,9 +433,9 @@ class TestbenchGenSimulator(SimulatorBase):
         clk_sig = next((s for s in all_inputs if s.name == "clk"), None)
         if clk_sig is not None:
             lines.append(f"    {clk_sig.name} = 1'b0;")
-        rst_sig = next((s for s in all_inputs if s.name == "rst"), None)
-        if rst_sig is not None:
-            lines.append(f"    {rst_sig.name} = 1'b0;")
+        rst_sig = self.m.rst if self.m.with_reset else None
+        if rst_sig is not None:      # starts deasserted, at the level its polarity names
+            lines.append(f"    {rst_sig.name} = 1'b{self.m.reset_style.deasserted_level};")
         lines.append(f"    fd = $fopen(\"{data_file}\", \"r\");")
         lines.append("    if (fd == 0) begin")
         lines.append(f"      $display(\"Failed to open {data_file}\");")

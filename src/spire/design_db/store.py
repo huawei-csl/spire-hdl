@@ -211,7 +211,9 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
     if spec is None:
         spec = {"schema": SPEC_SCHEMA, "name": reg_name, "ports": ports, "class": circuit_class,
                 "clock": {"clk": clk.name if clk is not None else None,
-                          "rst": rst.name if rst is not None else None},
+                          "rst": rst.name if rst is not None else None,
+                          # the level that holds the design in reset (spire.reset.Reset); absent means high
+                          "rst_active_low": bool(rst is not None and module.reset_style.active_low)},
                 "golden_sha": hashlib.sha256(verilog.encode("utf-8")).hexdigest(),
                 "created": now, "registered_from": []}
     if reg_name not in [r["name"] for r in spec["registered_from"]]:
