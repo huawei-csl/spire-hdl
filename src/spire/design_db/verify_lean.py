@@ -41,6 +41,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
+from spire.design_db.lean.proof_check import BuildSandbox, LeanBuild
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import (VERIFICATION_SCHEMA, ProofFailed, ProofRejected, SpecRejected, TestbenchDisagrees,
                                     VerificationFailed, is_contract, read_verification)
@@ -573,7 +574,7 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 # --- gate ----------------------------------------------------------------------------------------
 
 def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
-                  auto: bool = False, sandbox: Optional[bool] = None, constants: Optional[Dict[str, int]] = None,
+                  auto: bool = False, sandbox: Optional[BuildSandbox] = None, constants: Optional[Dict[str, int]] = None,
                   db: Optional[str | Path] = None, design_v: Optional[Path] = None) -> Dict[str, Any]:
     """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
     D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write; a contract slot also runs its
@@ -638,18 +639,18 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
             if exc.kind == "reject":
                 raise ProofRejected(str(exc)) from None
             raise DesignDBError(f"strict proof check unavailable: {exc}") from None
-        axioms, log = verdict["axioms"], verdict["log"]
     else:
-        log = _build(work, proof_mod, budget_s, ProofFailed, "proof does not check", sandbox=sandbox)
-        axioms = _check(work, proof_mod, theorem, statement, ProofRejected, sandbox=sandbox)
-    return {"files": files, "axioms": axioms, "log": log, "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
-            "statement": statement, "declared": declared, "proof_check": policy, "proof_sandbox": sandbox}
+        build = LeanBuild("basic", proof_mod, budget_s, theorem, statement)
+        verdict = build.run(work, sandbox=sandbox)
+    return {"files": files, "axioms": verdict["axioms"], "log": verdict["log"],
+            "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
+            "statement": statement, "declared": declared, "proof_check": policy, "proof_sandbox": bool(sandbox)}
 
 
 
 # --- library modules -----------------------------------------------------------------------------
 
-def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = None, sandbox: bool = False,
+def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = None, sandbox: BuildSandbox = False,
                lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False, keep_dir: Optional[Path] = None,
                db: Optional[str | Path] = None) -> Dict[str, Any]:
     """Admit a library module `<Name>.lean` into the slot so any later proof may `import <Name>` — e.g. a
@@ -669,7 +670,7 @@ def add_lean_module(spec_key: str, module_lean: Any, *, author: Optional[str] = 
     with tempfile.TemporaryDirectory(prefix="spire_ddb_mod_") as td:
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", {**ctx, **files},
                         slot / "lean" / COMPILED, toolchain=read_verification(d, spec_key, {}).get("toolchain"))
-        log = _build(work, name, lake_budget_s, SpecRejected, f"module {name}: does not build", sandbox=sandbox)
+        log = LeanBuild("module", name, lake_budget_s).run(work, sandbox=sandbox)["log"]
     record = {"name": name, "author": author, "admitted": now_ts(), "depends_on": lean_imports(files[f"{name}.lean"])}
     if dry_run:
         return {**record, "dry_run": True, "log": log}

@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from spire.design_db.lean.proof_check import BuildSandbox
 from spire.design_db.store import DesignDB, DesignDBError, now_ts
 from spire.design_db.verify import (METHODS, SPECS, CECInapplicable, SlotUnverified, VerificationError,
                                     VerificationFailed, cec_check, is_contract, read_verification,
@@ -440,7 +441,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
               proof: Any = None, lean_workdir: Optional[Path] = None,
               hash10: str = "", constants: Optional[Dict[str, int]] = None,
               design_py: Optional[Path] = None, contract: bool = False,
-              sandbox: Optional[bool] = None) -> Optional[Dict[str, Any]]:
+              sandbox: Optional[BuildSandbox] = None) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
     returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
     Lean project lives in `lean_workdir` (kept) or a temp dir. `constants`: the design file's declared values.
@@ -637,7 +638,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
 
 def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
                  budget_s: Optional[float] = None, proof: Any = None,
-                 workdir: Optional[str | Path] = None, sandbox: Optional[bool] = None) -> Dict[str, Any]:
+                 workdir: Optional[str | Path] = None, sandbox: Optional[BuildSandbox] = None) -> Dict[str, Any]:
     """Advisory verification: run the slot's frozen oracle against ``design`` **without admitting
     anything** — the same check ``insert_design`` gates on (the run is logged like an insert's). Returns
     ``{"verdict": "PASS", "method": …}``; raises the same ``VerificationError`` subclasses (and a
@@ -693,7 +694,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                   db: Optional[str | Path] = None, budget_s: Optional[float] = None,
                   python_copy: Optional[str | Path] = None,
                   provenance: Optional[Dict[str, Any]] = None, proof: Any = None,
-                  sandbox: Optional[bool] = None) -> InsertResult:
+                  sandbox: Optional[BuildSandbox] = None) -> InsertResult:
     """Verify ``design`` against the slot's frozen verification and, if correct, admit it.
 
     ``design`` may be a **python design file** (``*.py`` defining ``build() -> Component/Netlist``
