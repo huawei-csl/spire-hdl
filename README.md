@@ -10,53 +10,49 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-BSD--3--Clause--Clear-blue.svg" alt="License: BSD-3-Clause-Clear"></a>
 </p>
 
-**Spire** — a modern Python HDL that compiles concise, composable hardware descriptions to synthesizable Verilog and AIG netlists, with synthesis optimization and a cycle-accurate simulator built in.
+**Spire** is a Python HDL with built-in synthesis optimization and a cycle-accurate simulator. It compiles hardware descriptions to synthesizable Verilog and AIG netlists.
 
-- **Built for humans and agents alike:** a small surface that stays readable as a design grows
-- **Reduces area and delay vs. a traditional Verilog flow:** optimization is part of the compile
-- **Integrated with ABC and mockturtle:** modern synthesis optimization wired directly into the compilation pipeline
-- **Arithmetic library with automated replacement:** swap adders, multipliers, and FP cores driven by an objective
-- **Cycle-accurate Python simulator:** drive inputs, tick clocks, inspect expressions/outputs without leaving Python
-- **Content-addressed optimization cache:** instant re-runs via the `@abc_optimized` decorator
+- Logic optimization with ABC and mockturtle
+- Automatic selection of arithmetic circuits for area, delay, or area–delay product
+- Cycle-by-cycle inspection of signals and expressions in Python
+- Content-addressed caching of `@abc_optimized` results
 
-## Optimizations built in 💡
+## Synthesis and optimization 💡
 
 Spire supports **source-level optimization intent**: the designer marks *what* to optimize (e.g. a module, FSM, or arithmetic block) directly in the HDL source, and the compiler realizes it through synthesis-aware passes.
 
 Because these passes run as part of the compile, the emitted Verilog is already small and fast before external tools see it. Each feature's guide below includes measured results against a plain Yosys flow on the same RTL.
 
-### 🔢 Arithmetic auto-replacement: `@arithmetic_optimized`
+### Arithmetic auto-replacement: `@arithmetic_optimized`
 
 Drops in topology-tuned adders, multipliers, and MAC fusions against an `area` / `delay` / `adp` objective. MAC patterns (`a*b + c`) are fused into single column-reduction units, eliminating a full adder stage. See [`README_arithmetic_optimization.md`](docs/README_arithmetic_optimization.md).
 
-### 🧩 ABC decorator: `@abc_optimized`
+### ABC decorator: `@abc_optimized`
 
-One decorator stacks modern AIG synthesis (`resyn2`, `&deepsyn`) onto any `Component` or function, with a content-addressed cache for instant re-runs. It stacks with `@arithmetic_optimized` for compounding wins — ABC cleans up after the arithmetic rewriter. See [`README_optimization_decorators.md`](docs/README_optimization_decorators.md).
+One decorator stacks modern AIG synthesis (`resyn2`, `&deepsyn`) onto any `Component` or function, with a content-addressed cache for instant re-runs. When combined with `@arithmetic_optimized`, ABC optimizes the logic produced by the arithmetic rewriter. See [`README_optimization_decorators.md`](docs/README_optimization_decorators.md).
 
-### 🎯 FSM + encoding search: `optimized_fsm` / `optimized_encoding`
+### FSM + encoding search: `optimized_fsm` / `optimized_encoding`
 
-Hopcroft state minimisation and bit-assignment search as two composable context managers — nest both for compounding cell-count reductions, with no hand-tuned encoding tables. See [`README_fsm_optimization.md`](docs/README_fsm_optimization.md).
+`optimized_fsm` uses Hopcroft’s algorithm to merge equivalent states. `optimized_encoding` searches for a bit assignment. Nesting the two context managers can further reduce the cell count without hand-tuned encoding tables. See [`README_fsm_optimization.md`](docs/README_fsm_optimization.md).
 
-### 🔀 Selection & reduction topologies: `selection_topology` / `spire.reduce`
+### Selection & reduction topologies: `selection_topology` / `spire.reduce`
 
 Chained conditionals and reduction loops both lower to linear, O(N)-deep mux cascades. `selection_topology` re-emits `switch_`/`if_` blocks and hand-built mux chains in log-depth form (`onehot`, `bittree`, priority-preserving `tournament`, or `auto`), with the one-hot modes validated against provably-disjoint case labels. `spire.reduce` builds balanced trees for `max_` / `min_` / `argmax_` / `sum_` / `reduce_tree`, plus `prefix_scan` for running results. Rewrites are eager, so Verilog, AIG export, and the simulator all see the same structure. Details: [`README_control_structures.md`](docs/README_control_structures.md) and [`README_reductions.md`](docs/README_reductions.md).
 
-### 🛠️ Fine-grained architecture selection: `arithmetic_generator`
+### Fine-grained architecture selection: `arithmetic_generator`
 
-Beyond the automatic passes above, the unified arithmetic generator lets you hand-pick the exact micro-architecture of an adder, multiplier, MAC, or matmul (partial-product generation, compression-tree topology, and final-stage adder), then emit Verilog/AIG, simulate, and collect Yosys metrics for direct comparison. See [`README_arithmetic_generator.md`](docs/README_arithmetic_generator.md).
+Beyond the automatic passes above, the unified arithmetic generator allows explicit selection of the microarchitecture of an adder, multiplier, MAC, or matmul (partial-product generation, compression-tree topology, and final-stage adder). It can then emit Verilog/AIG, simulate the design, and collect Yosys metrics for direct comparison. See [`README_arithmetic_generator.md`](docs/README_arithmetic_generator.md).
 
-### 🗃️ Design DB — a verified subcircuit library: `@from_design_db`
+### Design DB (verified subcircuit library): `@from_design_db`
 
-A content-addressed, **verification-gated library of subcircuit implementations**. Decorating a
-function registers its golden spec as a *slot*; producers (tools, agents, humans) insert
-alternative implementations through a verification gate, where each candidate is **proven
-equivalent to the golden** (CEC or golden-simulated sim) before admission. Every later compile
-**splices in the best admitted design** for the chosen objective (`area` / `delay` / `adp`).
+Design DB is a content-addressed library of subcircuit implementations. Decorating a function
+with `@from_design_db` registers its reference implementation as a *slot*. Alternative
+implementations are verified against the reference using either formal equivalence checking
+(CEC) or simulation before admission to the database. During compilation, Spire selects the
+best available implementation for the specified objective (`area` / `delay` / `adp`).
 See [`README_design_db.md`](docs/README_design_db.md).
 
-## Overview
-
-### 🪶 Minimal core
+## Architecture
 
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
@@ -64,7 +60,7 @@ In its simplest form, Spire only needs these core files. This is intentional —
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. The flat netlist IR it lowers to lives in **[`spire/ir.py`](src/spire/ir.py)** (`Netlist`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
 
-### 📖 Further reading
+### Further reading
 
 Deeper guides for specific features:
 
@@ -110,7 +106,7 @@ The library relies on the packages listed in `requirements.txt`.
 
 ### 1. Describe a component
 
-A `Component` is the one abstraction you author. Declare its IO once with `IORecord`
+The `Component` class is the basic building block of a Spire design. Declare its IO once with `IORecord`
 (field names become signal names; `Input`/`Output` set direction), put the logic in
 `elaborate()`, and emit Verilog directly — without ever touching the IR:
 
@@ -141,6 +137,8 @@ print(demo.to_verilog(name="LogicDemo"))
 ```
 
 `to_verilog()` checks that every output has a driver (and every register a next-state assignment) before emitting Verilog (see [`component.py`](src/spire/component.py)).
+
+**Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
 **Registers** are created via the standalone `Register` class, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
 
@@ -178,7 +176,7 @@ The simulator keeps track of inputs, wires, outputs, and registers, supports `ev
 
 ### 3. Export, import & equivalence-check
 
-A `Component` converts to Verilog, AIGER, or the flat netlist IR — and re-imports the same formats — so you can hand a design to synthesis, optimize it externally, and check the result is still equivalent:
+A `Component` converts to Verilog, AIGER, or the flat netlist IR and re-imports the same formats, allowing external synthesis, optimization, and subsequent equivalence checking.
 
 ```python
 from spire import Component
@@ -209,11 +207,11 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 
 ## Components and the netlist IR
 
-- `Component` is the one abstraction you author. It builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports designs from Verilog or AIG formats (`from_verilog`, `from_aag_lines`, `from_netlist`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired. Components expose `get_ios()` / `get_spec()` as the single IO normalization point — also what drives port regrouping when you import flattened designs (see [`component.py`](src/spire/component.py)).
+- `Component` builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports designs from Verilog or AIG formats (`from_verilog`, `from_aag_lines`, `from_netlist`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired. Components expose `get_ios()` / `get_spec()` as the single IO normalization point — also what drives port regrouping when importing flattened designs (see [`component.py`](src/spire/component.py)).
 - `Netlist` (in [`spire.ir`](src/spire/ir.py)) is the flat, lowered netlist that every backend consumes — Spire's internal IR. Power users can build one directly: it offers constructors for inputs, outputs, wires, and registers; signal enumeration; Verilog emission with automatic width fitting; and an `analyze()` routine reporting combinational depth and node counts. The quick start never needs it.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
 
-Short component + hierarchy usage example:
+In the example below, `Sum3Hierarchical` connects two `SimpleAdder` instances. The second adder has a 9-bit input to accommodate the carry from the first.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
@@ -253,9 +251,7 @@ class Sum3Hierarchical(Component):
 print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # one flat module, built from embedded components
 ```
 
-### Hierarchical design with components
-
-Components are how to build hierarchy: instantiate one inside another, adapt its IO, or drop in a pre-synthesized netlist — all without leaving Python. A common pattern wraps a reusable Spire block (see [`multipliers_ext.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext.py)). It is also possible to import an external AIG module, turn it into a `Component`, and use it directly as a native Spire block inside a larger generator (see [`multipliers_ext_optimized.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext_optimized.py)). The same approach covers Verilog imports, so Spire code and external IP mix freely.
+The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext.py) and imported designs. For example, [`multipliers_ext_optimized.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext_optimized.py) wraps an external AIG in a `Component`. Imported Verilog modules can also serve as subcomponents.
 
 ## Composite data types
 
@@ -294,7 +290,7 @@ payload[1] @= payload[0]   # element-wise copy between bundles
 The simulator supports both combinational and sequential designs:
 
 - `eval()` recomputes combinational logic and captures registered probes.
-- `set()` and `get()` let you drive or inspect signals by name.
+- `set()` and `get()` provide write and read access to signals by name.
 - `step()` advances the clock, committing register next-state expressions while honoring asynchronous resets.
 - `watch()` and `peek_next()` provide scope-style visibility for debugging complex pipelines.
 
@@ -309,9 +305,6 @@ for _ in range(5):
     sim.step()
 write_vcd(trace_by_names=sim.get_trace_by_names(), filename="run.vcd", top_module="LogicDemo", timescale="1ns")
 ```
-
-## Slices
-Spire signals follow Python's indexing convention. For example, `sig[4:7]` creates a new expression made up of bits 4, 5, and 6 (counted from the LSB) of the original expression `sig`.
 
 ## Examples
 
