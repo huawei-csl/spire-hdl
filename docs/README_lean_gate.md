@@ -517,3 +517,17 @@ freeze reads only `sim.objective`, `sim.objective_constants`, `sim.delay_limit`,
 before the slot is written (unless the folder says `"starting_point_admitted": false`, see "A starting point that
 does not meet the contract" above). A design must be a `.py` file when the slot has python checks. Lean and sim
 slots of one starting point have the same key: use one DB per arm.
+
+## Isolated elaboration
+
+An orchestrator can run `python -P -m spire.design_db.lean.ir_json design.py` inside an
+isolated worker with Spire installed. The worker writes a JSON graph and contract constants
+to stdout. On the host, `lean.ir_json.decode` rebuilds the graph using Spire constructors.
+Wrap the result and staged source paths in `spire.design_db.insert.Elaboration` and pass it
+to `insert_design`. The gate generates both the Lean circuit and Verilog from the graph.
+The worker supplies neither executable Python objects nor a verdict.
+
+Use matching Spire revisions on both sides. The graph is an internal transport format for
+Lean-supported designs. Custom Verilog and memories remain unsupported. The caller supplies
+the isolation method recorded as `verification.elaboration_sandbox`. A local Python build
+records `null`.

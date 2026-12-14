@@ -148,11 +148,8 @@ def _pre_translate(net, ports, state_addressing: bool = False) -> None:
         pass
 
 
-def _elaborate_python(py: Path, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
-    """Elaborate a python design file — it must define ``build() -> Component/Netlist`` — into a
-    Verilog file inside ``tdir``. The generated Verilog is what the gate verifies and what the DB
-    stores as the canonical ``design.v``; the python is stored alongside as the *source* (correct
-    by construction: the .v is its elaboration). Returns ``(verilog_path, python_source_info)``."""
+def _build_python(py: Path) -> tuple:
+    """Execute build() and collect the contract constants in the same process."""
     import runpy
     py = Path(py).resolve()
     if not py.exists():
@@ -177,13 +174,32 @@ def _elaborate_python(py: Path, tdir: Path, lean_ports=None, state_addressing: b
     finally:
         sys.path.remove(entry_dir)
     from spire.design_db.keys import normalize
-    net = normalize(module)
+    return normalize(module), _declared_constants(ns)
+
+
+@dataclass
+class Elaboration:
+    """An isolated worker's netlist, paired with source files staged by the caller."""
+    netlist: Any
+    constants: Dict[str, int]
+    entry: Path
+    closure: Dict[str, Path]
+    sandbox: str
+
+
+def _elaborate_python(design: Path | Elaboration, tdir: Path, lean_ports=None, state_addressing=False) -> tuple:
+    if isinstance(design, Elaboration):
+        net, constants = design.netlist, design.constants
+        py, closure = design.entry, design.closure
+    else:
+        py = design.resolve()
+        net, constants = _build_python(py)
+        closure = _local_import_closure(py)
     _pre_translate(net, lean_ports, state_addressing)
     text = net.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
-    info = {"entry": py, "closure": _local_import_closure(py), "netlist": net, "constants": _declared_constants(ns)}
-    return target, info
+    return target, {"entry": py, "closure": closure, "constants": constants, "netlist": net}
 
 
 def _declared_constants(ns: Dict[str, Any]) -> Dict[str, int]:
@@ -219,12 +235,13 @@ def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing:
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
     netlist|None)`` — the netlist is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
     (a Lean slot's port list) asks for the structured Lean model before emission, see `_pre_translate`."""
-    if isinstance(design, (str, Path)) and "\n" not in str(design) \
-            and str(design).endswith(".py"):
-        target, info = _elaborate_python(Path(design), tdir, lean_ports, state_addressing)
+    if isinstance(design, Elaboration) or (isinstance(design, (str, Path)) and "\n" not in str(design)
+                                           and str(design).endswith(".py")):
+        src = design if isinstance(design, Elaboration) else Path(design)
+        target, info = _elaborate_python(src, tdir, lean_ports, state_addressing)
         for rel in sorted(info["closure"]):              # the helper modules beside the design, see the function
             name = Path(rel).parts[0].removesuffix(".py")
-            if shadows_installed_module(name, Path(design).resolve().parent):
+            if shadows_installed_module(name, info["entry"].parent):
                 raise DesignDBError(f"helper module {rel!r} has the name of a standard or installed Python module "
                                     f"({name!r}): rename the file and its import, e.g. to {name}_lib")
         return target, info, info.pop("netlist")
@@ -687,6 +704,9 @@ def insert_design(spec_key: str, design: Any, *, source: str,
     representation: whatever the input, all downstream processing (gate, dedup, metrics, splice)
     runs on ``design.v``.
 
+    For isolated Lean elaboration, pass an ``Elaboration`` with a decoded graph and the staged
+    Python files. Both emitters use the graph, and the gate stores the source without executing it.
+
     ``python_copy`` attaches a .py as *provenance only* (tagged ``kind: copied``, not validated) —
     used by ``seed_original`` to carry the slot's starting point; prefer inserting a ``.py``.
 
@@ -761,9 +781,12 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         if python_src is not None:            # a .py insert: design.v IS its elaboration
             shutil.copyfile(python_src["entry"], tmp_dir / "design.py")
             for rel, srcp in sorted(python_src["closure"].items()):
+                if Path(rel).is_absolute() or ".." in Path(rel).parts:
+                    raise DesignDBError(f"invalid helper path: {rel!r}")
                 dst = tmp_dir / "source" / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(srcp, dst)
+            prov["verification"]["elaboration_sandbox"] = design.sandbox if isinstance(design, Elaboration) else None
             prov["python_source"] = {"kind": "elaborated", "entry": "design.py",
                                      "local_modules": sorted(python_src["closure"])}
         elif python_copy is not None:         # provenance copy (seed: the slot's starting point)
