@@ -140,10 +140,10 @@ class Netlist:
         self._signals.append(s)
         return s
 
-    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None) -> Signal:
-        s = Signal(typ=typ, kind="reg", name=name)
-        if init is not None:
-            s.set_init(init)
+    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None, *,
+            reset: bool = True, keep: bool = False) -> Signal:
+        from spire.expr import Register
+        s = Register(typ, init=init, name=name, reset=reset, keep=keep)
         self._signals.append(s)
         return s
 
@@ -337,21 +337,37 @@ class Netlist:
             if self.clk is None:
                 raise ValueError(f"module '{self.name}' contains registers but was built with "
                                  f"with_clock=False; registers need the global clock")
-            sens = self.reset_style.sensitivity(self.clk.name) if self.with_reset else f"posedge {self.clk.name}"
-            lines.append(f"  always @({sens}) begin")
-            if self.with_reset:
-                lines.append(f"    if ({self.reset_style.condition()}) begin")
-                for r in emit_regs:
-                    init = r._init.to_verilog() if r._init is not None else f"{r.typ.width}'d0"
-                    lines.append(f"      {r.name} <= {init};")
-                lines.append("    end else begin")
-                for r in emit_regs:
-                    lines.append(f"      {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
-                lines.append("    end")
-            else:
-                for r in emit_regs:
-                    lines.append(f"    {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
-            lines.append("  end")
+            # Three kinds of block (spire.expr.Register): the registers the reset loads share one, as they always
+            # have; those with reset=False share a clock-only one; each keep=True register has a `(* keep *)` block
+            # of its own, since Yosys marks every flip-flop a process infers with that process's attributes.
+            # A design with neither option emits exactly the one block it did before them.
+            def _block(rs, with_reset, attr=""):
+                sens = self.reset_style.sensitivity(self.clk.name) if with_reset else f"posedge {self.clk.name}"
+                lines.append(f"  {attr}always @({sens}) begin")
+                if with_reset:
+                    lines.append(f"    if ({self.reset_style.condition()}) begin")
+                    for r in rs:
+                        init = r._init.to_verilog() if r._init is not None else f"{r.typ.width}'d0"
+                        lines.append(f"      {r.name} <= {init};")
+                    lines.append("    end else begin")
+                    for r in rs:
+                        lines.append(f"      {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
+                    lines.append("    end")
+                else:
+                    for r in rs:
+                        lines.append(f"    {r.name} <= {fit_width(r._driver, r.typ).to_verilog()};")
+                lines.append("  end")
+
+            shared = [r for r in emit_regs if not r._keep]
+            reset_regs = [r for r in shared if r._reset or not self.with_reset]
+            free_regs = [r for r in shared if not r._reset and self.with_reset]
+            if reset_regs:
+                _block(reset_regs, self.with_reset)
+            if free_regs:
+                _block(free_regs, False)
+            for r in emit_regs:
+                if r._keep:
+                    _block([r], self.with_reset and r._reset, attr="(* keep *) ")
 
         # Custom Verilog blocks (one per Component that provides `custom_verilog`).
         if custom_blocks:

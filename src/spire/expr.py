@@ -363,6 +363,10 @@ class Signal(Expr, Assignable):
         # them. Sim still uses `_driver` normally (these flags are emission-time only).
         self._no_emit_decl: bool = False   # skip `wire …;` / `reg …;` declaration
         self._no_emit_drive: bool = False  # skip the `assign` or always-block driver line
+        # Register options (see `Register`): whether the module's reset loads `_init`, and whether synthesis
+        # must keep this flip-flop rather than merge it with another of the same next state.
+        self._reset: bool = True
+        self._keep: bool = False
 
     def assign(self, rhs: BitSerializableLike) -> None:
         """Connect combinational driver: y <<= expr/composite (via Assignable.__ilshift__).
@@ -374,6 +378,8 @@ class Signal(Expr, Assignable):
     def set_init(self, init: ExprLike):
         if self.kind != "reg":
             raise TypeError("init can only be set on registers")
+        if not self._reset:
+            raise ValueError(f"register {self.name!r} has reset=False: the reset does not load it, so it has no init")
         e = as_expr(init)
         if not isinstance(e, Const):
             raise ValueError("Register init must be a constant; build an explicit mux for dynamic reset values")
@@ -403,8 +409,26 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
 
 # explicit register
 class Register(Signal):
-    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None):
+    """A clocked register: ``q = Register(UInt(8), init=0); q <<= d``.
+
+    ``reset=False`` leaves it out of the module's reset: it loads its next state at every clock edge, reset
+    asserted or not, and its value after a reset is whatever it held (undefined in the RTL; the Python
+    simulator and the AIGER export start it at 0, as they start every register). It takes no ``init``. The
+    emitter writes such registers in a clock-only ``always`` block, so a reset costs them no gate.
+
+    ``keep=True`` asks synthesis to keep this flip-flop as itself: the emitter writes it in an ``always`` block
+    of its own marked ``(* keep *)``, which Yosys carries onto the flip-flop cell, so ``opt_merge`` does not fold
+    it into another register with the same next state. Use it for deliberate copies of one value, each driving
+    part of a large fan-out. (A ``(* keep *)`` on the ``reg`` declaration would keep only the wire.)
+    """
+
+    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None, *,
+                 reset: bool = True, keep: bool = False):
         super().__init__(typ, kind="reg", name=name)   # name inferred by Signal when None
+        if not reset and init is not None:
+            raise ValueError("a register with reset=False has no init value: the reset does not load it")
+        self._reset = bool(reset)
+        self._keep = bool(keep)
         if init is not None:
             self.set_init(init)
 

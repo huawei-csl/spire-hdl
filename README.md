@@ -165,6 +165,9 @@ print(Counter().to_verilog(name="Counter", with_clock=True, with_reset=True))
 `with_reset=Reset.sync()`, or `Reset.sync(active_low=True, name="rst_ni")` (`from spire import Reset`;
 [semantics](docs/README_semantics.md)).
 
+Per register, `Register(UInt(8), reset=False)` is one the reset does not load (a clock-only always block), and
+`Register(Bool(), init=0, keep=True)` one synthesis keeps rather than merging it with an identical copy.
+
 ### 2. Simulate the design
 
 ```python

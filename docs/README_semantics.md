@@ -74,7 +74,9 @@ Backend conformance (Domain A):
    while it is held — a bare assertion changes nothing. `Simulator.reset()` asserts in logical terms and drives
    the pin to the level its polarity names. The AIGER export has no asynchronous latch, so it encodes either kind
    as the synchronous next-state mux; the two agree at every clock edge. State elements whose RTL has **no** reset arm —
-   registered-read capture registers, memory array contents — hold their value through both paths. The simulator
+   registered-read capture registers, memory array contents, and any `Register(..., reset=False)` — hold their
+   value through both paths (a `reset=False` register keeps loading its next state on every edge, reset held or
+   not, and is emitted in a clock-only always block). The simulator
    must implement the hold on both paths, matching the RTL always-block structure. Init/reset values are constants
    (a register rejects a dynamic init expression at construction): an async reset arm loads set/clear pins in real
    cells, so a computed reset value is not implementable — model it as an explicit mux instead.
@@ -83,6 +85,9 @@ Backend conformance (Domain A):
    state, and generated replay testbenches begin with the reset event. This divergence is documented, not hidden.
    Under a synchronous reset the state is defined only after the first edge with reset held, so a replay
    testbench checks no outputs between that assertion and the edge.
+   A `reset=False` register is never defined by the reset at all: the 2-state simulator and the AIGER export
+   start it at 0, the RTL at X. A design that uses one reads it only once it has been loaded (e.g. under a valid
+   bit the reset does clear); a replay testbench under a 2-state simulator such as Verilator agrees either way.
 4. **Out-of-range access**: reads of an out-of-range address are X in RTL; the simulator returns **0** (and every
    sim-side implementation variant must use the same convention). Out-of-range writes are dropped in both.
 5. **X/Z**: the simulator is 2-state; no X/Z propagation is modeled anywhere.

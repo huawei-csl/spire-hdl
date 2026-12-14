@@ -265,6 +265,8 @@ class Simulator(SimulatorBase):
         self._in[_sid(self.m.rst)] = style.asserted_level if asserted else style.deasserted_level
         if asserted and style.is_async:
             for r in self.regs:
+                if not r._reset:
+                    continue            # reset=False: the reset does not load it (spire.expr.Register)
                 if r._init is not None:
                     v = self._eval_expr_bits(r._init)
                     v = _resize_bits(v, r._init.typ.width, r.typ.width, r._init.typ.signed)
@@ -337,7 +339,7 @@ class Simulator(SimulatorBase):
         res: dict[int, int] = {}
         rst_high = self._reset_asserted()     # either kind loads init on an edge while reset is held
         for r in self.regs:
-            if rst_high:
+            if rst_high and r._reset:   # a reset=False register loads its next state regardless
                 if r._init is not None:
                     init_bits = self._eval_expr_bits(r._init)
                     v = _resize_bits(init_bits, r._init.typ.width, r.typ.width, r._init.typ.signed)
@@ -448,7 +450,7 @@ class Simulator(SimulatorBase):
                 break
         if reg is None:
             raise KeyError(f"{reg_name} is not a register.")
-        if self._reset_asserted():
+        if self._reset_asserted() and reg._reset:
             # While reset is asserted, the next state is the init value, not the driver.
             init_bits = _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
             return self._bits_to_int(init_bits)

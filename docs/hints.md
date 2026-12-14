@@ -61,7 +61,10 @@ Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_ve
 Override with `with_clock=`/`with_reset=` only when needed, e.g. `with_reset=False` for no reset at all, or a
 `Reset` for another reset style -- `with_reset=Reset.sync()` (synchronous, `rst`),
 `Reset.asynchronous(active_low=True)` (`rst_n`), `Reset.sync(active_low=True, name="rst_ni")`. The default
-(`True`) is asynchronous, active-high `rst`:
+(`True`) is asynchronous, active-high `rst`. Per register, `Register(typ, reset=False)` leaves it out of the
+reset (no init, no reset gate in front of it: for pipeline data read only under a valid bit), and
+`Register(typ, ..., keep=True)` emits it in a `(* keep *)` always block of its own, so synthesis does not merge
+it with another register of the same next state (for deliberate copies that split a fan-out):
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt

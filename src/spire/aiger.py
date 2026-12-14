@@ -546,7 +546,7 @@ class AigerExporter:
     Bit-blasts a Spire Netlist into an AIG, then writes AIGER ASCII (.aag).
     - Supports: Const, Signal (input/output/wire/reg), Op1(~), Op2(& | ^ + - * << >> == != < <= > >=),
                 Ternary (mux), Concat, Slice, Resize.
-    - Registers become AIGER latches; the reset is encoded in next-state as ITE(reset asserted, init, next),
+    - Registers become AIGER latches; a register with reset=False gets no reset term; the reset is encoded in next-state as ITE(reset asserted, init, next),
       the asserted level following the module's spire.reset.Reset (an active-low pin is negated). AIGER latches
       have no asynchronous set/reset, so an asynchronous reset is exported as this synchronous form: the two agree
       at every clock edge, and differ only between an assertion and the next edge.
@@ -624,8 +624,8 @@ class AigerExporter:
             next_bits = self._eval_expr_bits(s._driver)
             next_bits = self._fit_bits(next_bits, s.typ.width, signed=getattr(s.typ, "signed", False))
 
-            # build ITE(rst, init, next) if reset present
-            if rst_lit is not None:
+            # build ITE(rst, init, next) if reset present and the register is one the reset loads
+            if rst_lit is not None and s._reset:
                 if s._init is not None:
                     init_bits = self._eval_expr_bits(s._init)
                     init_bits = self._fit_bits(init_bits, s.typ.width, signed=getattr(s._init.typ, "signed", False))
