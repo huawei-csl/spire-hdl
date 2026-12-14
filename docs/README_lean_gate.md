@@ -226,7 +226,7 @@ New `--lean` slots default to `--proof-check strict`. In a contract folder use
 Each admitted proof records its check under `verification.proof_check` in `provenance.json`.
 
 * **strict** builds a reference theorem from frozen sources and the generated circuit.
-  Bubblewrap isolates the builds and exports. `CheckExport.lean` compares the statement
+  By default Bubblewrap isolates the builds and exports. `CheckExport.lean` compares the statement
   and its dependencies, audits axioms and rechecks each `bv_decide` certificate.
   `leanchecker` must also replay the solution export successfully.
 * **basic** imports the proof to check the theorem and its axioms. This is faster and
@@ -239,6 +239,16 @@ basic checking runs locally by default. The CLI reads `SPIRE_PROOF_SANDBOX=0` or
 Use unsandboxed strict checks only in a disposable environment. A proof build
 can otherwise change the files that establish the verdict. Each proof records
 `verification.proof_sandbox`. Missing isolation is an error when requested.
+
+An orchestrator can pass a build runner as `sandbox` to `insert_design` or
+`add_lean_module`. The runner receives a `LeanBuild`, the solution project
+and an optional export destination. Run the job in isolation with only the
+project's top-level Lean sources and toolchain file. For a strict check, return
+the log and stream the declaration export to that destination. The judge
+builds the independent reference and checks the export locally. Keep the
+reference, database and checker outside the worker's mounts. For a basic
+check the worker supplies the axiom report, so its verdict carries the same
+limitations as a local basic check.
 
 Existing slots keep their recorded Lean version and verification method. Slots predating
 strict verification use basic checking. `lean-sat` generates its own proof, so it has no
@@ -522,7 +532,7 @@ slots of one starting point have the same key: use one DB per arm.
 
 An orchestrator can run `python -P -m spire.design_db.lean.ir_json design.py` inside an
 isolated worker with Spire installed. The worker writes a JSON graph and contract constants
-to stdout. On the host, `lean.ir_json.decode` rebuilds the graph using Spire constructors.
+to stdout. In the trusted judge, `lean.ir_json.decode` rebuilds the graph using Spire constructors.
 Wrap the result and staged source paths in `spire.design_db.insert.Elaboration` and pass it
 to `insert_design`. The gate generates both the Lean circuit and Verilog from the graph.
 The worker supplies neither executable Python objects nor a verdict.

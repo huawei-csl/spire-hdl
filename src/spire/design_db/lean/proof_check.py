@@ -13,8 +13,9 @@ import shutil
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Callable, Dict, Literal, Optional, Sequence
 
 from spire.design_db.store import DesignDBError
 
@@ -137,6 +138,49 @@ def _build_export(project: Path, module: str, decls: Sequence[str], out: Path, r
     return log
 
 
+@dataclass(frozen=True)
+class LeanBuild:
+    """The part of verification allowed to execute submitted Lean code.
+
+    A caller can run this in a separate environment with just the solution
+    project. A strict_proof build exports declarations for the judge to verify.
+    """
+    kind: Literal["strict_proof", "basic_proof", "library_module"]
+    module: str
+    budget_s: float
+    theorem: str = ""
+    statement: str = ""
+    timeout: float = 1800.0
+
+    def run(self, project: Path, export: Optional[Path] = None, *, sandbox: BuildSandbox = False) -> dict:
+        if callable(sandbox):
+            return sandbox(self, project, export)
+
+        from spire.design_db.verify import ProofFailed, ProofRejected, SpecRejected
+        from spire.design_db.verify_lean import _build, _check
+
+        if self.kind == "strict_proof":
+            if export is None:
+                raise CheckError("setup", "missing export destination")
+            log = _build_export(project, self.module, [self.theorem, *STD_AXIOMS, *PRIMITIVES],
+                                export, sysroot(project), sandbox=sandbox,
+                                build_budget_s=self.budget_s, timeout=self.timeout)
+            return {"log": log}
+        if self.kind == "library_module":
+            log = _build(project, self.module, self.budget_s, SpecRejected,
+                         f"module {self.module}: does not build", sandbox=sandbox)
+            return {"log": log}
+        if self.kind != "basic_proof":
+            raise CheckError("setup", f"unknown Lean build {self.kind!r}")
+        log = _build(project, self.module, self.budget_s, ProofFailed, "proof does not check", sandbox=sandbox)
+        axioms = _check(project, self.module, self.theorem, self.statement, ProofRejected, sandbox=sandbox)
+        return {"log": log, "axioms": axioms}
+
+
+# True selects Bubblewrap. An external runner supplies its own isolation.
+BuildSandbox = bool | Callable[[LeanBuild, Path, Optional[Path]], dict]
+
+
 def challenge_lean(theorem: str, statement: str, circuit_module: str) -> str:
     """The challenge: the statement with a placeholder proof, from the gate's own text. It imports the certificate
     checker so the checker can evaluate certificates with the toolchain's definition."""
@@ -147,7 +191,7 @@ def challenge_lean(theorem: str, statement: str, circuit_module: str) -> str:
 
 def check_proof(*, solution: Path, solution_module: str, theorem: str, statement: str, circuit_module: str,
                 challenge_files: Dict[str, str], workdir: Path, build_budget_s: float,
-                sandbox: bool = True, check_budget_s: float = 1800.0, toolchain: Optional[str] = None) -> Dict[str, Any]:
+                sandbox: BuildSandbox = True, check_budget_s: float = 1800.0, toolchain: Optional[str] = None) -> Dict[str, Any]:
     """Check the proof in `solution` (a Lake project the caller wrote, with the proof module in it).
 
     `challenge_files`: the trusted .lean files of the challenge project (the slot's frozen files and the generated
@@ -170,17 +214,17 @@ def check_proof(*, solution: Path, solution_module: str, theorem: str, statement
     ch_export, sol_export = workdir / "challenge.ndjson", workdir / "solution.ndjson"
     std = list(STD_AXIOMS) + list(PRIMITIVES)
 
-    options = dict(sandbox=sandbox, build_budget_s=build_budget_s, timeout=check_budget_s)
+    build = LeanBuild("strict_proof", solution_module, build_budget_s, theorem, timeout=check_budget_s)
     t0 = time.monotonic()
     with ThreadPoolExecutor(max_workers=2) as pool:
         ch = pool.submit(_build_export, challenge, challenge_module, [theorem, *std, CERT_CHECKER], ch_export, root,
-                         **options)
-        sol = pool.submit(_build_export, solution, solution_module, [theorem, *std], sol_export, root, **options)
+                         sandbox=sandbox is True, build_budget_s=build_budget_s, timeout=check_budget_s)
+        sol = pool.submit(build.run, solution, sol_export, sandbox=sandbox)
         try:
             ch.result()
         except CheckError as exc:
             raise CheckError("setup", f"cannot build or export the reference statement: {exc}") from None
-        sol_log = sol.result()
+        sol_log = sol.result()["log"]
     t_export = time.monotonic() - t0
 
     def compare_exports() -> subprocess.CompletedProcess:
