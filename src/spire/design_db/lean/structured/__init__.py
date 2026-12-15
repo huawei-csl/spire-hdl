@@ -1,4 +1,4 @@
-"""Structured-IR bridge to Lean (`metadocuments/PHASE2_STRUCTURED_IR_PLAN.md`).
+"""Structured IR translation to Lean.
 
 Preserves aggregate + `fold` structure through the Spire→Lean translation so the proof is algebraic
 (Phase-1's `run_V` instantiated) instead of a whole-design SAT call. One authoritative Python `step`

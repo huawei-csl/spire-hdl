@@ -1,7 +1,7 @@
 """The hardened Lean gate (`spire.design_db.lean.proof_check`): proof files written to deceive are refused.
 
-Four of the five attacks of `metadocuments/lean_gate_hardening/tests` on a small bitwise slot, whose honest proof is
-`bv_decide` on the whole design, so the checker has to admit certificates and still reject these:
+The reference proof uses `bv_decide` on a small bitwise slot. The checker must
+accept its certificates and reject these four invalid submissions.
 
     A  a `macro_rules` in the proof file rewrites the gate's statement before Lean elaborates it
     C  a theorem added by `addDecl` under `debug.skipKernelTC`, which the kernel never checked
