@@ -69,3 +69,23 @@ def test_reject_invalid_clock_and_contract_constants():
     payload["constants"] = {"WORST_CYCLES": "zero"}
     with pytest.raises(DesignDBError, match="natural number"):
         decode(json.dumps(payload))
+
+
+def test_feedback_preserves_expression_identity_and_wire_name():
+    from spire.expr import flat_emit
+
+    net = Netlist("feedback")
+    x = net.input(UInt(4), "x")
+    y = net.output(UInt(4), "y")
+    state = net.reg(UInt(4), "state", init=0)
+    with flat_emit():
+        update = state ^ x
+        update._suggested_name = "update"
+        state <<= update
+        y <<= update
+
+    restored, _ = decode(encode(net, {}))
+    signals = {s.name: s for s in restored._signals}
+    assert signals["state"]._driver is signals["y"]._driver
+    assert signals["y"]._driver._suggested_name == "update"
+    assert restored.to_verilog() == net.to_verilog()

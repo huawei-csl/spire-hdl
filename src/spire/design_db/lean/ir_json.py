@@ -23,7 +23,7 @@ def encode(net: Netlist, constants: dict) -> str:
     """Index shared nodes once. Reserve the index before following feedback edges."""
     net.collect_signals()
     _reject_custom_verilog(net)
-    nodes, indices = [], {}
+    nodes, indices, names = [], {}, []
 
     def ref(e):
         if e is None:
@@ -31,6 +31,9 @@ def encode(net: Netlist, constants: dict) -> str:
         if id(e) not in indices:
             indices[id(e)] = len(nodes)
             nodes.append(None)
+            # Emission names shared wires from these hints. They affect the synthesized AAG and design ID.
+            if isinstance(e, Expr) and (name := getattr(e, "_suggested_name", None)):
+                names.append((indices[id(e)], name))
             nodes[indices[id(e)]] = record(e)
         return indices[id(e)]
 
@@ -71,7 +74,7 @@ def encode(net: Netlist, constants: dict) -> str:
         raise DesignDBError(f"unsupported Lean netlist node: {type(e).__name__}")
 
     return json.dumps(dict(name=net.name, clk=ref(net.clk), rst=ref(net.rst), ports=list(map(ref, net._ports)),
-                           signals=list(map(ref, net._signals)), nodes=nodes, constants=constants), separators=(",", ":"))
+                           signals=list(map(ref, net._signals)), nodes=nodes, names=names, constants=constants), separators=(",", ":"))
 
 
 def _nat(x):
@@ -95,7 +98,9 @@ def _decode(data: dict) -> tuple[Netlist, dict]:
         if i is None:
             return None
         if _nat(i) not in built:
-            built[i] = construct(i, nodes[i])
+            # Register feedback can finish this expression while constructing its children.
+            # Keep the first instance so both paths share the same node.
+            built.setdefault(i, construct(i, nodes[i]))
         return built[i]
 
     def arg(x):
@@ -172,6 +177,11 @@ def _decode(data: dict) -> tuple[Netlist, dict]:
         net._ports = list(map(get, data["ports"]))
         net._signals = list(map(get, data["signals"]))
         net.clk, net.rst = get(data["clk"]), get(data["rst"])
+    for index, name in data.get("names", []):
+        expr = built[_nat(index)]
+        if not isinstance(expr, Expr) or not isinstance(name, str):
+            raise ValueError("invalid expression name")
+        expr._suggested_name = name
     net.with_clock, net.with_reset = net.clk is not None, net.rst is not None
     if any(not isinstance(s, Signal) for s in net._signals + net._ports):
         raise ValueError("invalid signal list")
