@@ -81,16 +81,8 @@ def test_user_supplied_proof_is_rejected(sat_slot, tmp_path):
 
 def test_lean_sat_rejects_sequential_slots(tmp_path):
     """The whole-design template is combinational (Outputs.ext / eval); sequential slots can't use it."""
-    from spire import IORecord, Input, Output, Register, UInt
-    from spire.component import Component
-    class Seq(Component):
-        def __init__(self):
-            self.io = IORecord(clk=Input(UInt(1)), a=Input(UInt(8)), y=Output(UInt(8))); self.elaborate()
-        def elaborate(self):
-            r = Register(UInt(8), clock=self.io.clk); r.d <<= self.io.a; self.io.y <<= r.q
-    try:
-        key = register_slot(Seq(), db=tmp_path, name="seq")
-    except Exception:
-        pytest.skip("sequential registration unsupported in this build")
+    from lean_matmul_helper import mac_components
+
+    key = register_slot(mac_components()["golden"](), db=tmp_path, name="seq")
     with pytest.raises(DesignDBError, match="combinational"):
         freeze_lean_verification(key, auto=True, db=tmp_path)
