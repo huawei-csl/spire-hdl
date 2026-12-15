@@ -1,12 +1,11 @@
 # Lean-gated slots: the flow, phase by phase
 
-A design_db slot can use a kernel-checked Lean 4 proof as its admission oracle instead of CEC or
-simulation. This page walks the whole lifecycle: which command runs, who produces what, which files
-appear where, and what is checked at each step. Background and rationale: `README_design_db.md`
-("Lean tier").
-
-Actors: **Spire** (the package, deterministic), **agent/human** (writes proofs and spec layers),
-**Lean** (`lake build` + kernel, the only judge).
+A [Design DB slot](README_design_db.md) can require a Lean 4 proof for admission.
+Spire translates the circuit and constructs the statement from the frozen specification.
+The agent or a human supplies the proof. Lean builds it. For new slots with submitted
+proofs, Spire defaults to [strict checking](#submitted-proofs), which compares the
+exported statement against an independent reference and replays the kernel check.
+The slot records the policy used for admission.
 
 ## The whole flow
 

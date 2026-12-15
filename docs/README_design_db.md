@@ -333,7 +333,7 @@ class Mul8(VerifiedComponent):
         self.io = IORecord(a=Input(UInt(w)), b=Input(UInt(w)), p=Output(UInt(2 * w)))
         self.build()                        # instead of self.elaborate()
 
-    def elaborate(self):                    # impl: emitted, exported, gated 
+    def elaborate(self):                    # impl: emitted, exported, gated
         ...                                 # Booth / Dadda / whatever
 
     def model(self):                        # spec: same IO, cycle-accurate, never emitted from this instance
@@ -348,7 +348,7 @@ that is active while components are constructed — nested components inherit it
 ```python
 Mul8().to_verilog("mul")                                        # no context: elaborate(), DB untouched
 with build_context(variant="model"):
-    sim = Simulator(Mul8())                                     # model() only; the impl graph is never built 
+    sim = Simulator(Mul8())                                     # model() only; the impl graph is never built
 with build_context(verify=True, db="design_db"):
     rtl = Mul8()                                                # elaborate() gated against model(); raises on FAIL
     rtl.design_db.design_id                 # AdmitResult: spec_key, slot_name, design_id, deduped, method
