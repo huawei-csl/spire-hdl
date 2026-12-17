@@ -17,6 +17,20 @@ from spire.simulator import Simulator
 
 
 DEFAULT_N_ITER_OPTIMIZATIONS = 3
+# The heavy flow's price of one register bit. yosys `stat -tech cmos` prices only a plain flip-flop ($_DFF_P_/$_DFF_N_,
+# 16 transistors) and none with a reset or an enable (it prints `N+` and leaves them out), so the heavy flow takes every
+# flip-flop and latch out of yosys' count and adds this fixed price per bit: yosys' own figure for a flip-flop.
+TRANSISTORS_PER_REGISTER_BIT = 16
+_REGISTER_CELLS = ("$_DFF", "$_SDFF", "$_ALDFF", "$_FF_", "$_DLATCH", "$_SR_")   # yosys' fine-grained state cells
+_WORD_REGISTER_CELLS = ("$ff", "$dff", "$dffe", "$dffsr", "$dffsre", "$adff", "$adffe", "$aldff", "$aldffe", "$sdff",
+                        "$sdffe", "$sdffce", "$dlatch", "$adlatch", "$dlatchsr", "$sr")   # and its word-level ones
+# A slot's `keep_registers` setting: every register of the design as written counts. Synthesis otherwise merges
+# registers with the same input, so a duplicated register costs nothing and the logic comparing the two copies folds
+# to a constant. These passes run before synthesis and mark every flip-flop and latch `keep`: the copies stay two
+# signals, so the logic that reads both stays too. The same passes serve the transistor flow below and the gate's
+# AIG (`design_db.insert._candidate_aag`), so both measurement systems count the same registers.
+KEEP_REGISTERS_PASSES = ("proc", "setattr -set keep 1 " + " ".join(
+    [f"t:{c}" for c in _WORD_REGISTER_CELLS] + [f"t:{c}*" for c in _REGISTER_CELLS]))
 
 
 @contextlib.contextmanager
@@ -341,15 +355,21 @@ def extract_yosys_metrics_from_verilog_file(filename: str, deepsyn=False) -> dic
 
 
 def _run_yosys_heavy_metric_flow(read_cmd: str, auto_top: bool = False,
-                                  suppress_stderr: bool = True) -> dict:
+                                  suppress_stderr: bool = True, keep_registers: bool = False) -> dict:
     """Yosys flow using the full `synth; clean -purge` pipeline.
 
     Mirrors `core/cost.py`'s `yosys_transistors` measurement: full multi-pass `synth` (proc/opt/wreduce/alumacc/share/peepopt/techmap/abc -fast/opt/etc.)
-    followed by `clean -purge`. Reads the recursive `Estimated number of transistors:` line from text `stat -tech cmos -top top`.
+    followed by `clean -purge`. Reads the recursive `Estimated number of transistors:` line from text
+    `stat -tech cmos -top top` for the logic, with the register cells deleted, and adds `TRANSISTORS_PER_REGISTER_BIT`
+    per register bit (counted over the hierarchy by `stat -json`). `keep_registers`: no register of the design as
+    written is merged or removed (`KEEP_REGISTERS_PASSES`).
 
-    Returns the same flat dict as `_run_yosys_metric_flow` for caller convenience.
+    Returns the same flat dict as `_run_yosys_metric_flow` for caller convenience, plus `logic_transistors` and
+    `register_bits`.
     """
     fd, stat_tmp_file = tempfile.mkstemp(suffix=".txt")
+    os.close(fd)
+    fd, cells_tmp_file = tempfile.mkstemp(suffix=".json")
     os.close(fd)
 
     try:
@@ -361,23 +381,34 @@ def _run_yosys_heavy_metric_flow(read_cmd: str, auto_top: bool = False,
                 ys.run_pass("hierarchy -check -auto-top")
             ys.run_pass("rename -top top")
             ys.run_pass("hierarchy -check")
+            for keep_pass in KEEP_REGISTERS_PASSES if keep_registers else ():
+                ys.run_pass(keep_pass)
             ys.run_pass("synth -top top")
             ys.run_pass("clean -purge")
+            ys.run_pass(f"tee -q -o {cells_tmp_file} stat -json -top top")
+            ys.run_pass("delete " + " ".join(f"t:{c}*" for c in _REGISTER_CELLS))
             ys.run_pass(f"tee -q -o {stat_tmp_file} stat -top top -tech cmos")
         text = open(stat_tmp_file).read()
+        import json
+        cells = json.load(open(cells_tmp_file))
     finally:
-        if os.path.exists(stat_tmp_file):
-            os.remove(stat_tmp_file)
+        for f in (stat_tmp_file, cells_tmp_file):
+            if os.path.exists(f):
+                os.remove(f)
 
     import re as _re
     matches = _re.findall(r"Estimated number of transistors:\s+(\d+)", text)
     if not matches:
         raise ValueError("Could not parse heavy transistor estimate from yosys stat output")
     # Last match is the hierarchy roll-up (or the sole module if flat).
-    return {"estimated_num_transistors": int(matches[-1])}
+    logic = int(matches[-1])
+    by_type = (cells.get("design") or cells["modules"]["\\top"])["num_cells_by_type"]
+    registers = sum(n for t, n in by_type.items() if t.startswith(_REGISTER_CELLS))
+    return {"estimated_num_transistors": logic + TRANSISTORS_PER_REGISTER_BIT * registers,
+            "logic_transistors": logic, "register_bits": registers}
 
 
-def extract_yosys_heavy_metrics_from_verilog(verilog_lines: list[str]) -> dict:
+def extract_yosys_heavy_metrics_from_verilog(verilog_lines: list[str], keep_registers: bool = False) -> dict:
     """Heavy-pipeline counterpart to `extract_yosys_metrics_from_verilog`.
     """
     fd, verilog_tmp_file = tempfile.mkstemp(suffix=".v")
@@ -386,7 +417,7 @@ def extract_yosys_heavy_metrics_from_verilog(verilog_lines: list[str]) -> dict:
         f.write("\n".join(verilog_lines) + "\n")
     try:
         return _run_yosys_heavy_metric_flow(
-            f"read_verilog -sv {verilog_tmp_file}", auto_top=True)
+            f"read_verilog -sv {verilog_tmp_file}", auto_top=True, keep_registers=keep_registers)
     finally:
         os.remove(verilog_tmp_file)
 

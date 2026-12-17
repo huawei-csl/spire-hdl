@@ -161,5 +161,10 @@ class Array(HDLComposite):
             list_first_level.append(elem)
         return list_first_level
 
+    def to_nested_list(self) -> list:
+        """The elements as nested Python lists, `[[...], [...]]` for a 2-D array: nested Arrays become lists, every
+        other element (a leaf Expr or another composite) is kept as it is."""
+        return [e.to_nested_list() if isinstance(e, Array) else e for e in self._elems]
+
     def __repr__(self) -> str:
         return f"Array(len={len(self)}, width={self.width})"

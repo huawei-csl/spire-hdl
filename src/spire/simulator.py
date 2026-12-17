@@ -1,3 +1,5 @@
+import random
+
 from spire.component import Component, Netlist
 from spire.expr import *
 from spire.expr import Signal, Expr, Const, Op1, Op2, Ternary, Concat, Slice, Resize, WIRE_LIKE_KINDS
@@ -138,9 +140,12 @@ class Simulator(SimulatorBase):
     - get(): read any signal (inputs, wires, outputs, regs)
     - reset(): asynchronous reset (like posedge rst)
     - eval(): recompute combinational paths (lazy anyway)
+
+    Registers without reset (Register(..., reset=False)) start with random values drawn from `seed`; reset leaves
+    them alone, and while reset is held they keep loading their next-state value, like the flop.
     """
 
-    def __init__(self, module: "Netlist | Component"):
+    def __init__(self, module: "Netlist | Component", *, seed: int = 0):
         # Accept a Component directly and lower it to its netlist IR (a Netlist is used as-is).
         if isinstance(module, Component):
             module = module.to_netlist()
@@ -179,9 +184,12 @@ class Simulator(SimulatorBase):
         self._in: dict[int, int] = {_sid(i): 0 for i in self.inputs}
         self._reg: dict[int, int] = {}
 
+        rng = random.Random(seed)
         for r in self.regs:
             init_bits = 0
-            if r._init is not None:
+            if r._no_reset:
+                init_bits = rng.getrandbits(r.typ.width)
+            elif r._init is not None:
                 init_bits = self._eval_expr_bits(r._init)
                 init_bits = _resize_bits(init_bits, r._init.typ.width, r.typ.width, r._init.typ.signed)
             self._reg[_sid(r)] = _to_unsigned(init_bits, r.typ.width)
@@ -253,6 +261,8 @@ class Simulator(SimulatorBase):
         self._in[_sid(self.m.rst)] = 1 if asserted else 0
         if asserted:
             for r in self.regs:
+                if r._no_reset:
+                    continue
                 if r._init is not None:
                     v = self._eval_expr_bits(r._init)
                     v = _resize_bits(v, r._init.typ.width, r.typ.width, r._init.typ.signed)
@@ -325,7 +335,7 @@ class Simulator(SimulatorBase):
         res: dict[int, int] = {}
         rst_high = self.m.with_reset and self._in.get(_sid(self.m.rst), 0) != 0
         for r in self.regs:
-            if rst_high:
+            if rst_high and not r._no_reset:
                 if r._init is not None:
                     init_bits = self._eval_expr_bits(r._init)
                     v = _resize_bits(init_bits, r._init.typ.width, r.typ.width, r._init.typ.signed)
@@ -436,7 +446,7 @@ class Simulator(SimulatorBase):
                 break
         if reg is None:
             raise KeyError(f"{reg_name} is not a register.")
-        if self.m.with_reset and self._in.get(_sid(self.m.rst), 0):
+        if self.m.with_reset and self._in.get(_sid(self.m.rst), 0) and not reg._no_reset:
             # While reset is asserted, the next state is the init value, not the driver.
             init_bits = _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
             return self._bits_to_int(init_bits)

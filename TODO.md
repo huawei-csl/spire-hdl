@@ -1,5 +1,6 @@
 # Todo
 
+- Have the Design DB record the SHA-256 of the exact `design.v` bytes in `provenance.json` at admission. Add an integrity check that reports missing or modified Verilog and marks older entries without a digest as unverified.
 - remove is_bool flag, probably not necessary, just use length of 1
 - add better hierarchy capablities / all in graph.
 - Uint(value), optional length bit?

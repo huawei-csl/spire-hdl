@@ -357,6 +357,7 @@ class Signal(Expr, Assignable):
         self.kind = kind  # 'input' | 'output' | 'wire' | 'reg'
         self._driver: Optional[Expr] = None  # for wire/output
         self._init: Optional[Expr] = None  # for reg
+        self._no_reset: bool = False  # for reg: the framework reset does not touch it (Register(..., reset=False))
         self._auto_generated: bool = False  # for internal use
         # Custom-verilog tagging — when a Component opts to emit a hand-written Verilog block in place of its
         # auto-generated logic, the framework tags the elaborate()-created signals so the emitter knows to skip
@@ -375,6 +376,8 @@ class Signal(Expr, Assignable):
         if self.kind != "reg":
             raise TypeError("init can only be set on registers")
         e = as_expr(init)
+        if self._no_reset:
+            raise ValueError(f"register '{self.name}' has reset=False: it has no reset value, so no init")
         if not isinstance(e, Const):
             raise ValueError("Register init must be a constant; build an explicit mux for dynamic reset values")
         self._init = Const(e.value, self.typ)  # re-typed to the register; representability-checked by Const
@@ -403,8 +406,13 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
 
 # explicit register
 class Register(Signal):
-    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None):
+    """A clocked register. Reset loads `init` (default 0). With `reset=False` the reset does not touch it: a
+    cheaper flop whose value after reset is unknown, so the design must write it before using it (no `init`)."""
+
+    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None, *,
+                 reset: bool = True):
         super().__init__(typ, kind="reg", name=name)   # name inferred by Signal when None
+        self._no_reset = not reset
         if init is not None:
             self.set_init(init)
 

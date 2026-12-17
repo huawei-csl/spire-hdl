@@ -116,6 +116,7 @@ def _clone_template(tmpl: BitSerializable, key: str) -> BitSerializable:
         clone = Signal(typ=tmpl.typ, kind=tmpl.kind, name=key)
         if tmpl.kind == "reg" and tmpl._init is not None:
             clone._init = tmpl._init
+        clone._no_reset = tmpl._no_reset
         return clone
     if isinstance(tmpl, HDLComposite):
         return tmpl.get_wire_clone()

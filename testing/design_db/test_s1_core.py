@@ -1,6 +1,6 @@
 """S1 tests: registration, the verification seam (Tier-0 CEC), and the insert gate.
 
-Offline but tool-real: yosys / yosys-abc must be on PATH (they are in the dev container).
+Offline but tool-real: yosys (binary or pyosys) and yosys-abc (bundled in the pyosys wheel, else on PATH).
 Each test gets a fresh DB via the ``db`` fixture (SPIREHDL_DB_PATH → tmp_path).
 """
 import json
@@ -73,6 +73,42 @@ def test_slot_names_are_permanent_bindings(db):
     assert manifest["slots"]["adder8"]["spec_key"] == key
 
 
+def test_slot_params_enter_the_key(db):
+    """A slot's parameters are part of its key; none (or empty) is the key of the golden alone."""
+    key = register_slot(Adder(), name="adder8")
+    assert register_slot(Adder(), name="adder8", params={}) == key
+    slow = register_slot(Adder(), params={"latency_max": 2})
+    assert slow != key and slow != register_slot(Adder(), params={"latency_max": 3})
+    spec = json.loads((_slot_dir(db, slow) / "spec.json").read_text())
+    assert spec["slot_params"] == {"latency_max": 2} and spec["name"].endswith(f":{slow[:10]}")
+    assert "slot_params" not in json.loads((_slot_dir(db, key) / "spec.json").read_text())
+    with pytest.raises(DesignDBError, match="slot_params must be an object"):
+        register_slot(Adder(), params={"latency_max": 1.5})
+
+
+def test_verification_record_has_method_and_spec():
+    """A record says how a design is checked (`method`) and against what (`spec`). Records written before the two
+    fields existed are read in the deprecated form: `testbench` was simulation against a contract, `lean` with a
+    statement a proof against a contract, everything else against the golden."""
+    from spire.design_db import METHODS, SPECS, current_record, is_contract
+    assert METHODS == ("cec", "lean-sat", "lean", "sim") and SPECS == ("golden", "contract")
+    new = {"schema": 2, "method": "sim", "spec": "contract"}
+    assert current_record(new) is new and current_record(None) is None and is_contract(new)
+    old = {"schema": 1, "method": "testbench", "sim_budget_s": 600.0}
+    with pytest.warns(DeprecationWarning, match="without `spec`"):
+        cur = current_record(old)
+    assert (cur["method"], cur["spec"], cur["sim_budget_s"]) == ("sim", "contract", 600.0)
+    assert old == {"schema": 1, "method": "testbench", "sim_budget_s": 600.0}             # the record is not changed
+    with pytest.warns(DeprecationWarning):
+        forms = [current_record(r) for r in ({"method": "lean", "statement": "Spec.Correct <Circuit>.machine"},
+                                             {"method": "lean"}, {"method": "lean-sat"}, {"method": "sim"},
+                                             {"method": "cec"})]
+    assert [(r["method"], r["spec"]) for r in forms] == [("lean", "contract"), ("lean", "golden"),
+                                                         ("lean-sat", "golden"), ("sim", "golden"), ("cec", "golden")]
+    with pytest.warns(DeprecationWarning):
+        assert not is_contract({"method": "lean"}) and is_contract({"method": "testbench"})
+
+
 def test_register_creates_slot_with_default_cec(db):
     key = register_slot(Adder(), name="adder8")
     slot = _slot_dir(db, key)
@@ -81,7 +117,7 @@ def test_register_creates_slot_with_default_cec(db):
     assert spec["class"] == "combinational"
     assert [p["name"] for p in spec["ports"]] == ["a", "b", "s"]
     verification = json.loads((slot / "verification.json").read_text())
-    assert verification["method"] == "cec" and verification["tier"] == 0
+    assert (verification["method"], verification["spec"], verification["schema"]) == ("cec", "golden", 2)
     manifest = json.loads((db / VERSION_DIR / "manifest.json").read_text())
     assert manifest["slots"]["adder8"]["spec_key"] == key
 

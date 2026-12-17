@@ -5,9 +5,14 @@ Layout (schema v1)::
     <db root>/v1/<spec_key>/
         spec.json           # {name, ports, class, golden_sha, created, registered_from:[...]}
         golden.v            # the golden reference candidates are verified against
+        golden_lean.json    # the golden's Lean circuit model + arithmetic shapes (if translatable)
         verification.json   # frozen verification (combinational default: Tier-0 CEC); absent = unverified
+        lean/               # Lean tier only, write-once: SpireSemantics (pinned), Interface, GoldenCircuit,
+                            #   Spec (= golden equivalence); specs/<Name>.lean + <Name>Proof.lean + <Name>.json
+                            #   are admitted spec layers (append-only)
         designs/<id>/       # verification-gated implementations (design.v, metrics.json, provenance.json)
-        index.json          # roll-up {design_id -> {struct_hash, metrics, source, created, rediscoveries}}
+        gate_log.jsonl      # append-only log of gate runs (insert + verify): ts, path, hash, AIG, verdict, reason
+        index.json          # roll-up {design_id -> {struct_hash, design_key, metrics, source, created, rediscoveries}}
     <db root>/v1/manifest.json   # reverse index {registered name -> {spec_key, class, selection}}
 
 DB-root resolution (zero-config): explicit ``db=`` → ``$SPIREHDL_DB_PATH`` → nearest ``design_db/``
@@ -133,6 +138,7 @@ class DesignDB:
                     text = text[:-1] if text.endswith("\n") else text
                     struct_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
             index[ddir.name] = {"struct_hash": struct_hash,
+                                "design_key": prov.get("design_key") or struct_hash,   # dedup: structure (+ claim)
                                 "source": prov.get("source", ddir.name.rsplit(":", 1)[0]),
                                 "created": prov.get("created"),
                                 "rediscoveries": prov.get("rediscoveries", 0),
@@ -140,6 +146,18 @@ class DesignDB:
             if "last_rediscovered" in prov:
                 index[ddir.name]["last_rediscovered"] = prov["last_rediscovered"]
         return index
+
+    def resolve_design(self, spec_key: str, ref: str) -> str:
+        """Resolve an admitted ID, a unique ID prefix or its ten-character hash within this slot."""
+        index = self.derive_index(spec_key)
+        if ref in index:
+            return ref
+        hits = [did for did in index if ref and (did.startswith(ref) or did.rsplit(":", 1)[-1] == ref)]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise DesignDBError(f"ambiguous design ref {ref!r}: {len(hits)} matches")
+        raise DesignDBError(f"unknown design {ref!r} in slot {spec_key[:12]}… — have: {sorted(index)}")
 
     def read_index(self, spec_key: str, *, materialize: bool = True) -> Dict[str, Any]:
         """Derived index + best-effort refresh of the ``index.json`` cache (kept on disk for
@@ -180,20 +198,26 @@ class DesignDB:
         self._locked_manifest_write(_mutate)
 
 def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
-                  name: Optional[str] = None) -> str:
+                  name: Optional[str] = None, params: Optional[Dict[str, Any]] = None) -> str:
     """Register a slot for a design: write ``spec.json`` + ``golden.v`` (+ the default Tier-0 CEC
     ``verification.json`` for combinational slots) and update the manifest. Idempotent — returns the
     content-addressed ``spec_key``. Sequential slots register fine but stay unverified (inserts are
-    refused until a sim-tier verification is frozen, S3)."""
+    refused until a sim-tier verification is frozen, S3). ``params``: the slot's parameters (``keys.slot_params``),
+    part of the key and kept in ``spec.json``; such a slot shares its golden with other slots, so its default name
+    is ``<module name>:<key10>``."""
     from spire.design_db import keys as _keys
     from spire.design_db.verify import default_verification, detect_class
 
     module = _keys.normalize(module_or_component)
-    verilog, ports, key = _keys.golden_and_key(module)
+    try:
+        params = _keys.slot_params(params)
+    except ValueError as exc:
+        raise DesignDBError(str(exc)) from None
+    verilog, ports, key = _keys.golden_and_key(module, params)
     circuit_class = detect_class(module)
 
     d = DesignDB.open(db)
-    reg_name = name or getattr(module, "name", "design")
+    reg_name = name or getattr(module, "name", "design") + (f":{key[:10]}" if params else "")
     existing = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {}).get(reg_name)
     if existing and existing.get("spec_key") != key:
         raise DesignDBError(
@@ -213,6 +237,7 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
                 "clock": {"clk": clk.name if clk is not None else None,
                           "rst": rst.name if rst is not None else None},
                 "golden_sha": hashlib.sha256(verilog.encode("utf-8")).hexdigest(),
+                **({"slot_params": params} if params else {}),
                 "created": now, "registered_from": []}
     if reg_name not in [r["name"] for r in spec["registered_from"]]:
         spec["registered_from"].append({"name": reg_name, "at": now})
@@ -220,6 +245,11 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
 
     if not (slot / "golden.v").exists():
         d.atomic_write_text(slot / "golden.v", verilog)
+    if not (slot / "golden_lean.json").exists():        # Lean tier input, best effort (text only)
+        from spire.design_db.verify_lean import golden_lean_capture
+        capture = golden_lean_capture(module, spec["ports"], spec.get("clock"))
+        if capture is not None:
+            d.write_json(slot / "golden_lean.json", capture)
     if not (slot / "verification.json").exists():
         verification = default_verification(circuit_class)
         if verification is not None:

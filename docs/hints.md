@@ -77,6 +77,10 @@ class Mac(Component):
 Mac().to_verilog_file("design.v", name="mac")
 ```
 
+`Register(UInt(N), reset=False)` is a register the reset does not touch: a cheaper flop with no reset path. Its
+value after reset is unknown, so the design must write it before it uses it, and it takes no `init=`. Simulation
+and testbenches start it with random values; a Lean proof covers every start value (`∀ u : <Circuit>.Unreset`).
+
 To *delay* a value rather than hold state, use `pipeline` instead of declaring the registers —
 it returns the same type as its input, so aggregates come back as aggregates:
 

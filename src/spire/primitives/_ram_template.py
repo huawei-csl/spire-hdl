@@ -3,7 +3,8 @@
 `ram_block(...)` renders the Yosys-friendly clock-only RAM idiom for an arbitrary set of
 write / read ports (plus an optional broadcast-reset arm and `$readmemh`-style init), so
 `MemoryPrimitive` / `RamPrimitive` / `FIFOPrimitive` don't each hand-roll the same
-`always @(posedge clk)` block. Storage is a single `reg [W-1:0] name[0:D-1];` array.
+`always @(posedge clk)` block. Storage is a single `reg [W-1:0] name[0:D-1];` array; without
+init, simulation with SPIRE_RANDOM_INIT defined starts it with random values.
 
 Port specs are plain dicts of signal *names* (the primitive resolves `.io.*.name` after
 uniquification):
@@ -88,6 +89,12 @@ def ram_block(*, name: str, depth: int, elem_w: int,
         for i, v in enumerate(init):
             L.append(f"    {name}[{i}] = {elem_w}'d{v};")
         L.append("  end")
+    else:  # storage without init: with SPIRE_RANDOM_INIT defined, simulation starts it (and read registers) random
+        rnd = "{" + ", ".join(["$urandom"] * ((elem_w + 31) // 32)) + "}"
+        L += ["`ifdef SPIRE_RANDOM_INIT", "  // verilator lint_off WIDTHTRUNC", f"  integer {name}__i;",
+              "  initial begin", f"    for ({name}__i = 0; {name}__i < {depth}; {name}__i = {name}__i + 1) {name}[{name}__i] = {rnd};",
+              *[f"    {name}__rd{i} = {rnd};" for i, r in enumerate(reads) if r["registered"]],
+              "  end", "  // verilator lint_on WIDTHTRUNC", "`endif"]
 
     # Only emit the clocked always block if something clocked actually happens (writes,
     # reset arm, or a registered read). A pure async ROM (init + async reads only) needs no

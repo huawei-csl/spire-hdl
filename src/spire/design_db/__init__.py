@@ -12,18 +12,23 @@ the insert gate; S2 adds selection, the decorator, and the ``spire db`` CLI. Hea
 stays dependency-light.
 """
 from spire.design_db.annotate import annotate  # noqa: F401
+from spire.design_db.build import NO_PROOF, AdmitResult, admit, ensure_verification  # noqa: F401
 from spire.design_db.decorator import SELECTION_LOG_ENV, from_design_db  # noqa: F401
-from spire.design_db.insert import (InsertResult, check_design, insert_design,  # noqa: F401
+from spire.design_db.insert import (InsertResult, check_design, cost_design, insert_design,  # noqa: F401
                                     seed_original)
 from spire.design_db.keys import CANONICAL_TOP, golden_and_key, normalize, port_spec, spec_key  # noqa: F401
 from spire.design_db.overrides import PINS_ENV, selection_overrides  # noqa: F401
 from spire.design_db.select import (SelectionResult, constrained, lexicographic,  # noqa: F401
-                                    metric_value, pareto_front, resolve_metric, pick_design,
+                                    metric_value, pareto_front, pick_design, rank_designs, resolve_metric,
                                     weighted)
 from spire.design_db.store import (DB_DIRNAME, DB_ENV, DesignDB, DesignDBError,  # noqa: F401
                                    register_slot, resolve_db_root)
-from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, CECInapplicable, CECTimeout,  # noqa: F401
-                                    SlotUnverified, VerificationError, VerificationFailed,
-                                    cec_check, default_verification, detect_class)
+from spire.design_db.verify import (DEFAULT_CEC_BUDGET_S, METHODS, SPECS, CECInapplicable, CECTimeout,  # noqa: F401
+                                    ProofFailed, ProofRejected, SlotUnverified, SpecRejected,
+                                    TestbenchDisagrees, VerificationError, VerificationFailed,
+                                    cec_check, current_record, default_verification, detect_class,
+                                    freeze_cec_verification, is_contract, read_verification)
+from spire.design_db.verify_lean import (add_lean_module, add_spec, freeze_lean_contract,  # noqa: F401
+                                         freeze_lean_verification, run_lean_gate)
 from spire.design_db.verify_sim import (SimTimeout, check_stimulus,  # noqa: F401
-                                        freeze_sim_verification, run_frozen_tb)
+                                        freeze_sim_contract, freeze_sim_verification, run_frozen_tb)

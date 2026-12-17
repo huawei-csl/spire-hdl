@@ -212,7 +212,7 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
         self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, kind="input")
         self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, kind="input")
 
-        self.elaborate()
+        self.build()
 
         self.io = MatmulAccumulateIO(A=self.A, B=self.B, C=self.C, Y=self.Y)
 

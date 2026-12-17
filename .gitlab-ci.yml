@@ -13,6 +13,6 @@ pytest:
     - pip install --cache-dir=.pip-cache pytest
     - pip install --cache-dir=.pip-cache -e .
   script:
-    - PYTHONPATH=$(pwd) pytest
+    - PYTHONPATH=$(pwd) pytest -m "not lean"   # Lean tests need lake; run locally with -m lean
   tags:
     - x86

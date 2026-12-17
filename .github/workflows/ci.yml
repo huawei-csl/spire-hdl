@@ -33,7 +33,7 @@ jobs:
           pip install --cache-dir="$PIP_CACHE_DIR" -e .
 
       - name: Run tests
-        run: PYTHONPATH=$(pwd) pytest
+        run: PYTHONPATH=$(pwd) pytest -m "not lean"   # Lean tests need lake; run locally with -m lean
 
   build:
     needs: test

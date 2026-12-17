@@ -61,12 +61,12 @@ def test_comb_switch_to_sim_and_gate(db):
     """Combinational slot: explicit CEC→sim switch; the gate then checks via the frozen trace."""
     key = register_slot(Adder(), name="adder8")
     ver = freeze_sim_verification(key, n_vectors=64, seed=1)
-    assert ver["tier"] == 1 and ver["method"] == "sim" and ver["stimulus_author"] == "auto"
+    assert ver["stimulus"] == "auto" and (ver["method"], ver["spec"]) == ("sim", "golden") and ver["author"] == "auto"
     slot = _slot(db, key)
     assert (slot / "tb.sv").exists() and (slot / "vectors.dat").exists()
     res = insert_design(key, EQUIV_V, source="test")
     prov = json.loads((slot / "designs" / res.design_id / "provenance.json").read_text())
-    assert prov["verification"]["method"] == "sim"
+    assert (prov["verification"]["method"], prov["verification"]["spec"]) == ("sim", "golden")
     with pytest.raises(VerificationFailed, match="vector mismatches"):
         insert_design(key, WRONG_V, source="test")
 
@@ -76,7 +76,7 @@ def test_sequential_freeze_and_gate(db):
     spec = json.loads((_slot(db, key) / "spec.json").read_text())
     assert spec["class"] == "sequential" and spec["clock"]["clk"] == "clk"
     ver = freeze_sim_verification(key, n_vectors=48, seed=7)
-    assert ver["tier"] == 1 and ver["sequential"] is True
+    assert ver["stimulus"] == "auto" and ver["sequential"] is True
     res = insert_design(key, CORRECT_SEQ_V, source="test")
     assert res.metrics["aig"]["metrics"]["aig_latches"] > 0
     with pytest.raises(VerificationFailed, match="vector mismatches"):
@@ -102,7 +102,7 @@ def test_human_stimulus_is_tier_2(db, tmp_path):
         "    for i in range(n_vectors):\n"
         "        yield {p['name']: i * 3 + 1 for p in ports}\n")
     ver = freeze_sim_verification(key, stimulus_file=stim, n_vectors=40)
-    assert ver["tier"] == 2 and ver["stimulus_author"] is None and ver["n_vectors"] == 40
+    assert ver["stimulus"] == "authored" and ver["author"] is None and ver["n_vectors"] == 40
     insert_design(key, CORRECT_SEQ_V, source="test")
 
 
@@ -120,7 +120,7 @@ def test_stimulus_author_attribution(db, tmp_path, capsys):
         freeze_sim_verification(key, n_vectors=32, stimulus_author="agent:rtl-dv-prep")
     ver = freeze_sim_verification(key, stimulus_file=stim, n_vectors=32,
                                   stimulus_author="agent:rtl-dv-prep")
-    assert ver["tier"] == 2 and ver["stimulus_author"] == "agent:rtl-dv-prep"
+    assert ver["stimulus"] == "authored" and ver["author"] == "agent:rtl-dv-prep"
     assert ver["seed"] is None                          # authored freeze: seed not recorded
 
     # CLI: --author refused outside --stimulus (guard fires before any state change) …
@@ -130,7 +130,7 @@ def test_stimulus_author_attribution(db, tmp_path, capsys):
     key2 = register_slot(Adder(), name="adder_auth")
     assert cli_main(["db", "set-verification", "--slot", key2[:12], "--stimulus", str(stim),
                      "--vectors", "16", "--author", "agent:rtl-dv-prep"]) == 0
-    assert json.loads(capsys.readouterr().out)["stimulus_author"] == "agent:rtl-dv-prep"
+    assert json.loads(capsys.readouterr().out)["author"] == "agent:rtl-dv-prep"
 
 
 def test_stimulus_check_dry_run(db, tmp_path, capsys):
@@ -162,7 +162,7 @@ def test_stimulus_check_dry_run(db, tmp_path, capsys):
                      "--check"]) == 0
     assert json.loads(capsys.readouterr().out)["check"] == "ok"
     ver = freeze_sim_verification(key, stimulus_file=stim, n_vectors=24)
-    assert ver["tier"] == 2                                    # still freezable after checks
+    assert ver["stimulus"] == "authored"                       # still freezable after checks
 
 
 def test_cli_verify_fail_and_choose(db, capsys):
@@ -175,7 +175,7 @@ def test_cli_verify_fail_and_choose(db, capsys):
     assert "inapplicable" in capsys.readouterr().err
     # explicit --auto → freezes tier 1
     assert cli_main(["db", "set-verification", "--slot", seq_key[:12], "--auto", "--vectors", "32"]) == 0
-    assert json.loads(capsys.readouterr().out)["tier"] == 1
+    assert json.loads(capsys.readouterr().out)["stimulus"] == "auto"
     # combinational slot: bare verify defaults to CEC (the default-picker)
     register_slot(Adder(), name="adder8")
     assert cli_main(["db", "set-verification", "--slot", "adder8"]) == 0
@@ -197,7 +197,10 @@ def test_cli_verify_advisory(db, tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["verdict"] == "PASS" and out["method"] == "cec"
     assert cli_main(["db", "verify", str(bad), "--slot", "adder8"]) == 2
-    assert json.loads(capsys.readouterr().out)["verdict"] == "FAIL"
+    res = capsys.readouterr()
+    fail = json.loads(res.out)
+    assert fail["verdict"] == "FAIL"
+    assert res.err.startswith(f"FAIL ({fail['type']}): {fail['reason']}")      # the full reason goes to stderr
     assert DesignDB.open(db).read_json(_slot(db, key) / "index.json", {}) == {}   # nothing admitted
 
     # a slot with no oracle set → a setup error, not a candidate verdict
