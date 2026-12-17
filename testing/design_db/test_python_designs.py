@@ -113,6 +113,36 @@ def test_py_insert_multifile_closure(db, tmp_path):
     assert prov["python_source"]["local_modules"] == ["cs_helper.py"]
 
 
+@pytest.mark.parametrize("command", ["verify", "cost"])
+def test_admitted_source_by_id(db, tmp_path, command, capsys, monkeypatch):
+    import sys
+    monkeypatch.delitem(sys.modules, "cs_helper", raising=False)
+    key = register_slot(Adder(), name="adder8")
+    (tmp_path / "adder.py").write_text(MULTIFILE_ENTRY)
+    (tmp_path / "cs_helper.py").write_text(MULTIFILE_HELPER)
+    design_id = insert_design(key, tmp_path / "adder.py", source="agent:test").design_id
+    entry = _design_dir(db, key, design_id)
+    args = ["db", command, "--slot", "adder8"]
+    assert cli_main([*args, "--golden"]) == 0
+    assert cli_main([*args, "--design", "unknown"]) == 1
+    assert cli_main([*args, "--design", design_id]) == 0
+    token = design_id.rsplit(":", 1)[1]
+    assert cli_main([*args, "--design", token]) == 0
+    if command == "verify":
+        assert cli_main([*args, "--design", token, "--proof", "other.lean"]) == 1
+    # The old helper is still imported in this process. The rebuild must read the changed file.
+    (entry / "source/cs_helper.py").write_text(MULTIFILE_HELPER.replace("<< 1)", "<< 1) + 1"))
+    assert cli_main([*args, "--design", token]) == 2
+    assert "rebuilt design key" in capsys.readouterr().err
+
+
+def test_admitted_verilog_by_id(db):
+    key = register_slot(Adder(), name="adder8")
+    verilog = "module add(input [7:0] a, b, output [8:0] s); assign s = (a ^ b) + ((a & b) << 1); endmodule"
+    design_id = insert_design(key, verilog + "\n", source="verilog").design_id
+    assert check_design(key, design_id=design_id)["verdict"] == "PASS"
+
+
 def test_py_insert_refuses_helper_named_like_a_python_module(db, tmp_path, monkeypatch):
     """A helper beside the design with the name of a standard or installed module is refused at insert, with the
     rename in the message; the same helper under its own name is no such module, also from the design's folder."""

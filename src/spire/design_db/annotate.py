@@ -54,22 +54,6 @@ def measurement_block(values: Dict[str, float], raw: Optional[Any] = None) -> Di
     return block
 
 
-def _resolve_design(d: DesignDB, spec_key: str, design_ref: str) -> str:
-    """A design reference: an exact design_id or a unique prefix of one, within the slot."""
-    index = d.derive_index(spec_key)
-    if not index:
-        raise DesignDBError(f"slot {spec_key[:12]}… has no admitted designs to annotate")
-    if design_ref in index:
-        return design_ref
-    hits = [did for did in index if did.startswith(design_ref)]
-    if len(hits) == 1:
-        return hits[0]
-    if len(hits) > 1:
-        raise DesignDBError(f"ambiguous design ref {design_ref!r}: {len(hits)} matches")
-    raise DesignDBError(f"unknown design {design_ref!r} in slot {spec_key[:12]}… — "
-                        f"have: {sorted(index)}")
-
-
 def _assert_consistent_with_siblings(d: DesignDB, spec_key: str, tech: str,
                                      objectives: Dict[str, str], exclude_id: str) -> None:
     """No other design in the slot may map the same objective of this system to a different field —
@@ -107,7 +91,7 @@ def annotate(spec_key: str, design_ref: str, *, tech: str, values: Dict[str, flo
     block = measurement_block(values, raw)
 
     d = DesignDB.open(db, create=False)
-    design_id = _resolve_design(d, spec_key, design_ref)
+    design_id = d.resolve_design(spec_key, design_ref)
     slot = d.slot_dir(spec_key)
     own = read_verification(d, spec_key, {}).get("rtlscout_metric")
     if own and tech == rtlscout_system(own):

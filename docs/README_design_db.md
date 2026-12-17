@@ -716,8 +716,9 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `admit(model_net, impl_net, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
 | `ensure_verification(spec_key, *, lean=False, tier=None, db=None) -> method` | Freeze an oracle where the slot has none and the caller chose (`lean`, or `tier="sim"`); returns the method. |
 | `insert_design(spec_key, design, *, source, db=None, budget_s=None, python_copy=None, provenance=None, proof=None)` | Verify, dedup, stamp metrics, record provenance, and admit atomically. `proof`: Lean tier. |
-| `check_design(spec_key, design, *, db=None, budget_s=None, proof=None, workdir=None) -> dict` | Advisory verification with no admission. Lean tier: `workdir` keeps the project; without `proof` it writes the workspace and raises, naming the proof file. |
-| `seed_original(spec_key, *, db=None, budget_s=None)` | Admit the golden as `source="original"`. |
+| `check_design(spec_key, design=None, *, design_id=None, db=None, budget_s=None, proof=None, workdir=None)` | Advisory verification of a candidate or admitted design. For Lean, `workdir` keeps the project and `design_id` selects the stored proof. |
+| `cost_design(spec_key, design=None, *, design_id=None, db=None, objective=None, metric=None)` | Measure a candidate or admitted design under the slot's cost settings. |
+| `seed_original(spec_key, *, db=None, budget_s=None, recheck_proof=False, sandbox=None)` | Admit the golden as `source="original"`. On fresh admission, `recheck_proof=True` rebuilds a Lean contract’s proof. |
 | `annotate(spec_key, design_ref, *, tech, values, raw=None, force=False, db=None)` | Attach a technology metric block to a stored design. |
 | `pick_design(spec_key, *, objective=, metric=, pin=, sources=, db=)` | Deterministic pure selection query. |
 | `selection_overrides({slot: design_id, ...})` / `$SPIREHDL_DB_PINS` | Temporary what-if pins. |
@@ -734,9 +735,9 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `freeze_cec_verification(spec_key, *, budget_s=120, settings=None, db=None)` | Set Tier-0 CEC with its budget (`set-verification --cec`). `settings`: the slot's cost settings. |
 | `read_verification(d, spec_key, default=None)` | A slot's record in the current form (`method`, `spec`); the one way to read `verification.json`. |
 | `freeze_sim_contract(folder, *, author=None, sim_budget_s=600, dry_run=False, db=None)` | Register and freeze a contract slot judged by the folder's own testbench and python checks, the simulation arm (`set-verification --testbench --from`; `README_lean_gate.md`, "Contract slots"). |
-| `freeze_lean_contract(folder, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Register and freeze a contract slot from a benchmark folder: its `Spec.lean`, its starting point as the golden, its `GoldenCircuitProof.lean` checked once (`set-verification --lean --from`; `README_lean_gate.md`, "Contract slots"). |
+| `freeze_lean_contract(folder, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Register and freeze a contract slot from a benchmark folder: its `Spec.lean`, its starting point as the golden, its `GoldenCircuitProof.lean` checked at freeze and on `verify --golden` (`set-verification --lean --from`; `README_lean_gate.md`, "Contract slots"). |
 | `add_spec(spec_key, name, spec_lean, proof_lean, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Admit a spec layer with its `equiv` proof (`add-spec`). |
-| `run_lean_gate(spec_key, netlist, proof, workdir, *, hash10, budget_s, db=None)` | Run the Lean oracle on one candidate netlist; returns circuit, proof, axioms, log, imports. |
+| `run_lean_gate(spec_key, netlist, proof, workdir, *, hash10, budget_s, db=None)` | Check a translated candidate or the frozen golden against the slot’s specification. |
 | `detect_class(module)` | Return `"combinational"` or `"sequential"`. |
 | Exceptions | `VerificationFailed`, `CECTimeout`, `SimTimeout`, `CECInapplicable`, `SlotUnverified`, `VerificationError`, `DesignDBError`; Lean tier: `ProofFailed`, `ProofRejected` (both `VerificationFailed`), `SpecRejected` (`VerificationError`). |
 
@@ -757,8 +758,13 @@ spire db show accel --objective arp --metric asap7
 
 spire db verify cand.py --slot adder8
 spire db verify cand.v --slot adder8
+spire db verify --slot adder8 --design 9f3c1a2b7d
+spire db verify --slot adder8 --golden
 
 spire db cost cand.py --slot accel            # what the design would cost: no gate run, no proof, no write
+
+spire db cost --slot adder8 --design 9f3c1a2b7d
+spire db cost --slot adder8 --golden
 
 spire db insert cand.py --slot adder8 --source agent:rtl-subcircuit
 spire db insert cand.v --slot adder8 --source handwritten --budget 300
@@ -773,7 +779,14 @@ spire db set-verification --slot mypipe --stimulus stim.py --author agent:rtl-dv
 spire db set-verification --slot adder8 --cec --budget 300
 ```
 
-The verification-related commands have distinct jobs:
+Both `verify` and `cost` accept a file, `--design ID` or `--golden`. The ID can be a full
+design ID from `show` or its ten-character hash. Both commands rebuild the selected design
+and check its key, including any declared contract bounds. For Python designs this executes
+the stored `design.py` with its helper modules, so the database must be trusted. Verilog
+entries use `design.v`. A seeded original uses the frozen golden, just like `--golden`.
+
+On Lean slots, `verify --design` loads the stored proof automatically. `cost` measures the
+design without running a proof check. Neither command re-admits the design.
 
 | Command | Scope | Writes? | Purpose |
 |---|---:|---:|---|

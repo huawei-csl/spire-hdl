@@ -1,7 +1,7 @@
 """design_db Lean tier, contract slots: `set-verification --lean --from FOLDER` registers a slot from a benchmark
 folder and freezes the folder's own spec instead of golden equivalence. Here, over the clocked MAC of
 lean_matmul_helper: "a cycle with clear high leaves y = 0 in the next cycle". The starting point's proof is checked
-once, at freeze; the retimed MAC, which is not trace-equivalent to the golden, is admitted because it meets the
+at freeze and on explicit verification; the retimed MAC, which is not trace-equivalent to the golden, is admitted because it meets the
 contract. Variants: a bound the design declares in its statement (C2-like), and the circuit's register bits
 (C3-like, state addressing). After the proof the gate runs the slot's testbench (TB below). Requires `lake` (marked
 `lean`, CI deselects it) and `verilator`."""
@@ -50,6 +50,9 @@ theorem clear_empties (s : GoldenCircuit.State) (i j : Inputs) (h : i.clear = 1#
 theorem implements : Spec.Correct GoldenCircuit.machine := fun s i j h => clear_empties s i j h
 end GoldenCircuitProof
 '''
+
+FALSE_PROOF = GOLDEN_PROOF.replace('theorem implements', 'axiom fake : False\ntheorem implements').replace(
+    'fun s i j h => clear_empties s i j h', 'False.elim fake')
 
 # C2-like: the statement carries a bound the design declares (WORST_CYCLES); the contract needs at least one cycle
 SPEC_BOUND = '''import SpireSemantics
@@ -208,6 +211,7 @@ def test_contract_slot_from_a_folder(tmp_path):
     lean = slot / 'lean'
     assert (lean / 'Spec.lean').read_text() == SPEC and (lean / 'GoldenCircuitProof.lean').read_text() == GOLDEN_PROOF
     record = json.loads((lean / 'GoldenCircuitProof.json').read_text())
+    assert record['proof_check'] == 'strict'
     assert record['statement'] == 'Spec.Correct GoldenCircuit.machine'
     assert any('bv_decide' in a for a in record['axioms']['GoldenCircuitProof.implements'])
     assert (lean / 'build' / 'lib' / 'lean' / 'GoldenCircuitProof.olean').exists()   # kept as compiled, for the gate
@@ -246,14 +250,36 @@ def test_contract_slot_from_a_folder(tmp_path):
 @pytest.mark.parametrize('proof, match', [
     (GOLDEN_PROOF.replace('theorem implements : Spec.Correct',
                           'theorem implements : True := trivial\ntheorem unused : Spec.Correct'),
-     'does not establish'),
-    (GOLDEN_PROOF.replace('fun s i j h => clear_empties s i j h', 'by sorry'), 'disallowed axioms'),
-], ids=['other-statement', 'sorry'])
+     'checker refuses'),
+    (GOLDEN_PROOF.replace('fun s i j h => clear_empties s i j h', 'by sorry'), 'sorryAx'),
+    (FALSE_PROOF, 'axiom GoldenCircuitProof.fake is not allowed'),
+], ids=['other-statement', 'sorry', 'false-axiom'])
 def test_a_wrong_starting_point_proof_writes_nothing(tmp_path, proof, match):
     folder = make_folder(tmp_path / 'f', proof=proof)
     with pytest.raises(DesignDBError, match=match):
         freeze_lean_contract(folder, db=tmp_path / 'db')
     assert slots(tmp_path / 'db') == [] and not list((tmp_path / 'db' / 'v1').glob('*/lean'))
+
+
+def test_verify_golden_rechecks_source(tmp_path, monkeypatch, capsys):
+    db = tmp_path / 'db'
+    key = freeze_lean_contract(make_folder(tmp_path / 'f'), db=db)['spec_key']
+    slot = db / 'v1' / key
+    monkeypatch.setenv('SPIRE_PROOF_SANDBOX', '0')
+    args = ['db', 'verify', '--golden', '--slot', key, '--db', str(db)]
+    assert cli(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result['proof_check'] == 'strict' and result['testbench']['cycles'] == 30
+
+    # The compiled module and the saved verdict still agree with the original proof.
+    proof = slot / 'lean' / 'GoldenCircuitProof.lean'
+    proof.unlink()  # Frozen files are read-only.
+    proof.write_text(FALSE_PROOF)
+    assert cli(args) == 2
+    assert 'axiom GoldenCircuitProof.fake is not allowed' in capsys.readouterr().err
+    with pytest.raises(VerificationFailed, match='axiom GoldenCircuitProof.fake is not allowed'):
+        seed_original(key, db=db, recheck_proof=True, sandbox=False)
+    assert not list((slot / 'designs').iterdir())
 
 
 def test_folder_proof_check(tmp_path):
@@ -348,7 +374,7 @@ def test_swacp_takes_the_declared_bound_and_the_slots_constants(tmp_path):
     assert (best['design_id'], best['system_cycles'], best['swacp']) == (seed.name, 79, 79 * best['system_area'])
 
 
-def test_the_declared_bound_is_part_of_the_statement(tmp_path):
+def test_the_declared_bound_is_part_of_the_statement(tmp_path, monkeypatch, capsys):
     shape = 'Spec.Correct <WORST_CYCLES> <Circuit>.machine'
     checks = [{'name': 'adversary', 'args': ['-GENV=2'], 'max_cycles': '<WORST_CYCLES>'}]   # longest run: 13 cycles
     folder = make_folder(tmp_path / 'bound', spec=SPEC_BOUND, proof=GOLDEN_PROOF_BOUND, statement=shape,
@@ -403,6 +429,16 @@ def test_the_declared_bound_is_part_of_the_statement(tmp_path):
     r = insert_design(key, design(13), source='agent:rtl-lean-proof', db=db, proof=candidate_proof(circuit, proof, 13))
     assert provenance(slot, r.design_id)['statement'] == f'Spec.Correct 13 {circuit}.machine'
     assert provenance(slot, r.design_id)['declared'] == {'WORST_CYCLES': 13}
+    monkeypatch.setenv('SPIRE_PROOF_SANDBOX', '0')
+    args = ['--slot', key, '--db', str(db)]
+    capsys.readouterr()
+    assert cli(['db', 'cost', *args, '--golden']) == 0
+    assert json.loads(capsys.readouterr().out)['cycles'] == 13
+    assert cli(['db', 'verify', *args, '--design', r.design_id.split(':')[-1]]) == 0
+    assert json.loads(capsys.readouterr().out)['statement'] == f'Spec.Correct 13 {circuit}.machine'
+    (slot / 'designs' / r.design_id / 'design.py').write_text(design(14).read_text())
+    with pytest.raises(VerificationFailed, match='rebuilt design key'):
+        cost_design(key, design_id=r.design_id, db=db)
     tb = metrics(slot, r.design_id)['testbench']
     assert (tb['cycles'], tb['runs'], tb['cycles_mean'], tb['cycles_max']) == (30, 4, 7.5, 9)   # frozen default
     assert tb['checks']['adversary']['pass'] and tb['checks']['adversary']['limit'] == 13
@@ -428,7 +464,7 @@ def test_state_addressing_gives_every_circuit_its_register_bits(tmp_path):
     shape = 'Spec.Correct <Circuit>.machine <Circuit>.stateBits <Circuit>.flipBit'
     theorem = 'GoldenCircuitProof.implements : ' + shape.replace('<Circuit>', 'GoldenCircuit')
     plain = make_folder(tmp_path / 'plain', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem, statement=shape)
-    with pytest.raises(DesignDBError, match='does not compile'):           # no stateBits without the flag
+    with pytest.raises(DesignDBError, match='stateBits|flipBit'):           # no stateBits without the flag
         freeze_lean_contract(plain, db=tmp_path / 'db', dry_run=True)
     folder = make_folder(tmp_path / 'bits', spec=SPEC_BITS, proof=GOLDEN_PROOF_BITS, theorem=theorem, statement=shape,
                          state_addressing=True, keep_registers=True)

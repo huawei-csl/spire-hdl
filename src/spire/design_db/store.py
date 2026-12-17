@@ -147,6 +147,18 @@ class DesignDB:
                 index[ddir.name]["last_rediscovered"] = prov["last_rediscovered"]
         return index
 
+    def resolve_design(self, spec_key: str, ref: str) -> str:
+        """Resolve an admitted ID, a unique ID prefix or its ten-character hash within this slot."""
+        index = self.derive_index(spec_key)
+        if ref in index:
+            return ref
+        hits = [did for did in index if ref and (did.startswith(ref) or did.rsplit(":", 1)[-1] == ref)]
+        if len(hits) == 1:
+            return hits[0]
+        if hits:
+            raise DesignDBError(f"ambiguous design ref {ref!r}: {len(hits)} matches")
+        raise DesignDBError(f"unknown design {ref!r} in slot {spec_key[:12]}… — have: {sorted(index)}")
+
     def read_index(self, spec_key: str, *, materialize: bool = True) -> Dict[str, Any]:
         """Derived index + best-effort refresh of the ``index.json`` cache (kept on disk for
         direct inspection — never authoritative, self-healing on every read)."""

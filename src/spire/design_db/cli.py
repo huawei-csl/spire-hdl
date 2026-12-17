@@ -200,6 +200,12 @@ def _cmd_annotate(args: argparse.Namespace) -> int:
     return 0
 
 
+def _candidate_path(args, d, key):
+    if args.golden:
+        return d.slot_dir(key) / "golden.v"
+    return _opt_path(args.design)
+
+
 def _cmd_cost(args: argparse.Namespace) -> int:
     """What a candidate would cost in the slot: no gate run, no proof, no admit, no write."""
     from spire.design_db.insert import cost_design
@@ -207,7 +213,8 @@ def _cmd_cost(args: argparse.Namespace) -> int:
     d = _open(args.db, create=False)
     key = _resolve_slot(d, args.slot)
     try:
-        result = cost_design(key, Path(args.design), db=args.db, objective=args.objective, metric=args.metric)
+        result = cost_design(key, _candidate_path(args, d, key), design_id=args.design_id,
+                             db=args.db, objective=args.objective, metric=args.metric)
     except (SlotUnverified, CECInapplicable) as exc:
         raise DesignDBError(str(exc))
     except VerificationError as exc:                     # a design that fails the testbench has no cost
@@ -226,8 +233,11 @@ def _cmd_verify(args: argparse.Namespace) -> int:
     d = _open(args.db, create=False)
     key = _resolve_slot(d, args.slot)
     workdir = args.workspace
+    if args.golden and args.proof:
+        raise DesignDBError("--golden uses the slot's own proof and cannot be combined with --proof")
     try:
-        result = check_design(key, Path(args.design), db=args.db, budget_s=args.budget,
+        result = check_design(key, _candidate_path(args, d, key), design_id=args.design_id,
+                              db=args.db, budget_s=args.budget,
                               proof=_opt_path(args.proof), workdir=workdir, sandbox=_proof_sandbox())
     except (SlotUnverified, CECInapplicable) as exc:
         raise DesignDBError(str(exc))                    # a setup problem, not a candidate verdict
@@ -235,7 +245,8 @@ def _cmd_verify(args: argparse.Namespace) -> int:
         fail = {"verdict": "FAIL", "type": type(exc).__name__, "reason": str(exc).splitlines()[0][:300]}
         if workdir:
             fail["workspace"] = workdir
-            fail["next"] = f"write/repair the D<hash>_Proof.lean in {workdir}, `lake build` there, then insert --proof"
+            if args.design:
+                fail["next"] = f"write/repair the D<hash>_Proof.lean in {workdir}, `lake build` there, then insert --proof"
         print(json.dumps(fail, indent=2, sort_keys=True))
         print(f"FAIL ({type(exc).__name__}): {exc}", file=sys.stderr)   # full reason (e.g. Lean errors), as insert
         return 2
@@ -368,6 +379,14 @@ def main(argv: Optional[list] = None) -> int:
     def _common(p: argparse.ArgumentParser) -> None:
         p.add_argument("--db", default=None, help="DB root (default: resolve/auto-create)")
 
+    def _candidate_args(p: argparse.ArgumentParser) -> None:
+        _common(p)
+        p.add_argument("--slot", required=True, help="manifest name, spec_key, or unique key prefix")
+        source = p.add_mutually_exclusive_group(required=True)
+        source.add_argument("design", nargs="?", help="candidate: .py (spire, elaborated here) or .v/.sv")
+        source.add_argument("--design", dest="design_id", metavar="ID", help="admitted design ID or ten-character hash")
+        source.add_argument("--golden", action="store_true", help="the slot's frozen golden design")
+
     p = sub.add_parser("init", help="create (or print) the DB root")
     _common(p); p.set_defaults(func=_cmd_init)
 
@@ -483,8 +502,7 @@ def main(argv: Optional[list] = None) -> int:
 
     p = sub.add_parser("verify", help="advisory: run the slot's set oracle against a candidate "
                                       "design (no admit, no write) — the check `insert` gates on")
-    _common(p); p.add_argument("design", help="candidate: .py (spire, elaborated here) or .v/.sv")
-    p.add_argument("--slot", required=True, help="manifest name, spec_key, or unique key prefix")
+    _candidate_args(p)
     p.add_argument("--budget", type=float, default=None, help="verification budget in seconds")
     p.add_argument("--proof", default=None, metavar="FILE",
                    help="Lean-gated slots: D<hash>_Proof.lean (omitted with --workspace: write the workspace only)")
@@ -496,8 +514,7 @@ def main(argv: Optional[list] = None) -> int:
     p = sub.add_parser("cost", help="what a candidate would cost in the slot (no gate run, no proof, no admit, no "
                                     "write): the gate's area and delay, a contract slot's cycles from its "
                                     "testbench, the slot's objective, and the best admitted design to compare with")
-    _common(p); p.add_argument("design", help="candidate: .py (spire, elaborated here) or .v/.sv")
-    p.add_argument("--slot", required=True, help="manifest name, spec_key, or unique key prefix")
+    _candidate_args(p)
     p.add_argument("--objective", default=None, help="default: the slot's objective, else adp")
     p.add_argument("--metric", default=None, help="measurement system (default: transistors)")
     p.set_defaults(func=_cmd_cost)

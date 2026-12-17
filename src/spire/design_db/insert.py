@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -127,6 +128,43 @@ def shadows_installed_module(name: str, beside: Optional[Path] = None) -> bool:
         sys.path[:] = path
         if loaded is not None:
             sys.modules[name] = loaded
+
+
+@contextmanager
+def staged_python_source(entry: Path, tmp: Path):
+    """Restore design.py and its helpers, isolating imports from earlier designs in this process."""
+    design = entry / "design.py"
+    if not design.is_file():
+        raise DesignDBError(f"missing Python source for {entry.name}")
+    src_root = (entry / "source").resolve()
+    record = entry / "provenance.json"
+    prov = json.loads(record.read_text()) if record.is_file() else {}
+    rels = (prov.get("python_source") or {}).get("local_modules", [])
+    staged = tmp / "design"
+    staged.mkdir(parents=True)
+    names = set()
+    for r in rels:
+        rp = Path(r)
+        if rp.is_absolute() or ".." in rp.parts or not (src_root / rp).resolve().is_relative_to(src_root):
+            raise DesignDBError(f"candidate helper module escapes its source store: {r!r}")
+        if not (src_root / rp).is_file():
+            raise DesignDBError(f"missing helper module {r!r} for {entry.name}")
+        name = rp.parts[0].removesuffix(".py")
+        if shadows_installed_module(name):
+            raise DesignDBError(f"candidate helper module {name!r} shadows an installed module")
+        names.add(name)
+        dest = staged / rp
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes((src_root / r).read_bytes())
+    (staged / "design.py").write_bytes(design.read_bytes())
+    # A helper with the same name may already have been imported from a different design.
+    prior = {name: sys.modules.pop(name) for name in names if name in sys.modules}
+    try:
+        yield staged / "design.py"
+    finally:
+        for name in names:
+            sys.modules.pop(name, None)
+        sys.modules.update(prior)
 
 
 def _pre_translate(net, ports, state_addressing: bool = False) -> None:
@@ -440,7 +478,7 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
               budget: float, db: Optional[str | Path], *, netlist: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
               hash10: str = "", constants: Optional[Dict[str, int]] = None,
-              design_py: Optional[Path] = None, contract: bool = False,
+              design_py: Optional[Path] = None, contract: bool = False, recheck_golden: bool = False,
               sandbox: Optional[BuildSandbox] = None) -> Optional[Dict[str, Any]]:
     """Run the frozen oracle against one candidate (raises on anything but PASS). The Lean tier
     returns its evidence (circuit, proof, axioms, log, imports, statement) for storage with the design; the
@@ -450,20 +488,14 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
     if method == "cec":
         cec_check(design_v, d.slot_dir(spec_key) / "golden.v", tdir / "cec", budget_s=budget)
     elif method in ("lean", "lean-sat"):
-        from spire.design_db.verify_lean import golden_evidence, run_lean_gate
+        from spire.design_db.verify_lean import run_lean_gate
         auto = method == "lean-sat"
-        if _is_golden(d, spec_key, design_v, netlist):
-            evidence = golden_evidence(d, spec_key)       # by definition, or proved at a contract freeze
-            return _with_testbench(d, spec_key, design_v, tdir, evidence)
-        if netlist is None:
-            raise VerificationFailed("Lean-gated slots accept spire-native designs only "
-                                     "(.py defining build(), Component or Netlist)")
-        if not auto and proof is None and lean_workdir is None:
+        if netlist is not None and not auto and proof is None and lean_workdir is None:
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
         evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
                                  budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v,
-                                 sandbox=sandbox)
+                                 sandbox=sandbox, recheck_golden=recheck_golden)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
     elif contract:                                   # sim against a contract: the folder's own testbench is the oracle
         from spire.design_db.verify_sim import run_sim_contract
@@ -549,7 +581,41 @@ def _measure(aag_lines: List[str], design_v: Path, verification: Dict[str, Any],
     return metrics
 
 
-def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, objective: Optional[str] = None,
+def _prepare_candidate(d, spec_key, spec, verification, design, design_id, tdir):
+    """Prepare the same inputs for advisory verification and costing, including a fresh design key."""
+    slot = d.slot_dir(spec_key)
+    entry = None
+    if (design is None) == (design_id is None):
+        raise DesignDBError("choose either a candidate or an admitted design ID")
+    if design_id is None:
+        source = nullcontext(design)
+    else:
+        entry = slot / "designs" / d.resolve_design(spec_key, design_id)
+        prov = d.read_json(entry / "provenance.json", {})
+        if entry.name.startswith("original:"):
+            source = nullcontext(slot / "golden.v")
+        elif (prov.get("python_source") or {}).get("kind") == "elaborated":
+            source = staged_python_source(entry, tdir)
+        else:
+            source = nullcontext(entry / "design.v")
+
+    with source as candidate:
+        design_v, python_src, netlist = _materialize_any(candidate, tdir, _lean_ports(spec, verification["method"]),
+                                                         bool(verification.get("state_addressing")))
+    aag = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
+    _check_ports(aag, spec.get("ports", []))
+    struct_hash = hashlib.sha256("\n".join(aag).encode("utf-8")).hexdigest()
+    key = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
+                      constants=(python_src or {}).get("constants"))
+    if entry is not None:
+        expected = prov.get("design_key") or prov.get("struct_hash")
+        if key != expected or key[:10] != entry.name.rsplit(":", 1)[-1]:
+            raise VerificationFailed(f"rebuilt design key {key[:10]} differs from stored design {entry.name}")
+    return design_v, python_src, netlist, aag, key[:10], entry
+
+
+def cost_design(spec_key: str, design: Any = None, *, design_id: Optional[str] = None,
+                db: Optional[str | Path] = None, objective: Optional[str] = None,
                 metric: Optional[str] = None) -> Dict[str, Any]:
     """What ``design`` would cost in the slot, **without a gate run and without a write**: the area and delay the
     gate would stamp, in a contract slot the cycles from the slot's testbench (its default run and its testbench
@@ -559,7 +625,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     ``WORST_CYCLES``: a claim until it is proved. For ``swacp`` the system's cycles and area, the two factors, are
     reported too. A design that fails the testbench or is above the slot's delay limit has no cost: raises
     ``VerificationFailed``. The transistor estimate of one netlist differs a little between two runs, so the area a
-    later insert stamps may differ by that much."""
+    later insert stamps may differ by that much. With ``design_id``, rebuild an admitted design from the DB."""
     from spire.design_db.select import (CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES, SYSTEM_OBJECTIVES, design_cycles,
                                         metric_value, rank_designs, system_area, system_cycles)
     d = DesignDB.open(db)
@@ -572,10 +638,8 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     not_checked: List[str] = []
     with tempfile.TemporaryDirectory(prefix="spire_ddb_cost_") as td:
         tdir = Path(td)
-        design_v, python_src, _netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
-                                                          bool(verification.get("state_addressing")))
-        aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
-        _check_ports(aag_lines, spec.get("ports", []))
+        design_v, python_src, netlist, aag_lines, _, _ = _prepare_candidate(
+            d, spec_key, spec, verification, design, design_id, tdir)
         tech = _technology_block(verification, design_v)
         _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
         metrics = _measure(aag_lines, design_v, verification, tech)
@@ -593,6 +657,9 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
         elif method in ("lean", "lean-sat"):
             from spire.design_db.verify_lean import contract_testbench, fill_statement, shape_constants
             shape = verification.get("statement")    # contract slots: the declared values the checks' limits use
+            if shape and _is_golden(d, spec_key, design_v, netlist):
+                from spire.design_db.verify_lean import golden_evidence
+                constants = golden_evidence(d, spec_key)["declared"]
             if shape:
                 fill_statement(shape, "Circuit", constants)          # names a constant the design does not declare
             declared = {n: constants[n] for n in shape_constants(shape)} if shape else {}
@@ -636,7 +703,7 @@ def cost_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None, 
     return out
 
 
-def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
+def check_design(spec_key: str, design: Any = None, *, design_id: Optional[str] = None, db: Optional[str | Path] = None,
                  budget_s: Optional[float] = None, proof: Any = None,
                  workdir: Optional[str | Path] = None, sandbox: Optional[BuildSandbox] = None) -> Dict[str, Any]:
     """Advisory verification: run the slot's frozen oracle against ``design`` **without admitting
@@ -646,6 +713,8 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     `rtlscout_metric` the design is not measured here, so its delay limit is left to ``cost_design`` and
     ``insert_design``.
 
+    With ``design_id``, rebuild an admitted design from the DB and use its own proof.
+    For a Lean contract, passing its golden.v rebuilds the golden proof from the frozen sources.
     Lean slots: ``workdir`` keeps the Lean project there (pass or fail) — the agent's workspace; without
     ``proof`` the workspace is written and a VerificationFailed names the proof file to write."""
     d = DesignDB.open(db)
@@ -655,32 +724,38 @@ def check_design(spec_key: str, design: Any, *, db: Optional[str | Path] = None,
     verification, method, budget = _resolve_verification(d, spec_key, spec, budget_s)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_chk_") as td:
         tdir = Path(td)
-        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
-                                                         bool(verification.get("state_addressing")))
-        aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
-        _check_ports(aag_lines, spec.get("ports", []))
-        struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
-        hash10 = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
-                             constants=(python_src or {}).get("constants"))[:10]
+        if design_id is not None and proof is not None:
+            raise DesignDBError("--design uses the stored proof and cannot be combined with --proof")
+        design_v, python_src, netlist, aag_lines, hash10, entry = _prepare_candidate(
+            d, spec_key, spec, verification, design, design_id, tdir)
+        golden = _is_golden(d, spec_key, design_v, netlist)
+        if entry is not None and method == "lean" and not golden:
+            from spire.design_db.lean.bridge import design_modules
+            _, proof_module = design_modules(hash10)
+            proof = entry / "lean" / f"{proof_module}.lean"
+            if not proof.is_file():
+                raise DesignDBError(f"missing proof for {entry.name}: {proof.name}")
         handout = False
         try:
             if not verification.get("rtlscout_metric"):
                 _within_delay_limit(verification.get("delay_limit"), aag_lines)
-            handout = method == "lean" and proof is None     # no proof yet: a workspace hand-out, not a verdict
+            handout = method == "lean" and proof is None and not golden
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
                                  constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
-                                 sandbox=sandbox)
+                                 sandbox=sandbox, recheck_golden=True)
         except VerificationError as exc:
             if not handout:
-                _log_gate(d, spec_key, "verify", design, aag_lines, method, budget, exc)
+                _log_gate(d, spec_key, "verify", entry or design, aag_lines, method, budget, exc)
             raise
-        _log_gate(d, spec_key, "verify", design, aag_lines, method, budget)
+        _log_gate(d, spec_key, "verify", entry or design, aag_lines, method, budget)
     result = {"verdict": "PASS", "method": method, "spec": verification["spec"]}
     if evidence:
         if "axioms" in evidence:                    # a simulation contract slot has a testbench block only
             result["axioms"] = evidence["axioms"]
+        if "proof_check" in evidence:
+            result["proof_check"] = evidence["proof_check"]
         if evidence.get("declared") is not None:
             result["statement"], result["declared"] = evidence["statement"], evidence["declared"]
         if evidence.get("testbench") is not None:
@@ -694,7 +769,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                   db: Optional[str | Path] = None, budget_s: Optional[float] = None,
                   python_copy: Optional[str | Path] = None,
                   provenance: Optional[Dict[str, Any]] = None, proof: Any = None,
-                  sandbox: Optional[BuildSandbox] = None) -> InsertResult:
+                  sandbox: Optional[BuildSandbox] = None, recheck_golden: bool = False) -> InsertResult:
     """Verify ``design`` against the slot's frozen verification and, if correct, admit it.
 
     ``design`` may be a **python design file** (``*.py`` defining ``build() -> Component/Netlist``
@@ -752,7 +827,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
             evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
-                                 sandbox=sandbox)
+                                 sandbox=sandbox, recheck_golden=recheck_golden)
         except VerificationError as exc:
             _log_gate(d, spec_key, "insert", design, aag_lines, method, budget, exc, source=source)
             raise
@@ -826,13 +901,15 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
 
 def seed_original(spec_key: str, *, db: Optional[str | Path] = None,
-                  budget_s: Optional[float] = None) -> InsertResult:
+                  budget_s: Optional[float] = None, recheck_proof: bool = False,
+                  sandbox: Optional[BuildSandbox] = None) -> InsertResult:
     """Insert the slot's own golden as the baseline candidate (``source="original"``).
 
     Gives selection a *floor* (argmin can never pick worse than the original) and gives
     reports/Pareto a baseline to compare against. Idempotent via structural dedup. When the slot
     has a captured ``starting_point.py`` (decorator-registered slots), it is stored with the
     seeded design as its python source (provenance copy — the origin of the golden).
+    On fresh admission, ``recheck_proof`` rebuilds a Lean contract's proof instead of reusing its freeze record.
     """
     d = DesignDB.open(db)
     golden = d.slot_dir(spec_key) / "golden.v"
@@ -844,7 +921,8 @@ def seed_original(spec_key: str, *, db: Optional[str | Path] = None,
                             "admitted through the gate")
     starting_point = d.slot_dir(spec_key) / "starting_point.py"
     return insert_design(spec_key, golden, source="original", db=db, budget_s=budget_s,
-                         python_copy=starting_point if starting_point.exists() else None)
+                         python_copy=starting_point if starting_point.exists() else None,
+                         recheck_golden=recheck_proof, sandbox=sandbox)
 
 
 def _json(obj: Any) -> str:

@@ -358,22 +358,31 @@ It reads only these parts of the folder:
 
 The folder's own `GoldenCircuit.lean` and `Interface.lean` are not read. Spire translates the golden itself,
 and `GoldenCircuitProof.lean` must build against that translation, so a folder cannot slip in a different
-circuit. Checked before anything is written: `Spec`, `Structured` and `GoldenCircuitProof` build, and
-`GoldenCircuitProof.implements` has exactly the statement from the metadata with only allowed axioms. On
-failure, or with `--check`, the DB is unchanged.
+circuit. The freeze checks `GoldenCircuitProof.implements` against the statement in the metadata using
+the same proof policy as for submissions. The default is strict. Freezing a trusted benchmark folder
+runs locally, including its Python and Lean code. A failed check or a dry run (`--check`) leaves the
+slot unchanged.
+
+`spire db verify --slot NAME --golden` rebuilds the golden proof from the frozen sources and runs
+the slot's testbench. It uses the slot's toolchain and proof policy, including the original basic check
+for older slots. The golden check requires no submitted proof and does not change the saved verdict.
+`spire db cost --slot NAME --golden` uses the bounds recorded at freeze.
+For an admitted Python design, `--design ID` rebuilds the circuit from its stored source.
+Verification checks its saved proof against this fresh translation.
 
 The slot then holds `lean/GoldenCircuitProof.lean` and its record `lean/GoldenCircuitProof.json` (statement,
-declared values, axioms) next to the usual frozen files; `verification.json` adds `statement` (the shape),
+declared values, proof policy and axioms) next to the usual frozen files; `verification.json` adds `statement` (the shape),
 `golden_proof_sha`, `state_addressing` and `source` (folder, metadata hash, hashes of the copied files). Seeding
-stores the golden without a proof file; its evidence is the recorded axioms. Every workspace includes
+normally reuses the proof record. For a fresh admission during replay,
+`seed_original(..., recheck_proof=True)` checks the frozen proof and records the new verdict.
+The proof file stays in the slot. Every workspace includes
 `GoldenCircuitProof.lean`, so a candidate's proof may `import GoldenCircuitProof` and reuse the starting point's
 lemmas.
 
 A freeze keeps what Lake built for the frozen files in `lean/build/` (per module the `.olean`, `.ilean`, `.c` and
-trace files). Every later project of the slot (a check, a workspace, `add-spec`, `add-lean-module`) starts with a
-copy of it, so Lake compiles only what is new: the candidate's circuit and proof, not the starting point's proof
-again. Lake itself decides whether a copied module is still valid (source hash, imports, toolchain). A slot frozen
-before this has no `lean/build/` and compiles the frozen files in every check, as before.
+trace files). Candidate workspaces, `add-spec` and `add-lean-module` start with a copy of that cache.
+Lake checks the source hash, imports and toolchain before reusing a module. Verifying the golden uses
+a fresh project. Older slots without `lean/build/` compile the frozen files on every check.
 
 **Cost settings.** `objective`, `objective_constants`, `delay_limit` and `keep_registers` under `lean` (under `sim`
 for the simulation arm) and the top-level `rtlscout_metric` are the slot's cost settings. They are validated by the

@@ -7,7 +7,7 @@ captured at registration, compile once, write verification.json. No author, no p
 Contract freeze (`set-verification --lean --from FOLDER`): the spec is not equivalence but a task plus a
 constraint, written by a human in the folder's `Spec.lean`. The folder's starting point becomes the golden, and
 the folder's `GoldenCircuitProof.lean` must prove `GoldenCircuitProof.implements` against the golden as
-translated here — once, at freeze; the slot keeps it (later proofs may import it). The folder also fixes the
+translated here. The slot keeps it for later proofs and explicit checks of the golden. The folder also fixes the
 statement's shape, e.g. `Spec.Correct <WORST_CYCLES> <Circuit>.machine`: `<Circuit>` is the candidate's circuit
 module, `<NAME>` a whole-number constant its design.py declares (the bound it claims and is charged for).
 After a passing proof the gate also runs the slot's testbench (`tb.sv`, copied from the folder): its frozen
@@ -25,7 +25,7 @@ Gate (`insert --proof`): the candidate becomes `D<hash>_Circuit.lean`; the submi
 must prove `implements : Spec.Correct D<hash>_Circuit.eval` (`.machine` for sequential slots: trace equivalence). It may import any layer and any admitted
 design (delta proofs).
 
-New Lean slots default to checking submitted proofs against an independent reference export.
+New Lean slots default to checking golden and submitted proofs against an independent reference export.
 Older slots retain their original toolchain and in-process theorem check.
 """
 from __future__ import annotations
@@ -405,6 +405,29 @@ def _handout_testbench(d: DesignDB, spec_key: str, design_v: Optional[Path], dec
             f"longest {block['cycles_max']}{checks}")
 
 
+def _verify_proof(work: Path, files: Dict[str, str], circuit_mod: str, proof_mod: str,
+                  statement: str, policy: str, budget_s: float, toolchain: Optional[str],
+                  sandbox: BuildSandbox) -> Dict[str, Any]:
+    """Check the golden proof or a submitted proof. The challenge never includes the proof module."""
+    from spire.design_db.lean.bridge import FINAL_THEOREM
+    theorem = f"{proof_mod}.{FINAL_THEOREM}"
+    if policy == "strict":
+        from spire.design_db.lean.proof_check import CheckError, check_proof
+        challenge = {n: files[n] for n in (*FROZEN, f"{circuit_mod}.lean")}
+        try:
+            return check_proof(solution=work, solution_module=proof_mod, theorem=theorem, statement=statement,
+                               circuit_module=circuit_mod, challenge_files=challenge,
+                               workdir=work / "_check", build_budget_s=budget_s, toolchain=toolchain,
+                               sandbox=sandbox)
+        except CheckError as exc:
+            if exc.kind == "build":
+                raise ProofFailed(f"proof does not check:\n{lean_errors(str(exc))}") from None
+            if exc.kind == "reject":
+                raise ProofRejected(str(exc)) from None
+            raise DesignDBError(f"strict proof check unavailable: {exc}") from None
+    return LeanBuild("basic_proof", proof_mod, budget_s, theorem, statement).run(work, sandbox=sandbox)
+
+
 def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                          lake_budget_s: float = DEFAULT_LAKE_BUDGET_S, dry_run: bool = False,
                          keep_dir: Optional[Path] = None, db: Optional[str | Path] = None) -> Dict[str, Any]:
@@ -462,10 +485,17 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
         delay = check_delay_limit(src, golden_v, Path(td), err=DesignDBError, what="the starting point",
                                   enforce=admitted)
         work = _project(Path(keep_dir) if keep_dir is not None else Path(td) / "lean", files)
-        log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
-                     "the spec or the starting point's proof does not compile" if admitted else
-                     "the spec or the starting point's lemma file does not compile")
-        axioms = _check(work, GOLDEN_PROOF, theorem, src["statement"], DesignDBError) if admitted else None
+        if admitted:
+            try:
+                verdict = _verify_proof(work, files, "GoldenCircuit", GOLDEN_PROOF, src["statement"],
+                                        src["proof_check"], lake_budget_s, LEAN_TOOLCHAIN, sandbox=False)
+            except VerificationFailed as exc:
+                raise DesignDBError(f"starting point proof: {exc}") from None
+            log, axioms = verdict["log"], verdict["axioms"]
+        else:
+            axioms = None
+            log = _build(work, ("Spec", "Structured", GOLDEN_PROOF), lake_budget_s, DesignDBError,
+                         "the spec or the starting point's lemma file does not compile")
         compiled = {} if dry_run else _compiled(work)
         from spire.design_db.verify_sim import observe_testbench, run_testbench, settings_entries
         if admitted:
@@ -493,7 +523,8 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     register_slot(net, db=db, params=src["slot_params"])
     slot = d.slot_dir(key)
     d.write_json(slot / "golden_lean.json", capture)              # the golden as frozen (with stateBits if asked)
-    record = {"theorem": theorem, "statement": src["statement"], "declared": declared, "axioms": axioms,
+    record = {"theorem": theorem, "statement": src["statement"], "declared": declared,
+              "axioms": axioms, "proof_check": src["proof_check"],
               "author": author, "admitted": verification["frozen"]}
     tmp, final = slot / "lean.tmp", slot / "lean"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -515,14 +546,19 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
 
 # --- context: everything a proof may import ------------------------------------------------------
 
-def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
-    """Frozen files + admitted spec layers + admitted designs' circuit/proof modules."""
-    lean = d.slot_dir(spec_key) / "lean"
+def _frozen_files(lean: Path) -> Dict[str, str]:
     if not all((lean / n).exists() for n in FROZEN):
         raise DesignDBError("slot has no frozen Lean oracle — run set-verification --lean first")
     files = {n: (lean / n).read_text() for n in FROZEN}
     if (lean / f"{GOLDEN_PROOF}.lean").exists():                 # contract slots: the starting point's lemmas
         files[f"{GOLDEN_PROOF}.lean"] = (lean / f"{GOLDEN_PROOF}.lean").read_text()
+    return files
+
+
+def _context(d: DesignDB, spec_key: str) -> Dict[str, str]:
+    """Frozen files + admitted spec layers + admitted designs' circuit/proof modules."""
+    lean = d.slot_dir(spec_key) / "lean"
+    files = _frozen_files(lean)
     for p in sorted((lean / "specs").glob("*.lean")):
         files[p.name] = p.read_text()
     for p in sorted((lean / "modules").glob("*.lean")):          # admitted library modules (add_lean_module)
@@ -573,24 +609,10 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 
 # --- gate ----------------------------------------------------------------------------------------
 
-def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
-                  auto: bool = False, sandbox: Optional[BuildSandbox] = None, constants: Optional[Dict[str, int]] = None,
-                  db: Optional[str | Path] = None, design_v: Optional[Path] = None) -> Dict[str, Any]:
-    """Prove one candidate against the frozen spec. `proof` None: write the workspace (context +
-    D<hash>_Circuit.lean) and raise VerificationFailed telling the agent what to write; a contract slot also runs its
-    testbench on `design_v` (the candidate's Verilog) and reports it. `constants`: the candidate's
-    declared values (design.py), filled into a contract slot's statement shape. Returns
-    {files, axioms, log, depends_on, statement, declared}; raises ProofFailed / ProofRejected / VerificationFailed."""
-    from spire.design_db.lean.bridge import (FINAL_THEOREM, InterfaceMismatch, LeanExportOptions, data_ports, design_modules,
-                                             final_statement, has_no_reset, is_sequential, lean_imports,
-                                             netlist_to_lean, quantify_no_reset, rename_pre_translation)
-    d = DesignDB.open(db)
-    slot_dir, spec = _slot(d, spec_key)
-    verification = read_verification(d, spec_key, {})
-    addressed = bool(verification.get("state_addressing"))         # contract slots: stateBits, flipBit
-    tc = verification.get("toolchain")                              # the Lean version the slot was frozen on
-    ctx = _context(d, spec_key)
-    circuit_mod, proof_mod = design_modules(hash10)
+def _candidate_circuit(netlist, spec, circuit_mod, hash10, addressed) -> str:
+    """Translate a submitted netlist, using the structured model captured before Verilog emission when available."""
+    from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, data_ports, is_sequential,
+                                             netlist_to_lean, rename_pre_translation)
     pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
     try:
         circuit = rename_pre_translation(pre, circuit_mod, hash10) if pre is not None else \
@@ -601,51 +623,74 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
     if is_sequential(netlist) != _sequential(spec):
         raise VerificationFailed("candidate and slot differ in being sequential (registers) vs combinational")
-    shape = verification.get("statement")                           # contract slots: the frozen shape
-    statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
-        final_statement(circuit_mod, sequential=_sequential(spec))
-    if has_no_reset(netlist):                                       # for every start value of those registers
-        statement = quantify_no_reset(statement, circuit_mod)
-    declared = {n: (constants or {})[n] for n in shape_constants(shape)} if shape else None   # contract slots only
-    files = {f"{circuit_mod}.lean": circuit}
-    if auto:
+    return circuit
+
+
+def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
+                  auto: bool = False, sandbox: Optional[BuildSandbox] = None, constants: Optional[Dict[str, int]] = None,
+                  db: Optional[str | Path] = None, design_v: Optional[Path] = None,
+                  recheck_golden: bool = True) -> Dict[str, Any]:
+    """Check the frozen golden or a freshly translated candidate against the slot's specification.
+    Only the golden can enter without a netlist. Ordinary seeding reuses its freeze record.
+    A candidate without a proof gets a workspace and a diagnostic naming the required theorem."""
+    from spire.design_db.insert import _is_golden
+    from spire.design_db.lean.bridge import (FINAL_THEOREM, design_modules, final_statement, has_no_reset,
+                                             lean_imports, quantify_no_reset)
+    d = DesignDB.open(db)
+    slot_dir, spec = _slot(d, spec_key)
+    verification = read_verification(d, spec_key, {})
+    lean = slot_dir / "lean"
+    if netlist is None:
+        if design_v is None or not _is_golden(d, spec_key, design_v, netlist):
+            raise VerificationFailed("Lean-gated slots accept spire-native designs only "
+                                     "(.py defining build(), Component or Netlist)")
+        evidence = golden_evidence(d, spec_key)
+        if not is_contract(verification) or not recheck_golden:
+            return evidence
+        circuit_mod, proof_mod = "GoldenCircuit", GOLDEN_PROOF
+        declared = evidence["declared"]
+        statement = fill_statement(verification["statement"], circuit_mod, declared)
+        if statement != evidence["statement"]:
+            raise VerificationFailed("starting point statement differs from the frozen contract")
+        project_files = _frozen_files(lean)
+        if f"{proof_mod}.lean" not in project_files:
+            raise DesignDBError(f"missing frozen {proof_mod}.lean")
+        evidence["proof"] = f"slot lean/{proof_mod}.lean"
+        compiled = None  # Rebuild the frozen sources without the objects saved at freeze.
+    else:
+        circuit_mod, proof_mod = design_modules(hash10)
+        circuit = _candidate_circuit(netlist, spec, circuit_mod, hash10, bool(verification.get("state_addressing")))
+        shape = verification.get("statement")
+        statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
+            final_statement(circuit_mod, sequential=_sequential(spec))
+        if has_no_reset(netlist):
+            statement = quantify_no_reset(statement, circuit_mod)
+        declared = {n: constants[n] for n in shape_constants(shape)} if shape else None
+        if auto:
+            if proof is not None:
+                raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
+            proof = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
+        files = {f"{circuit_mod}.lean": circuit}
         if proof is not None:
-            raise VerificationFailed("lean-sat slots verify automatically (whole-design bv_decide); do not pass a proof")
-        files[f"{proof_mod}.lean"] = _sat_proof_text(circuit_mod, proof_mod, statement, solver_s=max(10, int(budget_s) - 60))
-    elif proof is None:
-        work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED, toolchain=tc)
+            files[f"{proof_mod}.lean"] = _text(proof)
+        project_files = {**_context(d, spec_key), **files}
+        evidence = {"files": files, "depends_on": lean_imports(files[f"{proof_mod}.lean"]) if proof is not None else []}
+        compiled = lean / COMPILED
+
+    tc = verification.get("toolchain")
+    work = _project(workdir, project_files, compiled, toolchain=tc)
+    if netlist is not None and proof is None:
         _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
         todo = (f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                 f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")
         raise VerificationFailed(_handout_testbench(d, spec_key, design_v, declared or {}, todo))
-    else:
-        files[f"{proof_mod}.lean"] = _text(proof)
-    work = _project(workdir, {**ctx, **files}, slot_dir / "lean" / COMPILED, toolchain=tc)
-    theorem = f"{proof_mod}.{FINAL_THEOREM}"
+
     policy = "basic" if auto else proof_check(verification)
     if sandbox is None:
         sandbox = policy == "strict"
-    if policy == "strict":
-        from spire.design_db.lean.proof_check import CheckError, check_proof
-        challenge = {**{n: ctx[n] for n in FROZEN}, f"{circuit_mod}.lean": circuit}
-        try:
-            verdict = check_proof(solution=work, solution_module=proof_mod, theorem=theorem, statement=statement,
-                                  circuit_module=circuit_mod, challenge_files=challenge,
-                                  workdir=Path(workdir) / "_check", build_budget_s=budget_s, toolchain=tc,
-                                  sandbox=sandbox)
-        except CheckError as exc:
-            if exc.kind == "build":
-                raise ProofFailed(f"proof does not check:\n{lean_errors(str(exc))}") from None
-            if exc.kind == "reject":
-                raise ProofRejected(str(exc)) from None
-            raise DesignDBError(f"strict proof check unavailable: {exc}") from None
-    else:
-        build = LeanBuild("basic_proof", proof_mod, budget_s, theorem, statement)
-        verdict = build.run(work, sandbox=sandbox)
-    return {"files": files, "axioms": verdict["axioms"], "log": verdict["log"],
-            "depends_on": lean_imports(files[f"{proof_mod}.lean"]),
-            "statement": statement, "declared": declared, "proof_check": policy, "proof_sandbox": bool(sandbox)}
-
+    verdict = _verify_proof(work, project_files, circuit_mod, proof_mod, statement, policy, budget_s, tc, sandbox)
+    return {**evidence, "axioms": verdict["axioms"], "log": verdict["log"], "statement": statement,
+            "declared": declared, "proof_check": policy, "proof_sandbox": bool(sandbox)}
 
 
 # --- library modules -----------------------------------------------------------------------------
