@@ -67,27 +67,29 @@ class AddOne(Component):
 
 ## Structured payloads
 
-For a plain composite port, use `packet.as_input()` or `packet.as_output()`.
-For a handshake, pass the same packet to `Stream` or `Flow`. Each channel gets its own
+For a plain composite port, use `Input(Packet)` or `Output(Packet)`.
+For a handshake, pass the same record class to `Stream` or `Flow`. Each channel gets its own
 signals and one handshake for the entire payload, including all array elements.
 
 ```python
-from spire import Bool, Flipped, IORecord, SInt, UInt, Wire, connect
-from spire.composite.array import Array
-from spire.composite.record import CompositeRecord
+from spire import ArrayType, Bool, Flipped, IORecord, Input, Output, Record, SInt, UInt, connect
 from spire.interfaces import Flow, Stream
 
-packet = CompositeRecord(
-    header=CompositeRecord(tag=Wire(UInt(4)), last=Wire(Bool())),
-    samples=Array([Wire(SInt(8)) for _ in range(2)]),
-)
+class Header(Record):
+    tag = UInt(4)
+    last = Bool()
+
+class Packet(Record):
+    header = Header
+    samples = ArrayType(SInt(8), 2)
+
 # Plain ports retain the record's fields and have no handshake.
-ports = IORecord(request=packet.as_input(), response=packet.as_output())
+ports = IORecord(request=Input(Packet), response=Output(Packet))
 ports.response <<= ports.request
 
 # A stream wraps the same shape in a ready/valid handshake.
-tx = Stream(packet)
-rx = Flipped(Stream(packet))
+tx = Stream(Packet)
+rx = Flipped(Stream(Packet))
 connect(tx, rx)
 
 tx.valid <<= 1
@@ -98,21 +100,21 @@ tx.data.samples[1] <<= 7
 rx.ready <<= 1
 
 # A separate valid-only port can reuse the same shape.
-io = IORecord(trace=Flow(packet))
+io = IORecord(trace=Flow(Packet))
 io.trace.valid <<= rx.fire()
 io.trace.data <<= rx.data
 ```
 
-Each operation copies the shape, preserving record methods and element types. Drivers
-stay on the original wires. A source drives every data field and `Flipped` reverses those
-directions for the sink.
+Each operation builds fresh signals. `tx.data` and `rx.data` are independent `Packet`
+values with the same methods and element types. A top-level array works too, for example
+`Stream(ArrayType(UInt(8), 4))`.
 
-Both port methods and both channels reject input ports, output ports, registers and computed expressions
-anywhere in a data shape. This includes a record made entirely of outputs. For an interface
-that already declares directions, instantiate it directly and use `Flipped` for its peer.
-For example, pair `Stream(packet)` with `Flipped(Stream(packet))`.
+Passing `Packet.type()` instead gives you the same layout as a generic `CompositeRecord`.
+Use the same [type declaration](README_type_system.md#ports-channels-and-storage) for
+ports and channels. `Stream(ArrayType(Packet, 4))` keeps the methods on each packet.
+Channels reject live values, including undriven wires. For an interface that already
+declares directions, instantiate it directly and use `Flipped` for its peer.
 
-A top-level `Array` works too, for example `Stream(Array([Wire(UInt(8)) for _ in range(4)]))`.
 In the example above, the emitted names include `trace_data_header_tag` and
 `trace_data_samples_0`. Explicit leaf names replace the last path segment as usual.
 
@@ -171,7 +173,9 @@ same wiring checks and leaves both ports' declared directions unchanged.
 
 ## MemPort: an interface carrying an address
 
-The master drives `addr`; the slave (declared `Flipped`) receives it and drives `rdata`:
+The master drives `addr` and the slave drives `rdata`. Pass a bit width for an unsigned
+word or a descriptor or record class for structured data. For example, `MemPort(4, Packet)` has a
+four-bit address, a `Packet` output for `wdata` and a `Packet` input for `rdata`.
 
 ```python
 from spire.interfaces import MemPort

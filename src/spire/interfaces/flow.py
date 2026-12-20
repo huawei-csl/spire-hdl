@@ -3,27 +3,27 @@
 Declared in canonical *source* polarity (the producer drives the data). Use ``Flipped(Flow(payload))``
 for the sink side.
 """
-from spire.composite.base import HDLComposite
-from spire.expr import Bool, HDLType
+
+from spire.hdl_traits import Assignable
 from spire.io_record import IORecord, Output
+from spire.shape import Bool, Shape
 
 
-class Flow(IORecord):
+class Flow[T: Assignable](IORecord):
     """Valid-only stream — no backpressure. Canonical = **source**: drives ``valid`` + ``data``.
 
     Use when the consumer can always accept (a pipeline that never stalls). The sink side is
     ``Flipped(Flow(payload))``.
 
-    Pass an HDL type for a scalar or a wire-only composite for structured data. Each channel
+    Pass a descriptor or a Record class. Each channel
     gets fresh ports with the same shape. All data travels from source to sink.
     """
 
     valid: Output
-    data: Output | HDLComposite
+    data: T
 
-    def __init__(self, payload: HDLType | HDLComposite):
-        data = payload.as_output() if isinstance(payload, HDLComposite) else Output(payload)
-        super().__init__(valid=Output(Bool()), data=data)
+    def __init__(self, payload: Shape[T]):
+        super().__init__(valid=Output(Bool()), data=Output(payload))
 
     def fire(self):
         """``Expr`` that is high on a transfer (just ``valid`` — there is no ``ready``)."""

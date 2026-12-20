@@ -5,6 +5,11 @@ more HDL `Expr` leaves and behave as a single, bit-packable value.  All composit
 `HDLComposite` and share a common API for flattening to bits, packed assignment (`<<=`), and
 element-wise assignment (`@=`).
 
+For new layouts, start with [the type architecture](README_type_system.md). A `Record`
+declares fields using descriptors. Use `Packet.type()` to inspect the layout, `Wire(Packet)`
+to build wires and `Output(Packet)` to build an output. This page covers
+the resulting values and the existing value-based APIs.
+
 Source: [`src/spire/composite/`](../src/spire/composite).
 
 | Type | Purpose | Source |
@@ -24,28 +29,60 @@ Every composite exposes:
 - `to_list()` — fully flattened list of `Expr` leaves.
 - `signals()` — iterate over `Signal` leaves in packing order. A constant or computed expression
   raises `TypeError` when reached.
-- `as_input()` and `as_output()` — create fresh ports from a wire-only shape, preserving
-  the composite type and leaving the original untouched.
 - `to_bits()` — single `Expr` bitvector (concat of all leaves).
 - `width` — total bit width.
 - `assign(rhs)` / `<<= rhs` — *packed* assignment: pack rhs to bits, slice across leaves.
 - `@= rhs` — *element-wise* assignment: drive each leaf from the matching rhs leaf.
-- `get_wire_clone()` — a fresh, wire-backed value with the same *shape* and no wiring. Generic:
-  implemented once on `HDLComposite`, so a new composite type gets it for free. Leaves become new
-  `Wire`s and nested composites clone recursively; descriptions (widths, a `FixedPointType`, an
-  adder config) are shared with the template. Override only where construction genuinely differs —
-  a type-driven factory (`FixedPoint`), a class-fixed shape (`TemplateRecord`), or a value that
-  must not be cloned (`CompositeRegister` — clone its `.value` instead).
-- `wire_like(template)` — classmethod shim onto `get_wire_clone()`. `FixedPoint` / `FloatingPoint`
-  also accept their *type* (`FixedPoint.wire_like(q8_8)`), which needs no template value.
+- `get_wire_clone()` creates fresh wires for an existing value. Nested composites clone
+  recursively and retain metadata such as numeric formats and arithmetic settings.
+  For a register, clone its structured `.value` view.
 - `pipeline(value, cycles)` — see [Delaying a composite](#delaying-a-composite).
 
 ---
 
 ## `Array`
 
-`Array` is an ordered, possibly nested, sequence of `Expr` or other composites.  It supports
-N-dimensional indexing with `tuple`/`slice` keys.
+`ArrayType(element, rows, columns, ...)` declares dimensions from outermost to
+innermost. Each dimension must be a positive integer. The last index varies fastest
+when packing, with the all-zero index in the low bits.
+
+```python
+from spire import ArrayType, UInt, Wire
+
+spec = ArrayType(UInt(8), 3, 4)
+assert spec == ArrayType(ArrayType(UInt(8), 4), 3)
+matrix = Wire(spec)
+assert matrix.typ is spec
+assert matrix.shape == spec.shape == (3, 4)
+assert matrix.ndim == spec.ndim == 2
+assert matrix.width == 96
+
+matrix[0, 1] <<= 7
+matrix[:, 2] <<= 0x030201  # rows 0, 1, 2 receive 1, 2, 3
+assert matrix[:, 2].shape == (3,)
+
+tensor = Wire(ArrayType(UInt(8), 2, 3, 4))
+assert tensor[:, 1, ::2].shape == (2, 2)
+tensor[1, :, :] @= matrix
+```
+
+Use `<<=` to drive packed bits and `@=` to drive corresponding leaves. Plain
+`=` replaces elements in the Python collection. For example, `matrix[:, 0] = [a, b, c]`
+replaces the three elements in column zero. Each slice needs an `Array`, list or
+tuple with the selected length. A mismatched length raises `ValueError` before
+any elements change.
+
+For arrays built from a descriptor, replacements must match the declared element
+type. Integer literals use that element's width and signedness. Replacing a row
+requires an array with a matching declared layout. Use `<<=` to drive an existing
+row from packed bits.
+
+You can also build an `Array` from existing expressions and composites. A record
+counts as one element regardless of its fields. If rows differ in length or
+nesting depth, the array still supports indexing, but `.shape` and `.ndim` raise
+`ValueError`. A manually assembled array infers `.typ` from its current elements.
+For mixed types or ragged rows, `.typ` returns `None` and `.width` still reports
+the total packed width.
 
 ```python
 from spire.composite.array import Array
@@ -79,79 +116,40 @@ A bundle of named fields. Field names become signal names and direction is expli
 (`Input` / `Output`); fields may be `Signal` ports or nested composites (`Array`, fixed/float,
 other records). `width`, `to_bits`, `<<=` (packed) and `@=` (element-wise) come from `HDLComposite`.
 
-There is a single record type — build it whichever way fits:
+Use `CompositeRecord` to group existing signals and expressions. For a reusable type,
+declare a `Record` with descriptors. This gives editors field names and keeps hardware
+allocation at the call site.
 
 ```python
-from dataclasses import dataclass
+from spire import ArrayType, IORecord, Input, Output, Record, SInt, UInt, Wire
 from spire.composite.record import CompositeRecord
-from spire.composite.array import Array
-from spire.expr import UInt, SInt, Wire, Input, Output
 
-# 1. inline / dynamic — the field set is decided at the call site
-io = CompositeRecord(addr=Input(UInt(8)), data=Output(SInt(16)))
+class Packet(Record):
+    addr = UInt(8)
+    payload = SInt(16)
+    lanes = ArrayType(UInt(4), 4)
 
-# 2. a subclass whose __init__ calls super().__init__(...) — reusable / parameterized
-class Packet(CompositeRecord):
-    def __init__(self, n=4):
-        super().__init__(
-            addr=Wire(UInt(8)),
-            payload=Wire(SInt(16)),
-            lanes=Array([Wire(UInt(4)) for _ in range(n)]),   # nested composite
-        )
-
-# 3. a @dataclass subclass — declarative; fields are passed at construction
-@dataclass
-class MMAcIO(CompositeRecord):
-    A: Array
-    Y: Array
-
-p0, p1 = Packet(), Packet()
-assert p0.addr is not p1.addr          # each instance builds its own wires
-assert p0.width == 8 + 16 + 4 * 4      # = 40 bits
-p0 @= p1                                # element-wise (field-by-field) copy
-p0 <<= p1.to_bits()                     # packed: slice the 40-bit vector across all leaves
-```
-
-### Reusing a packet as a port
-
-Use a record of wires to describe the fields once. Each port gets fresh signals of the
-requested direction. The record type, field order and methods stay the same.
-
-```python
-from spire import IORecord
-
-packet = Packet()
-io = IORecord(rx=packet.as_input(), tx=packet.as_output())
+io = IORecord(rx=Input(Packet), tx=Output(Packet))
 io.tx <<= io.rx
-scratch = packet.get_wire_clone()
+scratch = Wire(Packet)
+assert scratch.typ is Packet.type()
+assert scratch.width == 40
+assert scratch.addr is not io.rx.addr
+
+# Group two existing fields for a packed operation.
+operands = CompositeRecord(addr=scratch.addr, payload=scratch.payload)
+assert operands.width == 24
 ```
 
-The enclosing field names supply the prefixes, for example `rx_addr` and `tx_lanes_0`.
-Use `name=` on individual leaves. For internal wires use `Packet()` or
-`packet.get_wire_clone()`. Keep `Input(UInt(8))`, `Output(UInt(8))` and `Wire(UInt(8))`
-for individual signals. The same wire-only rule applies to [stream payloads](README_interfaces.md#structured-payloads).
+The enclosing field names supply prefixes such as `rx_addr` and `tx_lanes_0`.
+Declared fields check their types at construction and on replacement. A field
+declared as a named record requires an instance of that class so its methods
+remain available. A field declared as an array requires an array built from
+the matching descriptor. A manually assembled array can change shape later.
 
-### Autocomplete / type hints
-
-Fields set through `super().__init__(**kwargs)` are invisible to the IDE. To autocomplete
-`rec.<field>`, *declare* the fields as class-level **annotations** (type hints only — not values,
-so nothing is shared between instances) and build them in `__init__`:
-
-```python
-class Packet(CompositeRecord):
-    addr:    Wire          # annotations -> autocomplete on packet.addr / packet.payload
-    payload: Wire
-    def __init__(self):
-        super().__init__(addr=Wire(UInt(8)), payload=Wire(SInt(16)))
-```
-
-The `@dataclass` form gives the same autocomplete for free (its fields are declared). To also
-autocomplete `component.io.<field>`, annotate the attribute on the component class (`io: Packet`) —
-see `FifoIO` / `MemoryIO` in `spire/primitives` for the pattern.
-
-> **Deprecated:** declaring fields as class-attribute *values* (`addr = Wire(UInt(8))`) is the old
-> `TemplateRecord`, kept only for its tests — it reads as shared class state but silently clones per
-> instance. Prefer the forms above.
+For a parameterized payload, use a [layout or class factory](README_type_system.md#parameterized-layouts).
+For a mixed-direction interface, give an `IORecord` subclass an explicit constructor.
+Annotate dynamic fields when the IDE needs to follow the enclosing IO path.
 
 ---
 
@@ -220,11 +218,13 @@ Wraps any composite type in a single register: one packed `Signal(kind="reg")` u
 structured `.value` view on top.  Use it when you want a register whose contents you read and
 write as a structured composite, not raw bits.
 
-Build it from a class plus its constructor arguments, or from a value you already have with
-`CompositeRegister.like(value)` — the latter needs no arguments restated, so it works for
-records and arrays too:
+For a descriptor, use `Register(shape, name="held")` or `CompositeRegister(shape, name="held")`.
+Both compute storage width directly and build a structured view when you read `.value`.
+For an existing value, use `CompositeRegister.like(value)`.
 
 ```python
+from spire.composite.register import CompositeRegister
+
 pipr = CompositeRegister.like(a, name="a_reg")   # same shape as `a`, whatever its type
 pipr <<= a                                        # one pipeline stage, by hand
 b = pipr.value                                    # a's type, one cycle later
@@ -236,7 +236,7 @@ builds a new view on every read, so bind it once.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
-from spire.composite.register import CompositeRegister
+from spire import Register
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.expr import as_expr
 
@@ -248,7 +248,7 @@ class AccDemo(Component):
         self.elaborate()
 
     def elaborate(self):
-        acc = CompositeRegister(FixedPoint, q8_8, name="acc_reg", init=0)
+        acc = Register(q8_8, name="acc_reg", init=0)
         acc_val = acc.value           # FixedPoint view on the register
         x_q     = FixedPoint(q8_8, bits=as_expr(self.io.x) << q8_8.width_frac)
 

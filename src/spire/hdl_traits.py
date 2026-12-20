@@ -13,8 +13,8 @@ if TYPE_CHECKING:
 class BitSerializable(ABC):
     """Read side: flattens to an ordered list of Expr leaves.
 
-    Subclasses supply the single primitive ``to_list()``; ``width`` and ``to_bits()``
-    are derived from it once, here, for both leaves and composites.
+    Subclasses supply ``to_list()`` for packing. Values with a declared layout
+    read their width directly from the descriptor.
     """
 
     @abstractmethod

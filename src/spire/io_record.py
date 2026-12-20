@@ -17,8 +17,8 @@ Usage::
 The dynamic form (``IORecord(**fields)``) is primary because a Component's IO usually depends on
 ``__init__`` arguments (widths, depths, ...), which class-level templates cannot see.
 
-``Input`` and ``Output`` declare scalar signals. Use ``packet.as_input()`` or
-``packet.as_output()`` to create fresh ports from a record of wires. A field built without an
+``Input`` and ``Output`` accept descriptors and Record classes. For a named packet,
+use ``Input(Packet)`` or ``Output(Packet)`` to create fresh ports. A field built without an
 explicit name is named from its field key — the full field path for nested composites — while an
 explicit ``name=`` survives as the final path segment (a record wrapping existing named signals
 must not rename them).

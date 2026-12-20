@@ -6,7 +6,7 @@ a one-stage pipeline by hand the same thing ``pipeline(value)`` builds.
 """
 import pytest
 
-from spire import Component, IORecord, Input, Output, Wire, pipeline
+from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
@@ -65,8 +65,8 @@ def test_like_from_a_fixed_point_view():
 
 def test_constructor_path_names_its_view_the_same_way():
     reset_shared_cache()
-    assert CompositeRegister(FixedPoint, Q8_8, name="acc").value.bits.name == "acc_q"
-    v = CompositeRegister(_Packet, 8, name="pk").value
+    assert Register(Q8_8, name="acc").value.bits.name == "acc_q"
+    v = CompositeRegister.like(_Packet(8), name="pk").value
     assert [leaf.name for leaf in v.to_list()] == ["pk_valid", "pk_data"]
 
 

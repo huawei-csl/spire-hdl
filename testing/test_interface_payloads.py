@@ -1,42 +1,50 @@
-"""Structured payloads use the ordinary record, array, and interface operations."""
+"""Channel declarations use types. Each endpoint owns its payload signals."""
 import pytest
 
-from spire import Bool, Component, Flipped, Input, IORecord, Output, Register, SInt, Simulator, UInt, Wire, connect
-from spire.composite.array import Array
-from spire.composite.base import HDLComposite
+from spire import (
+    ArrayType, Bool, Component, Flipped, Input, IORecord, Output, Record, Register,
+    SInt, Simulator, UInt, Wire, connect,
+)
 from spire.composite.record import CompositeRecord
-from spire.composite.register import CompositeRegister
 from spire.expr import reset_shared_cache
 from spire.interfaces import Flow, Stream
 
 
-class Packet(CompositeRecord):
-    def __init__(self, lanes):
-        self.lane_count = lanes
-        super().__init__(header=CompositeRecord(tag=Wire(UInt(4)), last=Wire(Bool())),
-                         samples=Array([Wire(SInt(8)) for _ in range(lanes)]))
+class Header(Record):
+    tag = UInt(4)
+    last = Bool()
 
-    def first(self):
-        return self.samples[0]
+
+def packet_type(lanes):
+    class Packet(Record):
+        header = Header
+        samples = ArrayType(SInt(8), lanes)
+
+        def first(self):
+            return self.samples[0]
+
+    return Packet
+
+
+Packet = packet_type(2)
 
 
 @pytest.mark.parametrize("channel", [Stream, Flow])
-def test_reusing_a_shape_does_not_share_ports_or_drivers(channel):
-    shape = Packet(2)
-    shape.header.tag <<= 5
-    tx = channel(shape)
-    rx = Flipped(channel(shape))
-    assert isinstance(tx.data, Packet)
-    assert tx.data.lane_count == 2
+@pytest.mark.parametrize("lanes", [2, 5])
+def test_reusing_a_type_does_not_share_ports_or_drivers(channel, lanes):
+    spec = packet_type(lanes)
+    tx = channel(spec)
+    rx = Flipped(channel(spec))
+    assert isinstance(tx.data, spec)
+    assert len(tx.data.samples) == lanes
     assert tx.data.first() is tx.data.samples[0]
-    assert tx.data.width == shape.width == 21
+    assert tx.data.width == spec.type().width == 5 + 8 * lanes
     assert tx.data.header.last.typ == Bool()
     assert tx.data.samples[0].typ == SInt(8)
-    for original, source, sink in zip(shape.signals(), tx.data.signals(), rx.data.signals(), strict=True):
-        assert original.kind == "wire" and source.kind == "output" and sink.kind == "input"
-        assert isinstance(source, Output)
-        assert source._driver is None and sink._driver is None
-    assert shape.header.tag._driver is not None
+    for source, sink in zip(tx.data.signals(), rx.data.signals(), strict=True):
+        assert source.kind == "output" and sink.kind == "input"
+        assert source is not sink
+        assert source._driver is sink._driver is None
     connect(tx, rx)
     assert rx.data.header.tag._driver is tx.data.header.tag
     assert rx.data.samples[1]._driver is tx.data.samples[1]
@@ -45,21 +53,22 @@ def test_reusing_a_shape_does_not_share_ports_or_drivers(channel):
 
 
 @pytest.mark.parametrize("channel", [Stream, Flow])
-def test_array_of_records_uses_new_paths_and_keeps_explicit_names(channel):
-    shape = Array([CompositeRecord(index=Wire(UInt(3)), flag=Wire(Bool(), name="mark")) for _ in range(2)])
-    original = [(leaf.name, leaf.kind) for leaf in shape.signals()]
-    io = IORecord(link=channel(shape))
+def test_array_of_records_uses_nested_names(channel):
+    class Entry(Record):
+        index = UInt(3)
+        mark = Bool()
+
+    io = IORecord(link=channel(ArrayType(Entry, 2)))
+    assert isinstance(io.link.data[0], Entry)
     assert [leaf.name for leaf in io.link.data.signals()] == [
         "link_data_0_index", "link_data_0_mark", "link_data_1_index", "link_data_1_mark",
     ]
     assert all(leaf.kind == "output" for leaf in io.link.data.signals())
-    assert [(leaf.name, leaf.kind) for leaf in shape.signals()] == original
 
 
 class Relay(Component):
     def __init__(self, channel):
-        packet = Packet(2)
-        self.io = IORecord(rx=Flipped(channel(packet)), tx=channel(packet), fired=Output(Bool()))
+        self.io = IORecord(rx=Flipped(channel(Packet)), tx=channel(Packet), fired=Output(Bool()))
         self.elaborate()
 
     def elaborate(self):
@@ -97,8 +106,7 @@ def test_structured_transfer_and_emitted_ports(channel):
 def test_packed_word_maps_to_fields_in_declaration_order():
     class Unpack(Component):
         def __init__(self):
-            packet = Packet(2)
-            self.io = IORecord(word=Input(UInt(packet.width)), tx=Stream(packet))
+            self.io = IORecord(word=Input(UInt(Packet.type().width)), tx=Stream(Packet))
             self.elaborate()
 
         def elaborate(self):
@@ -118,8 +126,7 @@ def test_packed_word_maps_to_fields_in_declaration_order():
 def test_composite_ports_keep_their_shape_and_simulate():
     class Echo(Component):
         def __init__(self):
-            packet = Packet(2)
-            self.io = IORecord(rx=packet.as_input(), tx=packet.as_output())
+            self.io = IORecord(rx=Input(Packet), tx=Output(Packet))
             self.elaborate()
 
         def elaborate(self):
@@ -136,47 +143,10 @@ def test_composite_ports_keep_their_shape_and_simulate():
     assert sim.get("tx_samples_0", signed=True) == -3
 
 
-@pytest.mark.parametrize("constructor", [HDLComposite.as_input, HDLComposite.as_output, Stream, Flow])
-@pytest.mark.parametrize("field", [Input, Output, Register])
-def test_rejects_directed_or_registered_fields_even_when_nested(constructor, field):
+@pytest.mark.parametrize("constructor", [Input, Output, Wire, Stream, Flow])
+@pytest.mark.parametrize("field", [Input, Output, Wire, Register])
+def test_declarations_reject_existing_hardware(constructor, field):
     leaf = field(UInt(4))
-    shape = CompositeRecord(items=Array([CompositeRecord(value=leaf)]))
-    with pytest.raises(TypeError, match="wire-only"):
-        constructor(shape)
-
-
-@pytest.mark.parametrize("constructor", [HDLComposite.as_input, HDLComposite.as_output, Stream, Flow])
-def test_rejects_mixed_directions_and_expressions(constructor):
-    with pytest.raises(TypeError, match="wire-only"):
-        constructor(Stream(UInt(8)))
-    with pytest.raises(TypeError, match="wire-only"):
-        constructor(CompositeRecord(value=Wire(UInt(4)) + 1))
-    with pytest.raises(TypeError, match="wire-only"):
-        constructor(CompositeRegister.like(Packet(2)))
-
-
-def test_invalid_payload_fails_at_construction():
-    with pytest.raises(TypeError, match="HDLType"):
-        Stream(8)
-
-
-@pytest.mark.parametrize("scalar", [Input, Output, Wire])
-def test_scalar_constructors_reject_composite_shapes(scalar):
-    with pytest.raises(TypeError, match="HDLType"):
-        scalar(Packet(2))
-
-
-def test_port_methods_create_independent_ports_without_changing_the_template():
-    packet = Packet(2)
-    packet.header.tag <<= 7
-    rx = packet.as_input()
-    tx = packet.as_output()
-    assert isinstance(rx, Packet) and isinstance(tx, Packet)
-    assert rx.first() is rx.samples[0]
-    assert rx.header.tag.name == tx.header.tag.name == "header_tag"
-    assert packet.header.tag._driver is not None
-    assert all(leaf.kind == "wire" for leaf in packet.signals())
-    assert all(leaf._driver is None for leaf in rx.signals())
-    assert all(leaf._driver is None for leaf in tx.signals())
-    connect(tx, rx)
-    assert rx.header.tag._driver is tx.header.tag
+    for value in (leaf, CompositeRecord(data=leaf), Wire(Packet), Stream(UInt(8)), leaf + 1, 8):
+        with pytest.raises(TypeError, match="HDLType"):
+            constructor(value)

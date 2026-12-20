@@ -5,11 +5,10 @@ Covers the delay itself (scalar / aggregate / expression inputs), the stage opti
 """
 import pytest
 
-from spire import Component, IORecord, Input, Output, Wire, pipeline
+from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
-from spire.composite.register import CompositeRegister
 from spire.expr import Bool, SInt, UInt, cat, reset_shared_cache
 from spire.interfaces.stream import Stream
 from spire.ir import Netlist
@@ -366,7 +365,7 @@ def test_composite_register_is_delayed_as_its_value_type():
             self.elaborate()
 
         def elaborate(self):
-            acc = CompositeRegister(FixedPoint, Q8_8, name="acc", init=0)
+            acc = Register(Q8_8, name="acc", init=0)
             acc <<= self.io.x
             acc_d = pipeline(acc, 2)              # the register, not its .value
             assert isinstance(acc_d, FixedPoint)  # comes back as what the register holds

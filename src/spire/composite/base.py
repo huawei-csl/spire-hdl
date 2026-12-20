@@ -4,12 +4,13 @@
 from __future__ import annotations
 import warnings
 from abc import abstractmethod
-from collections.abc import Callable, Iterator
-from dataclasses import fields, is_dataclass
-from typing import Any, List, Tuple, Type, TypeVar, Union
+from collections.abc import Callable, Iterable, Iterator
+from copy import copy
+from typing import Any, List, Tuple, TypeVar, Union
 
-from spire.expr import Expr, Input, Output, Signal, Wire, as_expr, fit_width
+from spire.expr import Expr, Signal, Wire, as_expr, fit_width
 from spire.hdl_traits import BitSerializable, Assignable, BitSerializableLike
+from spire.shape import HDLCompositeType
 
 
 T_Comp = TypeVar("T_Comp", bound="HDLComposite")
@@ -19,17 +20,28 @@ _LeafFactory = Callable[[Expr], Signal]
 _FLIP_KIND = {"input": "output", "output": "input"}  # wire / reg are direction-less
 
 
-class HDLComposite(BitSerializable, Assignable):
+class HDLComposite[Layout: HDLCompositeType](BitSerializable, Assignable):
     """
     Base class for structured HDL values (Bundle, Array, FixedPoint, ...).
 
-    Inherits the read side (``to_bits`` / ``width``) from :class:`BitSerializable` and the
-    write side (``<<=``) from :class:`Assignable`; subclasses supply only the *structure*
-    via ``to_list_first_level`` and the *drive* via ``assign``.
-
-    Subclasses supply ``to_list_first_level(self) -> List[BitSerializable]``; everything else,
-    including shape cloning (``get_wire_clone``), has a working default here.
+    Declared values share a descriptor in ``_layout``. Dynamic groups can infer
+    ``typ`` from their current children. Subclasses supply ``to_list_first_level``
+    for packing, naming and assignment.
     """
+
+    _given_name: str | None = None
+    _layout: Layout | None = None
+
+    @property
+    def typ(self) -> Layout | None:
+        """The layout of this value, if representable by a descriptor."""
+        return self._layout
+
+    @property
+    def width(self) -> int:
+        if self._layout is not None:
+            return self._layout.width
+        return sum(child.width for child in self.to_list_first_level())
 
     @abstractmethod
     def to_list_first_level(self) -> List[BitSerializable]:
@@ -67,56 +79,20 @@ class HDLComposite(BitSerializable, Assignable):
         ``__init__`` is not called. The shape usually depends on constructor arguments that the
         object does not keep (``Packet(n=4)``), so the attributes are copied directly instead.
 
-        Override this when a plain copy is wrong for your class: for example when the clone is
-        built from a type (``FixedPoint``), when the shape is fixed by the class
-        (``TemplateRecord``), when cloning makes no sense (``CompositeRegister``), or when the
-        object carries state such as a view flag that a fresh copy must not inherit.
+        Override this for values with special cloning semantics, such as storage.
         """
         return self._clone_with()
 
-    def as_input(self: SelfComp) -> SelfComp:
-        """Return a fresh input port with the same shape as this wire-only composite."""
-        return self._as_port(Input)
-
-    def as_output(self: SelfComp) -> SelfComp:
-        """Return a fresh output port with the same shape as this wire-only composite."""
-        return self._as_port(Output)
-
-    def _as_port(self: SelfComp, port_type: type[Input] | type[Output]) -> SelfComp:
-        def make_port(leaf: Expr) -> Signal:
-            if not isinstance(leaf, Signal) or leaf.kind != "wire":
-                found = f"{leaf.kind} '{leaf.name}'" if isinstance(leaf, Signal) else type(leaf).__name__
-                raise TypeError(f"Expected a wire-only composite, got {found}. "
-                                "Use Flipped for interfaces with declared directions.")
-            return leaf._clone_as(port_type)
-
-        port = self._clone_with(make_port)
-        port._assign_port_names()
-        return port
-
     def _clone_with(self: SelfComp, make_leaf: _LeafFactory | None = None) -> SelfComp:
         """Rebuild the shape using a leaf factory, defaulting to the wire-cloning protocol."""
-        clone = object.__new__(type(self))
+        clone = copy(self)
         for key, val in self._clone_attrs():
             setattr(clone, key, _clone_shape(val, make_leaf))
         return clone
 
-    def _clone_attrs(self) -> List[Tuple[str, Any]]:
-        """(attribute, value) pairs for ``get_wire_clone`` to carry over: dataclass fields first,
-        in declaration order (leaf order follows it), then any other instance attribute."""
-        declared: List[Tuple[str, Any]] = []
-        if is_dataclass(self):
-            declared = [(f.name, getattr(self, f.name)) for f in fields(self)]
-        seen = {key for key, _ in declared}
-        return declared + [(k, v) for k, v in vars(self).items() if k not in seen]
-
-    @classmethod
-    def wire_like(cls: Type[SelfComp], template: SelfComp) -> SelfComp:
-        """Shim for :meth:`get_wire_clone` — prefer ``template.get_wire_clone()``.
-
-        Kept as the older spelling, and because it reads better where the shape comes from a
-        *type* instead of a value: ``FixedPoint.wire_like(q8_8)``."""
-        return template.get_wire_clone()
+    def _clone_attrs(self) -> Iterable[tuple[str, Any]]:
+        """Attributes containing hardware. The shallow copy already shares metadata."""
+        return vars(self).items()
 
     def _named_children(self) -> List[Tuple[str, BitSerializable]]:
         """(local_key, child) pairs for one structural level. Default keys are positional
@@ -140,7 +116,7 @@ class HDLComposite(BitSerializable, Assignable):
         base = f"{prefix}_" if prefix else ""
         for key, child in self._named_children():
             if isinstance(child, HDLComposite):
-                child._assign_port_names(base + key)
+                child._assign_port_names(base + (child._given_name or key))
             elif isinstance(child, Signal):
                 child.name = base + (child._given_name or key)
 
@@ -213,16 +189,15 @@ class HDLComposite(BitSerializable, Assignable):
         - HDLComposite → rhs.to_bits()
         - Expr/int/bool → as_expr + fit_width(...)
         """
-        lhs_bits = self.to_bits()
-        t = lhs_bits.typ
-
-        if isinstance(rhs, HDLComposite):
+        if isinstance(rhs, BitSerializable) and not isinstance(rhs, Expr):
             rhs_bits = rhs.to_bits()
         else:
-            rhs_bits = fit_width(as_expr(rhs), t)
+            packed = self._layout.to_hdl_type() if self._layout is not None else self.to_bits().typ
+            rhs_bits = fit_width(as_expr(rhs), packed)
 
-        if rhs_bits.typ.width != t.width:
-            raise ValueError(f"Width mismatch in composite assignment: " f"lhs width={t.width}, rhs width={rhs_bits.typ.width}")
+        width = self.width
+        if rhs_bits.typ.width != width:
+            raise ValueError(f"Width mismatch in composite assignment: lhs width={width}, rhs width={rhs_bits.typ.width}")
         return rhs_bits
 
     def assign(self, rhs: "BitSerializableLike") -> None:
@@ -282,7 +257,7 @@ def _clone_shape(val: Any, make_leaf: _LeafFactory | None) -> Any:
         if make_leaf is not None:
             return make_leaf(val)
         if isinstance(val, Signal):
-            return val._clone_as(Wire)
+            return val._wire_clone()
         return Wire(val.typ, name="sig")
     if isinstance(val, list):
         return [_clone_shape(v, make_leaf) for v in val]

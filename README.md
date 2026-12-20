@@ -64,7 +64,7 @@ In its simplest form, Spire only needs these core files. This is intentional —
 
 Deeper guides for specific features:
 
-- **[Type system](docs/README_type_system.md)** — values, the `BitSerializable` / `Assignable` traits, the `Expr` vs `HDLComposite` hierarchy, and the `…Like` coercion aliases (class diagram + philosophy)
+- **[Type system](docs/README_type_system.md)** — define a record once, construct wires, ports and registers, and follow the descriptor and value hierarchies.
 - **[Hints & common mistakes](docs/hints.md)** — core API in a page, width-inference pitfalls, synthesis-quality tips
 - **[Composite data types](docs/README_composite_types.md)** — structured bit-packable values (`Array`, `CompositeRecord`, `FixedPoint`, `FloatingPoint`, `CompositeRegister`) with `to_bits` / `<<=` / `@=`
 - **[Interfaces](docs/README_interfaces.md)** — reusable IO bundles (`Stream`, `Flow`, `MemPort`) with `Flipped`, `connect`, `forward` and `view_as_flipped`
@@ -259,6 +259,7 @@ The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_mul
 
 Spire includes structured, bit-packable composites for cleaner interfaces and bulk assignments ([`composite/`](src/spire/composite)). See [`README_composite_types.md`](docs/README_composite_types.md) for the full reference with an example for every type:
 
+- `HDLShape` describes a layout. Declare a `Record` with fields such as `tag = UInt(4)` and `samples = ArrayType(SInt(8), 2)`. For a record called `Packet`, `Packet.type()` gives its descriptor, `Wire(Packet)` builds wires and `Stream(Packet)` carries a complete packet with its methods.
 - `HDLComposite` defines the base "pack to bits" API that powers all composites ([`base.py`](src/spire/composite/base.py)).
 - `Array` offers N-dimensional indexing, packed assignment (`<<=`), and element-wise assignment (`@=`) for nested vectors or composites ([`array.py`](src/spire/composite/array.py)).
 - `CompositeRecord` is the bundle of named fields that stays packable to a flat bitvector — build it inline (`CompositeRecord(a=Input(...), ...)`), via a subclass `__init__` calling `super().__init__(...)`, or as a `@dataclass`; declare fields as annotations for IDE autocomplete ([`record.py`](src/spire/composite/record.py)).
@@ -269,19 +270,16 @@ Spire includes structured, bit-packable composites for cleaner interfaces and bu
 Example:
 
 ```python
-from spire.composite.array import Array
-from spire.composite.record import CompositeRecord
-from spire.composite.fixed_point import FixedPoint, FixedPointType
-from spire.composite.register import CompositeRegister
-from spire.expr import UInt, Wire
+from spire import ArrayType, Bool, FixedPointType, Record, Register, UInt, Wire
 
-class Bus(CompositeRecord):
-    def __init__(self):
-        super().__init__(data=Wire(UInt(8)), valid=Wire(UInt(1)))
+class Bus(Record):
+    data = UInt(8)
+    valid = Bool()
 
-payload = Array([Bus(), Bus()])
-acc = FixedPoint(FixedPointType(width_total=16, width_frac=8))
-acc_reg = CompositeRegister(FixedPoint, acc.ftype, name="acc_reg")
+payload = Wire(ArrayType(Bus, 2))
+q8_8 = FixedPointType(width_total=16, width_frac=8)
+acc = Wire(q8_8)
+acc_reg = Register(q8_8, name="acc_reg")
 
 acc_reg <<= acc            # packed register write
 payload[1] @= payload[0]   # element-wise copy between bundles

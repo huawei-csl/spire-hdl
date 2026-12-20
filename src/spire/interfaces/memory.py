@@ -4,7 +4,7 @@ Declared in canonical *initiator/master* polarity (the master drives the address
 ``Flipped(MemPort(addr_w, data_w))`` for the memory (slave) side.
 """
 from spire.io_record import IORecord, Input, Output
-from spire.expr import Bool, UInt
+from spire.shape import Bool, Shape, UInt
 
 
 class MemPort(IORecord):
@@ -13,14 +13,19 @@ class MemPort(IORecord):
 
     ``wen`` high = write ``wdata`` at ``addr``; ``wen`` low = read ``addr`` into ``rdata``. The
     memory (slave) side is ``Flipped(MemPort(addr_w, data_w))``.
+    Pass a bit width, descriptor or Record class for ``data_w``.
     """
 
-    def __init__(self, addr_w, data_w):
+    addr: Output
+    wen: Output
+
+    def __init__(self, addr_w: int, data_w: int | Shape):
+        data = UInt(data_w) if isinstance(data_w, int) else data_w
         super().__init__(
             addr=Output(UInt(addr_w)),
-            wdata=Output(UInt(data_w)),
+            wdata=Output(data),
             wen=Output(Bool()),
-            rdata=Input(UInt(data_w)),
+            rdata=Input(data),
         )
 
     def is_write(self):

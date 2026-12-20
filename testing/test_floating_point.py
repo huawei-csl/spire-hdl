@@ -16,7 +16,7 @@ from spire.arithmetic.floating_point.fp_mul_testvectors import (
 )
 
 from spire.composite.floating_point import FloatingPoint, FloatingPointType
-from spire.composite.register import CompositeRegister
+from spire import Register
 from spire.arithmetic.floating_point.float_mult import build_f16_mul
 from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_lib import (
     FSAOption,
@@ -74,7 +74,7 @@ def test_sim_composite_register_floating_point():
 
     x = m.input(UInt(ft.width_total), "x")
 
-    acc = CompositeRegister(FloatingPoint, ft, name="fp_reg", init=0)
+    acc = Register(ft, name="fp_reg", init=0)
     m._signals.append(acc.bits)
 
     x_view = FloatingPoint(ft, bits=as_expr(x))

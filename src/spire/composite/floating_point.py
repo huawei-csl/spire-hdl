@@ -1,17 +1,19 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
-from typing import List, Optional, Union
+from typing import TYPE_CHECKING, List, Optional
 
 from spire.composite.base import HDLComposite
+from spire.expr import Expr, ExprLike, Wire, as_expr, fit_width
 from spire.hdl_traits import BitSerializable
-from spire.arithmetic.floating_point.float_mult import FpMul
-from spire.arithmetic.floating_point.float_mult_sn import FpMulSN
-from spire.arithmetic.floating_point.float_add import FpAdd
-from spire.expr import Expr, ExprLike, HDLType, UInt, Wire, as_expr, fit_width
-from spire.arithmetic.int_arithmetic_config import AdderConfig, MultiplierConfig
+from spire.shape import HDLCompositeType
+
+if TYPE_CHECKING:
+    from spire.arithmetic.int_arithmetic_config import AdderConfig, MultiplierConfig
 
 
 @dataclass(frozen=True)
-class FloatingPointType:
+class FloatingPointType(HDLCompositeType["FloatingPoint"]):
     """Floating-point format description.
 
     exponent_width : number of exponent bits
@@ -28,16 +30,14 @@ class FloatingPointType:
             raise ValueError("FloatingPointType.exponent_width must be >= 1")
         if self.fraction_width < 0:
             raise ValueError("FloatingPointType.fraction_width must be >= 0")
+        object.__setattr__(self, "width", self.width_total)
 
     @property
     def width_total(self) -> int:
         return 1 + self.exponent_width + self.fraction_width
 
-    def to_hdl_type(self) -> HDLType:
-        return UInt(self.width_total)
 
-
-class FloatingPoint(HDLComposite):
+class FloatingPoint(HDLComposite[FloatingPointType]):
     """Flat floating-point composite backed by a single Expr/Signal."""
 
     def __init__(
@@ -48,17 +48,11 @@ class FloatingPoint(HDLComposite):
         adder_cfg: Optional[AdderConfig] = None,
         mult_cfg: Optional[MultiplierConfig] = None,
     ):
-        self.ftype = ftype
-        self._typ = ftype.to_hdl_type()
+        self._layout = ftype
         self.adder_cfg = adder_cfg
         self.mult_cfg = mult_cfg
-
-        if bits is None:
-            sig = Wire(self._typ, name=name)
-            self._bits: Expr = sig
-        else:
-            bits_e = fit_width(as_expr(bits), self._typ)
-            self._bits = bits_e
+        packed = ftype.to_hdl_type()
+        self._bits: Expr = Wire(packed, name=name) if bits is None else fit_width(as_expr(bits), packed)
 
     # ---- Introspection ----
     @property
@@ -66,22 +60,24 @@ class FloatingPoint(HDLComposite):
         return self._bits
 
     @property
-    def typ(self) -> HDLType:
-        return self._typ
+    def typ(self) -> FloatingPointType:
+        assert self._layout is not None
+        return self._layout
 
     @property
-    def width(self) -> int:
-        return self.ftype.width_total
+    def ftype(self) -> FloatingPointType:
+        """Alias for the numeric format."""
+        return self.typ
 
     @property
     def exponent(self) -> Expr:
-        lo = self.ftype.fraction_width
-        hi = lo + self.ftype.exponent_width
+        lo = self.typ.fraction_width
+        hi = lo + self.typ.exponent_width
         return self._bits[lo:hi]
 
     @property
     def fraction(self) -> Expr:
-        return self._bits[0 : self.ftype.fraction_width]
+        return self._bits[0 : self.typ.fraction_width]
 
     @property
     def sign(self) -> Expr:
@@ -91,39 +87,23 @@ class FloatingPoint(HDLComposite):
     def to_list_first_level(self) -> List[BitSerializable]:
         return [self._bits]
 
-    @classmethod
-    def wire_like(
-        cls,
-        arg: Union["FloatingPoint", FloatingPointType],
-        name: Optional[str] = None,
-    ) -> "FloatingPoint":
-        """Wire-backed FloatingPoint from a template instance *or* from a bare
-        ``FloatingPointType`` — the type form is why this override exists (see
-        :meth:`FixedPoint.wire_like`). Cloning a value delegates to ``get_wire_clone()``, which
-        also carries the template's ``adder_cfg`` / ``mult_cfg`` over.
-        """
-        if isinstance(arg, FloatingPoint):
-            return arg.get_wire_clone() if name is None else cls(
-                arg.ftype, name=name, adder_cfg=arg.adder_cfg, mult_cfg=arg.mult_cfg)
-        if isinstance(arg, FloatingPointType):
-            return cls(arg, name=name, bits=None)
-        raise TypeError("FloatingPoint.wire_like expects FloatingPoint or FloatingPointType, " f"got {type(arg)}")
-
     # ---------------------------------
     # Floating-point add helper
     # ---------------------------------
     def add(self, other: "FloatingPoint") -> "FloatingPoint":
         if not isinstance(other, FloatingPoint):
             raise TypeError(f"Expected FloatingPoint, got {type(other)}")
-        if self.ftype != other.ftype:
+        if self.typ != other.typ:
             raise ValueError("FloatingPoint add requires matching types")
 
-        core = FpAdd(EW=self.ftype.exponent_width, FW=self.ftype.fraction_width, adder_cfg=self.adder_cfg, subnormals=self.ftype.subnormal_support)
+        from spire.arithmetic.floating_point.float_add import FpAdd
+
+        core = FpAdd(EW=self.typ.exponent_width, FW=self.typ.fraction_width, adder_cfg=self.adder_cfg, subnormals=self.typ.subnormal_support)
 
         core.io.a <<= self.bits
         core.io.b <<= other.bits
 
-        return FloatingPoint(self.ftype, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
+        return FloatingPoint(self.typ, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
 
     def __add__(self, other: "FloatingPoint") -> "FloatingPoint":
         return self.add(other)
@@ -134,28 +114,32 @@ class FloatingPoint(HDLComposite):
     def mul(self, other: "FloatingPoint") -> "FloatingPoint":
         if not isinstance(other, FloatingPoint):
             raise TypeError(f"Expected FloatingPoint, got {type(other)}")
-        if self.ftype != other.ftype:
+        if self.typ != other.typ:
             raise ValueError("FloatingPoint multiply requires matching types")
 
-        EW = self.ftype.exponent_width
-        FW = self.ftype.fraction_width
-        if self.ftype.subnormal_support or self.ftype.always_subnormal_rounding:
+        EW = self.typ.exponent_width
+        FW = self.typ.fraction_width
+        if self.typ.subnormal_support or self.typ.always_subnormal_rounding:
+            from spire.arithmetic.floating_point.float_mult_sn import FpMulSN
+
             core = FpMulSN(
                 EW=EW, FW=FW, mult_cfg=self.mult_cfg,
-                subnormals=self.ftype.subnormal_support,
-                always_subnormal_rounding=self.ftype.always_subnormal_rounding,
+                subnormals=self.typ.subnormal_support,
+                always_subnormal_rounding=self.typ.always_subnormal_rounding,
             )
         else:
+            from spire.arithmetic.floating_point.float_mult import FpMul
+
             core = FpMul(EW=EW, FW=FW, mult_cfg=self.mult_cfg)
 
         core.io.a <<= self.bits
         core.io.b <<= other.bits
 
-        return FloatingPoint(self.ftype, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
+        return FloatingPoint(self.typ, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
 
     def __mul__(self, other: "FloatingPoint") -> "FloatingPoint":
         return self.mul(other)
 
     def __repr__(self) -> str:
-        t = self.ftype
+        t = self.typ
         return f"FloatingPoint(exp={t.exponent_width}, frac={t.fraction_width})"

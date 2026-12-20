@@ -114,9 +114,9 @@ def test_array_packed_assign_from_constant():
         assert elem._driver.typ.width == 4
 
 
-def test_array_wire_like_clone_shape():
+def test_array_clone_shape():
     """
-    wire_like(template) creates a new Array with same shape, new wires / composites.
+    template.get_wire_clone() creates a new Array with same shape, new wires / composites.
     """
     reset_shared_cache()
 
@@ -125,7 +125,7 @@ def test_array_wire_like_clone_shape():
     d2_const = as_expr(5)  # Expr, not a Signal
 
     template = Array([d0, d1, d2_const])
-    clone = Array.wire_like(template)
+    clone = template.get_wire_clone()
 
     assert len(clone) == len(template)
 
@@ -165,7 +165,7 @@ def test_array_elementwise_assign():
 
 def test_array_with_dummy_composite_and_wires():
     """
-    Mixed Array: [Wire, DummyAgg, Wire] + packed assign + wire_like.
+    Mixed Array: [Wire, DummyAgg, Wire] + packed assign + get_wire_clone.
     """
     reset_shared_cache()
 
@@ -181,8 +181,8 @@ def test_array_with_dummy_composite_and_wires():
     assert isinstance(bits, Expr)
     assert bits.typ.width == 17
 
-    # Clone shape with wire_like
-    clone = Array.wire_like(arr)
+    # Clone shape with get_wire_clone
+    clone = arr.get_wire_clone()
     assert len(clone) == len(arr)
     assert isinstance(clone._elems[0], Signal)
     assert isinstance(clone._elems[1], DummyAgg)
@@ -264,7 +264,7 @@ if __name__ == "__main__":
     test_array_nd_indexing_and_slicing()
     test_array_packed_assign_from_array()
     test_array_packed_assign_from_constant()
-    test_array_wire_like_clone_shape()
+    test_array_clone_shape()
     test_array_elementwise_assign()
     test_array_with_dummy_composite_and_wires()
     sim_test_composite_array()

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from spire.composite.register import CompositeRegister
+from spire import Register
 from spire.composite.fixed_point import ARITHQuant, FixedPoint, FixedPointType
 from spire.expr import HDLType, UInt, as_expr, fit_width
 from spire.component import Netlist
@@ -28,12 +28,7 @@ def test_sim_composite_register():
     acc_ftype = FixedPointType(width_total=16, width_frac=8, signed=False)
 
     # Composite register that stores a FixedPoint(acc_ftype)
-    acc = CompositeRegister(
-        FixedPoint,
-        acc_ftype,  # passed into FixedPoint.wire_like(...)
-        name="acc_reg",
-        init=0,  # interpreted as fixed-point zero
-    )
+    acc = Register(acc_ftype, name="acc_reg", init=0)
 
     # Ensure the underlying reg is visible to the module/simulator
     # (until CompositeRegister integrates with Netlist more tightly)
@@ -257,7 +252,7 @@ def test_fixedpoint_add_full_precision_signed():
 
     v = _eval_expr(c.bits)
     # In integer domain: (-10) + 4 = -6
-    assert v == _eval_expr(fit_width(Const(-10, c.typ) + Const(4, c.typ), HDLType(c.typ.width, signed=True)))  # correct TC encoding
+    assert v == _eval_expr(fit_width(Const(-10, c.bits.typ) + Const(4, c.bits.typ), c.bits.typ))  # correct TC encoding
 
 
 # -------------------------------------------------------------
