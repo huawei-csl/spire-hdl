@@ -1,7 +1,7 @@
-"""Interface composition: flip() / Flipped / connect()."""
+"""Interface composition: flip() / Flipped / connect() / forward()."""
 import pytest
 
-from spire import Component, IORecord, Input, Output, UInt, Flipped, connect
+from spire import Component, IORecord, Input, Output, UInt, Flipped, connect, forward
 from spire.expr import Bool, Wire
 
 
@@ -102,6 +102,29 @@ def test_connect_same_direction_feedthrough_raises():
 def test_connect_leaf_count_mismatch_raises():
     with pytest.raises(ValueError):
         connect(Stream(UInt(8)), Flipped(MemBus(8, 32)))
+
+
+def test_forward_preserves_directions_on_a_nested_interface():
+    def port():
+        return IORecord(request=Flipped(Stream(UInt(8))), response=Stream(UInt(16)))
+
+    parent, child = port(), port()
+    before = _kinds(parent)
+    forward(parent, child)
+    assert _kinds(parent) == _kinds(child) == before
+    assert child.request.valid._driver is parent.request.valid
+    assert child.request.data._driver is parent.request.data
+    assert parent.request.ready._driver is child.request.ready
+    assert parent.response.valid._driver is child.response.valid
+    assert parent.response.data._driver is child.response.data
+    assert child.response.ready._driver is parent.response.ready
+
+
+def test_forward_checks_direction_and_width():
+    with pytest.raises(TypeError, match="same direction"):
+        forward(Stream(UInt(8)), Flipped(Stream(UInt(8))))
+    with pytest.raises(ValueError, match="width mismatch"):
+        forward(Stream(UInt(8)), Stream(UInt(16)))
 
 
 # ---- emit: flipped interfaces give unique hierarchical ports ----

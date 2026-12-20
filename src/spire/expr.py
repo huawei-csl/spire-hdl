@@ -346,8 +346,8 @@ class Signal(Expr, Assignable):
         if isinstance(typ, str):
             # Guard against the old argument order Signal(name, typ, kind) — `name` is now last.
             raise TypeError("Signal(typ, kind, name=None): argument order changed — 'name' is now last (pass name= or reorder).")
-        if typ is None or kind is None:
-            raise TypeError("Signal requires a type and a kind, e.g. Signal(UInt(8), 'input')")
+        if not isinstance(typ, HDLType) or kind is None:
+            raise TypeError("Signal requires an HDLType and a kind, e.g. Signal(UInt(8), 'input')")
         self._given_name = name  # or None ⇒ record machinery may (re)name this leaf from its field path
         if name is None:
             # Infer from the assignment target, e.g. ``clk = Signal(UInt(8), "input")`` → ``"clk"``.
@@ -364,6 +364,13 @@ class Signal(Expr, Assignable):
         # them. Sim still uses `_driver` normally (these flags are emission-time only).
         self._no_emit_decl: bool = False   # skip `wire …;` / `reg …;` declaration
         self._no_emit_drive: bool = False  # skip the `assign` or always-block driver line
+
+    def _clone_as(self, cls: type[Wire | Input | Output]) -> Signal:
+        """Create an undriven signal with the same type and naming information."""
+        clone = cls(self.typ, name=self.name)
+        # Only an explicit name should override a field key when the clone is nested.
+        clone._given_name = self._given_name
+        return clone
 
     def assign(self, rhs: BitSerializableLike) -> None:
         """Connect combinational driver: y <<= expr/composite (via Assignable.__ilshift__).

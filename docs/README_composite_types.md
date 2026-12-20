@@ -22,6 +22,10 @@ Every composite exposes:
 
 - `to_list_first_level()` — first-level children (`Expr` or nested composite).
 - `to_list()` — fully flattened list of `Expr` leaves.
+- `signals()` — iterate over `Signal` leaves in packing order. A constant or computed expression
+  raises `TypeError` when reached.
+- `as_input()` and `as_output()` — create fresh ports from a wire-only shape, preserving
+  the composite type and leaving the original untouched.
 - `to_bits()` — single `Expr` bitvector (concat of all leaves).
 - `width` — total bit width.
 - `assign(rhs)` / `<<= rhs` — *packed* assignment: pack rhs to bits, slice across leaves.
@@ -107,6 +111,25 @@ assert p0.width == 8 + 16 + 4 * 4      # = 40 bits
 p0 @= p1                                # element-wise (field-by-field) copy
 p0 <<= p1.to_bits()                     # packed: slice the 40-bit vector across all leaves
 ```
+
+### Reusing a packet as a port
+
+Use a record of wires to describe the fields once. Each port gets fresh signals of the
+requested direction. The record type, field order and methods stay the same.
+
+```python
+from spire import IORecord
+
+packet = Packet()
+io = IORecord(rx=packet.as_input(), tx=packet.as_output())
+io.tx <<= io.rx
+scratch = packet.get_wire_clone()
+```
+
+The enclosing field names supply the prefixes, for example `rx_addr` and `tx_lanes_0`.
+Use `name=` on individual leaves. For internal wires use `Packet()` or
+`packet.get_wire_clone()`. Keep `Input(UInt(8))`, `Output(UInt(8))` and `Wire(UInt(8))`
+for individual signals. The same wire-only rule applies to [stream payloads](README_interfaces.md#structured-payloads).
 
 ### Autocomplete / type hints
 

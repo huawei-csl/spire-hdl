@@ -4,15 +4,17 @@
 from __future__ import annotations
 import warnings
 from abc import abstractmethod
+from collections.abc import Callable, Iterator
 from dataclasses import fields, is_dataclass
 from typing import Any, List, Tuple, Type, TypeVar, Union
 
-from spire.expr import Expr, Signal, Wire, as_expr, fit_width
+from spire.expr import Expr, Input, Output, Signal, Wire, as_expr, fit_width
 from spire.hdl_traits import BitSerializable, Assignable, BitSerializableLike
 
 
 T_Comp = TypeVar("T_Comp", bound="HDLComposite")
 SelfComp = TypeVar("SelfComp", bound="HDLComposite")
+_LeafFactory = Callable[[Expr], Signal]
 
 _FLIP_KIND = {"input": "output", "output": "input"}  # wire / reg are direction-less
 
@@ -46,7 +48,12 @@ class HDLComposite(BitSerializable, Assignable):
             raise ValueError(f"CompositeRecord {self.__class__.__name__} has no fields")
         return flat_list
 
-    # width / to_bits are inherited from BitSerializable.
+    def signals(self) -> Iterator[Signal]:
+        """Yield signals in packing order. Use to_list() for values containing expressions."""
+        for leaf in self.to_list():
+            if not isinstance(leaf, Signal):
+                raise TypeError(f"{type(self).__name__} expected a Signal leaf, got {type(leaf).__name__}")
+            yield leaf
 
     # -------- Shape cloning --------
 
@@ -65,9 +72,33 @@ class HDLComposite(BitSerializable, Assignable):
         (``TemplateRecord``), when cloning makes no sense (``CompositeRegister``), or when the
         object carries state such as a view flag that a fresh copy must not inherit.
         """
+        return self._clone_with()
+
+    def as_input(self: SelfComp) -> SelfComp:
+        """Return a fresh input port with the same shape as this wire-only composite."""
+        return self._as_port(Input)
+
+    def as_output(self: SelfComp) -> SelfComp:
+        """Return a fresh output port with the same shape as this wire-only composite."""
+        return self._as_port(Output)
+
+    def _as_port(self: SelfComp, port_type: type[Input] | type[Output]) -> SelfComp:
+        def make_port(leaf: Expr) -> Signal:
+            if not isinstance(leaf, Signal) or leaf.kind != "wire":
+                found = f"{leaf.kind} '{leaf.name}'" if isinstance(leaf, Signal) else type(leaf).__name__
+                raise TypeError(f"Expected a wire-only composite, got {found}. "
+                                "Use Flipped for interfaces with declared directions.")
+            return leaf._clone_as(port_type)
+
+        port = self._clone_with(make_port)
+        port._assign_port_names()
+        return port
+
+    def _clone_with(self: SelfComp, make_leaf: _LeafFactory | None = None) -> SelfComp:
+        """Rebuild the shape using a leaf factory, defaulting to the wire-cloning protocol."""
         clone = object.__new__(type(self))
         for key, val in self._clone_attrs():
-            setattr(clone, key, _clone_shape(val))
+            setattr(clone, key, _clone_shape(val, make_leaf))
         return clone
 
     def _clone_attrs(self) -> List[Tuple[str, Any]]:
@@ -103,15 +134,15 @@ class HDLComposite(BitSerializable, Assignable):
                 paths.append(p)
         return paths
 
-    def _assign_port_names(self, prefix: str) -> None:
+    def _assign_port_names(self, prefix: str = "") -> None:
         """Name every leaf ``<prefix>_<field/index path>``, with an explicit user-chosen name as
         the last segment. Rebuilt from scratch each call, so outer re-walks never duplicate segments."""
+        base = f"{prefix}_" if prefix else ""
         for key, child in self._named_children():
-            full = f"{prefix}_{key}"
             if isinstance(child, HDLComposite):
-                child._assign_port_names(full)
+                child._assign_port_names(base + key)
             elif isinstance(child, Signal):
-                child.name = f"{prefix}_{child._given_name}" if child._given_name else full
+                child.name = base + (child._given_name or key)
 
     def flip(self: SelfComp) -> SelfComp:
         """Reverse the direction of every leaf in place (``input``<->``output``; ``wire``/``reg``
@@ -127,7 +158,7 @@ class HDLComposite(BitSerializable, Assignable):
     def _directed_leaves(self) -> "List[Tuple[Signal, str]]":
         """(leaf, direction) pairs — the view connect() consumes. A plain bundle reports each
         leaf's own kind; a flipped view reports them reversed (see view_as_flipped)."""
-        return [(leaf, leaf.kind) for leaf in self.to_list()]
+        return [(leaf, leaf.kind) for leaf in self.signals()]
 
     def view_as_flipped(self) -> "_FlippedView":
         """A non-mutating, direction-reversed *view* for expressing 'inside' orientation at
@@ -237,25 +268,28 @@ class HDLComposite(BitSerializable, Assignable):
         return f"{self.__class__.__name__}(width={self.width})"
 
 
-def _clone_shape(val: Any) -> Any:
-    """Clone one attribute value for :meth:`HDLComposite.get_wire_clone`.
+def _clone_shape(val: Any, make_leaf: _LeafFactory | None) -> Any:
+    """Clone one attribute value for :meth:`HDLComposite._clone_with`.
 
-    Leaves become fresh wires and composites are cloned recursively. Lists, tuples and dicts are
+    The factory replaces each expression. Lists, tuples and dicts are
     rebuilt element by element, so children stored in a list (``Array._elems``) are cloned too.
     Anything else describes the shape and is returned as is.
     """
     if isinstance(val, HDLComposite):
-        return val.get_wire_clone()
+        # Preserve custom get_wire_clone overrides when cloning ordinary wires.
+        return val.get_wire_clone() if make_leaf is None else val._clone_with(make_leaf)
     if isinstance(val, Expr):
-        # Keep the leaf's name if it has one. A view leaf such as `FixedPoint(bits=a + b)` has
-        # none, so it gets the usual placeholder name (made unique per netlist at emission).
-        return Wire(val.typ, name=getattr(val, "name", None) or "sig")
+        if make_leaf is not None:
+            return make_leaf(val)
+        if isinstance(val, Signal):
+            return val._clone_as(Wire)
+        return Wire(val.typ, name="sig")
     if isinstance(val, list):
-        return [_clone_shape(v) for v in val]
+        return [_clone_shape(v, make_leaf) for v in val]
     if isinstance(val, tuple):
-        return tuple(_clone_shape(v) for v in val)
+        return tuple(_clone_shape(v, make_leaf) for v in val)
     if isinstance(val, dict):
-        return {k: _clone_shape(v) for k, v in val.items()}
+        return {k: _clone_shape(v, make_leaf) for k, v in val.items()}
     return val
 
 

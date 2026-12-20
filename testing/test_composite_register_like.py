@@ -37,6 +37,13 @@ def test_like_from_a_record_value():
     assert a.valid._driver is None  # template left untouched
 
 
+def test_register_view_replaces_explicit_names_without_renaming_the_template():
+    packet = CompositeRecord(header=CompositeRecord(tag=Wire(UInt(4), name="id")), data=Wire(UInt(8)))
+    view = CompositeRegister.like(packet, name="stage").value
+    assert [leaf.name for leaf in view.signals()] == ["stage_header_tag", "stage_data"]
+    assert packet.header.tag.name == "header_id"
+
+
 def test_like_from_an_array_value():
     reset_shared_cache()
     a = Array([Wire(UInt(4)), Wire(SInt(6))])

@@ -1,7 +1,7 @@
 from typing import Generic, List, Optional, Type, Union
 
 from spire.composite.base import HDLComposite, T_Comp
-from spire.expr import Expr, ExprLike, Signal
+from spire.expr import Expr, ExprLike, Signal, Wire
 from spire.hdl_traits import BitSerializable
 
 
@@ -79,8 +79,13 @@ class CompositeRegister(HDLComposite, Generic[T_Comp]):
     @property
     def value(self) -> T_Comp:
         """A structured view of the register contents (a new view on every read)."""
-        view = self._proto.get_wire_clone()
-        _name_view_leaves(view, self.name)
+        # A view takes its names from the register, never from the original template.
+        view = self._proto._clone_with(lambda leaf: Wire(leaf.typ))
+        leaves = list(view.signals())
+        if len(leaves) == 1:
+            leaves[0].name = f"{self.name}_q"
+        else:
+            view._assign_port_names(self.name)
         view <<= self._reg
         return view
 
@@ -88,17 +93,3 @@ class CompositeRegister(HDLComposite, Generic[T_Comp]):
     def bits(self) -> Expr:
         """Raw register bits as Expr."""
         return self._reg
-
-
-def _name_view_leaves(view: HDLComposite, prefix: str) -> None:
-    """Name a view's leaves after its register: ``<prefix>_<field path>``, or ``<prefix>_q`` for a
-    single leaf. Names the clone inherited from its template are dropped first, since they were
-    chosen for the template, not for this view."""
-    leaves = view.to_list()
-    for leaf in leaves:
-        if isinstance(leaf, Signal):
-            leaf._given_name = None
-    if len(leaves) == 1 and isinstance(leaves[0], Signal):
-        leaves[0].name = f"{prefix}_q"
-    else:
-        view._assign_port_names(prefix)

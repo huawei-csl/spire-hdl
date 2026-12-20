@@ -18,8 +18,9 @@ the data). From that single definition you get the rest:
   flips a whole bundle.
 - **`connect(a, b)`** — peer wiring: the `output` side drives the `input` side per leaf, in either
   argument order (so a backward `ready` wires itself).
-- **`iface.view_as_flipped()`** — feedthrough: re-export a port without changing its declared
-  direction (for passthroughs where both sides are *your* IO).
+- **`forward(parent, child)`** exposes a child port through its parent. Pass the parent first.
+- **`iface.view_as_flipped()`** views a port from inside its component without changing its
+  declared direction. Use two views to wire two ports on the same component.
 - **behaviour as methods** — because an interface *is* a class, helpers like `Stream.fire()` live on
   it.
 
@@ -64,6 +65,57 @@ class AddOne(Component):
         i.ready <<= o.ready                   # backpressure passes straight through
 ```
 
+## Structured payloads
+
+For a plain composite port, use `packet.as_input()` or `packet.as_output()`.
+For a handshake, pass the same packet to `Stream` or `Flow`. Each channel gets its own
+signals and one handshake for the entire payload, including all array elements.
+
+```python
+from spire import Bool, Flipped, IORecord, SInt, UInt, Wire, connect
+from spire.composite.array import Array
+from spire.composite.record import CompositeRecord
+from spire.interfaces import Flow, Stream
+
+packet = CompositeRecord(
+    header=CompositeRecord(tag=Wire(UInt(4)), last=Wire(Bool())),
+    samples=Array([Wire(SInt(8)) for _ in range(2)]),
+)
+# Plain ports retain the record's fields and have no handshake.
+ports = IORecord(request=packet.as_input(), response=packet.as_output())
+ports.response <<= ports.request
+
+# A stream wraps the same shape in a ready/valid handshake.
+tx = Stream(packet)
+rx = Flipped(Stream(packet))
+connect(tx, rx)
+
+tx.valid <<= 1
+tx.data.header.tag <<= 3
+tx.data.header.last <<= 1
+tx.data.samples[0] <<= -5
+tx.data.samples[1] <<= 7
+rx.ready <<= 1
+
+# A separate valid-only port can reuse the same shape.
+io = IORecord(trace=Flow(packet))
+io.trace.valid <<= rx.fire()
+io.trace.data <<= rx.data
+```
+
+Each operation copies the shape, preserving record methods and element types. Drivers
+stay on the original wires. A source drives every data field and `Flipped` reverses those
+directions for the sink.
+
+Both port methods and both channels reject input ports, output ports, registers and computed expressions
+anywhere in a data shape. This includes a record made entirely of outputs. For an interface
+that already declares directions, instantiate it directly and use `Flipped` for its peer.
+For example, pair `Stream(packet)` with `Flipped(Stream(packet))`.
+
+A top-level `Array` works too, for example `Stream(Array([Wire(UInt(8)) for _ in range(4)]))`.
+In the example above, the emitted names include `trace_data_header_tag` and
+`trace_data_samples_0`. Explicit leaf names replace the last path segment as usual.
+
 ## Peer connect — wire a source to a sink in one line
 
 ```python
@@ -89,32 +141,33 @@ class Passthrough(Component):
 `view_as_flipped()` does **not** mutate the declared port directions — the emitted module keeps
 `inp_*` as inputs and `out_*` as outputs; only the connect-time orientation is flipped.
 
-## Compose & simulate
+## Forward a child port through its parent
 
-Sub-components embed automatically when their IO is wired — there is no inlining step. A top-level
-module just instantiates, connects, and exposes:
+Declare the parent and child ports with the same directions. Here both are stream sources.
+`forward` carries data and valid from the stage to the parent and ready back to the stage.
+It also works for two sinks, where data flows from the parent to the child.
 
 ```python
-from spire import Simulator
+from spire import Simulator, forward
 
 class Top(Component):
     def __init__(self):
-        self.io = IORecord(y=Output(UInt(8)), y_valid=Output(Bool()),
-                           y_ready=Input(Bool()), fired=Output(Bool()))
+        self.io = IORecord(y=Stream(UInt(8)), fired=Output(Bool()))
         self.elaborate()
     def elaborate(self):
         producer, stage = Producer(), AddOne()
         connect(stage.io.inp, producer.io.out)        # connect the two components' interfaces
-        self.io.y          <<= stage.io.out.data       # expose the pipeline output
-        self.io.y_valid    <<= stage.io.out.valid
-        stage.io.out.ready <<= self.io.y_ready
+        forward(self.io.y, stage.io.out)
         self.io.fired      <<= stage.io.out.fire()     # behaviour on the interface: valid & ready
 
 sim = Simulator(Top())
 sim.set("y_ready", 1).eval()
 out = sim.peek_outputs()
-assert out["y"] == 0xA6 and out["y_valid"] == 1 and out["fired"] == 1   # 0xA5 + 1, transfer fires
+assert out["y_data"] == 0xA6 and out["y_valid"] == 1 and out["fired"] == 1
 ```
+
+`forward(parent, child)` calls `connect(parent.view_as_flipped(), child)`. It inherits the
+same wiring checks and leaves both ports' declared directions unchanged.
 
 ## MemPort: an interface carrying an address
 
@@ -159,10 +212,11 @@ class AddrStream(IORecord):
         return self.valid & self.ready
 ```
 
-`Flipped`, `connect`, and `view_as_flipped` work on it for free.
+`Flipped`, `connect`, `forward`, and `view_as_flipped` also work on this custom interface.
 
 ## See also
 
-- Runnable versions of every example above: [`testing/test_interfaces.py`](../testing/test_interfaces.py)
+- [Structured payload tests](../testing/test_interface_payloads.py)
+- Interface examples: [`testing/test_interfaces.py`](../testing/test_interfaces.py)
 - The trait/type hierarchy these build on: [`README_type_system.md`](README_type_system.md)
 - The composite primitives (records, arrays, fixed/float): [`README_composite_types.md`](README_composite_types.md)

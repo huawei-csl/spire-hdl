@@ -112,6 +112,22 @@ def test_port_leaves_clone_as_wires():
     assert [leaf.kind for leaf in clone.to_list()] == ["wire", "wire"]
 
 
+def test_wire_clone_distinguishes_explicit_names_from_resolved_paths():
+    nested = CompositeRecord(value=Output(UInt(8)), flag=Output(Bool(), name="last"))
+    shape = CompositeRecord(header=nested).get_wire_clone()
+    assert [leaf.name for leaf in shape.signals()] == ["header_value", "header_last"]
+    io = CompositeRecord(rx=shape.as_input())
+    assert [leaf.name for leaf in io.signals()] == ["rx_header_value", "rx_header_last"]
+
+
+def test_signals_rejects_expressions_without_restricting_packed_values():
+    value = CompositeRecord(flag=Wire(Bool()), count=Const(3, UInt(8)))
+    assert value.width == 9
+    assert len(value.to_list()) == 2
+    with pytest.raises(TypeError, match="Signal leaf, got Const"):
+        list(value.signals())
+
+
 # ---------------------------------------------------------------------------
 # wire_like shim + the overrides that remain
 # ---------------------------------------------------------------------------
