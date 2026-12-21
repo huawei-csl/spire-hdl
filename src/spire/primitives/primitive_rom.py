@@ -104,7 +104,7 @@ class RomPrimitive(CustomVerilogComponent):
         rp = m.read_port()                          # async read; no write_port() → contents are fixed
         rp.addr <<= self.io.read_addr
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rdata")
+            rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rdata", reset=False)
             rd <<= mux(self.io.read_enable, rp.data, rd)
             self.io.read_data <<= rd
         else:

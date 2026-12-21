@@ -125,7 +125,7 @@ class RamPrimitive(CustomVerilogComponent):
             out = self._io(f"r{k}_data")
             if self._registered_read:
                 # Capture register composed here (see MemoryPrimitive): pre-edge readFirst.
-                rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rrd{k}")
+                rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rrd{k}", reset=False)
                 rd <<= mux(self._io(f"r{k}_en"), rp.data, rd)
                 out <<= rd
             else:

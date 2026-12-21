@@ -131,7 +131,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
             read_expr = mux(self.io.read_addr == i, cells[i], read_expr)
 
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), init=0, name=f"rd_{self._uid}")
+            rd = Register(UInt(self._elem_w), name=f"rd_{self._uid}", reset=False)
             rd <<= mux(self.io.read_enable, read_expr, rd)
             self.io.read_data <<= rd
         else:

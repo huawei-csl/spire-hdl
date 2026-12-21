@@ -216,7 +216,7 @@ class MemoryPrimitive(CustomVerilogComponent):
             # the store). The simulator evaluates this reg's next-state before the store's
             # step(), so it samples pre-edge memory → readFirst. The reg is auto-tagged
             # no-emit (reachable from read_data); custom_verilog emits the BRAM-idiom rdata reg.
-            rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rdata")
+            rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rdata", reset=False)
             rd <<= mux(self.io.read_enable, rp.data, rd)
             self.io.read_data <<= rd
         elif self._read_under_write == "writeFirst":  # async only (validated in __init__)
