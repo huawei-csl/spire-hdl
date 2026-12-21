@@ -1,10 +1,10 @@
-# Export a Spire Netlist to an AIG in AIGER ASCII (.aag) format
+# Export a SpireIR object to an AIG in AIGER ASCII (.aag) format
 # Works with your 'spire.expr' DSL (duck-typing; no hard import required).
 from __future__ import annotations
 from typing import Dict, List, Tuple, Optional, Any
 
 
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import AbstractAdapter, conv_aag_into_graph
 from spire.expr import Concat, Resize, Signal, Ternary, Bool, Const, Op1, Op2, WIRE_LIKE_KINDS, Slice
 from spire.visitor import ExprVisitor
@@ -539,12 +539,12 @@ class _AigerExprEval(ExprVisitor[List[int]]):
         return self._exp._fit_bits(a, e.to_width, signed=getattr(e.a.typ, "signed", False))
 
 
-# ---- Exporter: Spire Netlist -> AIGER -------------------------------------
+# ---- Exporter: Spire IR -> AIGER -------------------------------------
 
 
 class AigerExporter:
     """
-    Bit-blasts a Spire Netlist into an AIG, then writes AIGER ASCII (.aag).
+    Bit-blasts a SpireIR object into an AIG, then writes AIGER ASCII (.aag).
     - Supports: Const, Signal (input/output/wire/reg), Op1(~), Op2(& | ^ + - * << >> == != < <= > >=),
                 Ternary (mux), Concat, Slice, Resize.
     - Registers become AIGER latches; async reset is encoded in next-state as ITE(rst, init, next).
@@ -552,8 +552,8 @@ class AigerExporter:
       uninitialized latch (AIGER 1.9: the latch's own literal as its reset value).
     """
 
-    def __init__(self, module: Any):
-        self.m = module
+    def __init__(self, ir: Any):
+        self.m = ir
         self.aig = _AIG()
 
         # id-based maps so we never invoke __eq__
@@ -566,12 +566,12 @@ class AigerExporter:
     # ---- public API
 
     def write_aag(self, path: str) -> None:
-        """Builds AIG from module and writes an .aag file."""
+        """Builds AIG from Spire IR and writes an .aag file."""
         self._build_network()
         self._write_aag_file(path)
 
     def get_aag(self) -> List[str]:
-        """Builds AIG from module and returns the AIGER ASCII lines."""
+        """Builds AIG from Spire IR and returns the AIGER ASCII lines."""
         self._build_network()
         return self._get_aag_lines()
 
@@ -611,7 +611,7 @@ class AigerExporter:
         # 3) compute next-state for latches
         rst_lit = None
         if getattr(self.m, "with_reset", False):
-            # 'rst' is a Bool input in Netlist constructor if with_reset=True
+            # 'rst' is a Bool input in SpireIR constructor if with_reset=True
             rst_bits = self._bits_of_signal(self.m.rst)
             rst_lit = rst_bits[0]
 
@@ -740,25 +740,25 @@ class AigerExporter:
 # ---- public convenience function --------------------------------------------
 
 
-def export_module_to_aiger(module: Any, file_path: str) -> None:
+def export_module_to_aiger(ir: Any, file_path: str) -> None:
     """
     Usage:
         from spire.aiger import export_module_to_aiger
         export_module_to_aiger(my_module, "out.aag")
     """
-    AigerExporter(module).write_aag(file_path)
+    AigerExporter(ir).write_aag(file_path)
 
 
 # ---------- Spire adapter ----------
 class SpireAdapter(AbstractAdapter):
     """
-    Build a Spire Netlist from an AAG.
-    - graph must be a Netlist instance.
+    Build a SpireIR object from an AAG.
+    - graph must be a SpireIR instance.
     - nodes are Spire expressions (Signal or Expr); we don’t force wires for every AND.
     """
-    def __init__(self, module: Netlist):
-        super().__init__(module)
-        self.m: Netlist = module
+    def __init__(self, ir: SpireIR):
+        super().__init__(ir)
+        self.m: SpireIR = ir
         self._pi_count = 0
         self._po_count = 0
         self._latch_count = 0
@@ -797,7 +797,7 @@ class SpireAdapter(AbstractAdapter):
         return a & b
 
     def latch(self, name=None):
-        """AIGER latch → 1-bit init-less netlist register: the simulator starts it at 0 and a
+        """AIGER latch → 1-bit init-less register: the simulator starts it at 0 and a
         with_reset re-emission resets it to 0."""
         reg_name = self._latch_reg_name(name)
         return self.m.reg(self._bit_type(), reg_name)
@@ -827,23 +827,21 @@ class AigerImporter:
     def __init__(self, lines: List[str]):
         self.lines = lines 
 
-    def get_spire_netlist(self, name: str | None = None) -> Netlist:
+    def get_spire_ir(self, name: str | None = None) -> SpireIR:
         if name is None:
             name = "ImportedModule"
         m = conv_aag_into_graph(self.lines,
-                                Netlist(name, with_clock=False, with_reset=False),
+                                SpireIR(name, with_clock=False, with_reset=False),
                                 adapter=SpireAdapter)
         #   # sanitized names: for all m._ports replace [ and ] with _ in their names
         for p in m._ports:
             p.name = p.name.replace("[", "_").replace("]", "_")
         return m
 
-    get_spire_module = get_spire_netlist  # deprecated; kept for one release
-
 
 def main_small_tst():
 
-    m = Netlist("LogicDemo", with_clock=False, with_reset=False)
+    m = SpireIR("LogicDemo", with_clock=False, with_reset=False)
     x0 = m.input(Bool(), "x0")
     x1 = m.input(Bool(), "x1")
     x2 = m.input(Bool(), "x2")
@@ -857,15 +855,15 @@ def main_small_tst():
     exporter = AigerExporter(m)
     aag_lines = exporter.get_aag()
 
-    # import back to Spire Netlist
+    # import back to Spire IR
     importer = AigerImporter(aag_lines)
-    spire_module = importer.get_spire_netlist()
+    spire_ir = importer.get_spire_ir()
 
     # print hdl
-    print("Original Netlist Verilog:")
+    print("Original SpireIR Verilog:")
     print(m.to_verilog())
-    print("\nImported Netlist Verilog:")
-    print(spire_module.to_verilog())
+    print("\nImported SpireIR Verilog:")
+    print(spire_ir.to_verilog())
 
 
 if __name__ == "__main__":

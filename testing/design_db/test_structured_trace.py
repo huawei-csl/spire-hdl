@@ -6,9 +6,9 @@ from __future__ import annotations
 import pytest
 
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
-from spire.design_db.lean.bridge import LeanExportOptions, netlist_to_lean, netlist_ports
+from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean, ir_ports
 from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
 from spire.design_db.lean.structured.symbolic import StepError
 
@@ -23,23 +23,23 @@ def compress(r):
 
 def mul3(step, sched=(2, 3)):
     """A 3×3 compressor-tree multiplier whose fold applies `step` along `sched`."""
-    net = Netlist("mul3", with_clock=False, with_reset=False)
-    a, b = net.input(UInt(3), "a"), net.input(UInt(3), "b")
+    ir = SpireIR("mul3", with_clock=False, with_reset=False)
+    a, b = ir.input(UInt(3), "a"), ir.input(UInt(3), "b")
     cols = [[a[i] & b[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
     heap = Fold(step, IRComposite(cols), list(sched))
-    p = net.output(UInt(6), "p")
+    p = ir.output(UInt(6), "p")
     p <<= heap[:, 0] + heap[:, 1]
-    return net
+    return ir
 
 
-def translate(net):
-    return netlist_to_lean(net, options=LeanExportOptions(namespace="C", ports=netlist_ports(net)))
+def translate(ir):
+    return ir_to_lean(ir, options=LeanExportOptions(namespace="C", ports=ir_ports(ir)))
 
 
 def test_hardware_from_the_traced_term_multiplies():
-    net = mul3(lambda H, k: apply_at(H, k, compress))
-    assert "applyAt k" in translate(net)
-    sim = Simulator(net)
+    ir = mul3(lambda H, k: apply_at(H, k, compress))
+    assert "applyAt k" in translate(ir)
+    sim = Simulator(ir)
     for a in range(8):
         for b in range(8):
             sim.set("a", a); sim.set("b", b); sim.eval()
@@ -61,11 +61,11 @@ def test_state_changed_after_construction_does_not_split_hardware_and_model():
     """The term is fixed when the fold is built: a later change of what the step reads affects neither side."""
     cfg = {"col": None}
     step = lambda H, k: apply_at(H, k if cfg["col"] is None else cfg["col"], compress)
-    net = mul3(step)
+    ir = mul3(step)
     step_def = lambda text: next(block for block in text.split("\ndef ") if block.startswith("stepAt"))
-    before = step_def(translate(net))
+    before = step_def(translate(ir))
     cfg["col"] = 2
-    assert step_def(translate(net)) == before and "applyAt k " in before
+    assert step_def(translate(ir)) == before and "applyAt k " in before
 
 
 def test_schedule_past_the_data_is_an_error():

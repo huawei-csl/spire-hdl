@@ -1,8 +1,8 @@
-"""Auto clock/reset: Component.to_netlist()/to_verilog() flags left at None follow the design — clk/rst are
+"""Auto clock/reset: Component.to_ir()/to_verilog() flags left at None follow the design — clk/rst are
 added iff it holds registers or clocked memories; explicit True/False always wins."""
 import pytest
 
-from spire import Component, IORecord, Input, Output, UInt, Bool
+from spire import Component, IORecord, ImportedComponent, Input, Output, SpireIR, UInt, Bool
 from spire.expr import Register, reset_shared_cache
 from spire.primitives import FIFOPrimitive, RomPrimitive
 from spire.simulator import Simulator
@@ -59,9 +59,25 @@ def _port_names(m):
     return [p.name for p in m._ports]
 
 
+def test_spire_ir_round_trip_preserves_ports_and_logic():
+    adder = _Adder()
+    ir = adder.to_ir("add")
+    assert isinstance(ir, SpireIR)
+    wrapped = Component.from_ir(ir)
+    shell = ImportedComponent(IORecord(a=Input(UInt(8)), b=Input(UInt(8)), y=Output(UInt(9))))
+    assert shell.load_ir(ir) is shell
+    for component in (wrapped, shell):
+        assert component.io.a is adder.io.a
+        assert component.io.y is adder.io.y
+        sim = Simulator(component)
+        sim.set("a", 255).set("b", 1)
+        sim.eval()
+        assert sim.peek("y") == 256
+
+
 def test_combinational_design_gets_no_clock_or_reset():
     reset_shared_cache()
-    m = _Adder().to_netlist("add")
+    m = _Adder().to_ir("add")
     assert (m.with_clock, m.with_reset) == (False, False)
     assert _port_names(m) == ["a", "b", "y"]
     v = _Adder().to_verilog("add")
@@ -70,7 +86,7 @@ def test_combinational_design_gets_no_clock_or_reset():
 
 def test_registered_design_gets_clock_and_reset_ahead_of_data_ports():
     reset_shared_cache()
-    m = _Acc().to_netlist("acc")
+    m = _Acc().to_ir("acc")
     assert (m.with_clock, m.with_reset) == (True, True)
     assert _port_names(m) == ["clk", "rst", "a", "y"]
     assert m.clk is m._signals[0] and m.rst is m._signals[1]
@@ -93,26 +109,26 @@ def test_explicit_false_on_registered_design_still_raises():
 
 def test_explicit_clock_only_derives_reset_from_registers():
     reset_shared_cache()
-    assert _Acc().to_netlist("acc", with_clock=True).with_reset is True
-    assert _Acc().to_netlist("acc", with_clock=True, with_reset=False).with_reset is False
-    comb = _Adder().to_netlist("add", with_clock=True)
+    assert _Acc().to_ir("acc", with_clock=True).with_reset is True
+    assert _Acc().to_ir("acc", with_clock=True, with_reset=False).with_reset is False
+    comb = _Adder().to_ir("add", with_clock=True)
     assert (comb.with_clock, comb.with_reset) == (True, False)
     assert _port_names(comb) == ["clk", "a", "b", "y"]
 
 
 def test_explicit_reset_implies_clock():
     reset_shared_cache()
-    m = _Adder().to_netlist("add", with_reset=True)
+    m = _Adder().to_ir("add", with_reset=True)
     assert (m.with_clock, m.with_reset) == (True, True)
 
 
 def test_write_port_memory_is_clocked_async_rom_is_not():
     reset_shared_cache()
-    fifo = _FifoTop().to_netlist("fifo_top")
+    fifo = _FifoTop().to_ir("fifo_top")
     assert (fifo.with_clock, fifo.with_reset) == (True, True)
     assert "posedge clk" in _FifoTop().to_verilog("fifo_top")
     reset_shared_cache()
-    rom = _AsyncRomTop().to_netlist("rom_top")
+    rom = _AsyncRomTop().to_ir("rom_top")
     assert (rom.with_clock, rom.with_reset) == (False, False)
 
 

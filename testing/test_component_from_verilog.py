@@ -27,7 +27,7 @@ def _shell():
 
 
 def _check_exhaustive(shell):
-    sim = Simulator(shell.to_netlist("reimported", with_clock=False, with_reset=False))
+    sim = Simulator(shell.to_ir("reimported", with_clock=False, with_reset=False))
     for a in range(16):
         for b in range(16):
             sim.set("a", a).set("b", b)
@@ -69,8 +69,8 @@ def test_from_verilog_sequential_roundtrip_differential():
     shell = ImportedComponent(IORecord(d=Input(UInt(4)), q=Output(UInt(4)))).from_verilog(src)
 
     reset_shared_cache()
-    ref = Simulator(_Acc().to_netlist("orig", with_clock=True, with_reset=False))
-    dut = Simulator(shell.to_netlist("reimported", with_clock=True, with_reset=False))
+    ref = Simulator(_Acc().to_ir("orig", with_clock=True, with_reset=False))
+    dut = Simulator(shell.to_ir("reimported", with_clock=True, with_reset=False))
     for t, d in enumerate((7 * i + 3) % 16 for i in range(50)):
         for sim in (ref, dut):
             sim.set("d", d)

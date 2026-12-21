@@ -17,9 +17,9 @@ in [`spire/component.py`](../src/spire/component.py).
 # `comp` is any Component:
 aag_lines = comp.to_aag("design")             # list[str], e.g. starts with "aag 200 8 0 8 192"
 
-# To write straight to a file, run the exporter on the lowered netlist:
+# To write straight to a file, run the exporter on Spire IR:
 from spire.aiger import AigerExporter
-AigerExporter(comp.to_netlist("design")).write_aag("design.aag")
+AigerExporter(comp.to_ir("design")).write_aag("design.aag")
 ```
 
 The AIG is a bit-level, purely combinational representation, so each packed port
@@ -28,7 +28,7 @@ The AIG is a bit-level, purely combinational representation, so each packed port
 ## Import
 
 Declare an `ImportedComponent` whose IO matches the netlist's ports, then read
-the netlist into it and materialize a `Netlist`:
+the netlist into it and materialize a `SpireIR`:
 
 ```python
 from spire import ImportedComponent, IORecord, Input, Output, UInt
@@ -39,7 +39,7 @@ class Imported(ImportedComponent):
 
 comp = Imported()
 comp.from_aag_lines(aag_lines)   # or: comp.from_aig_file("design.aig", map_file=...)
-net = comp.to_netlist("from_aig")
+ir = comp.to_ir("from_aig")
 ```
 
 With `group=True` (the default) the importer runs `IOCollector` to rebuild the
@@ -55,12 +55,12 @@ Export and re-import are equivalence-preserving — a quick check:
 from spire import Simulator
 
 for av, bv in [(3, 5), (15, 15), (7, 9)]:
-    a_out = Simulator(net).set("a", av).set("b", bv); a_out.eval()
+    a_out = Simulator(ir).set("a", av).set("b", bv); a_out.eval()
     # ... compare against the original design driven with the same inputs
 ```
 
-For an optimize-through-AIG flow, `refactor_module_to_aig(module, optimize=True)`
-and `get_aig_stats(module)` in [`spire/helpers.py`](../src/spire/helpers.py)
+For an optimize-through-AIG flow, `refactor_module_to_aig(ir, optimize=True)`
+and `get_aig_stats(ir)` in [`spire/helpers.py`](../src/spire/helpers.py)
 export, optimize with aigverse, and re-import (regrouping IO) in one call.
 
 ## Examples

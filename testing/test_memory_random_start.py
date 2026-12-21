@@ -30,7 +30,7 @@ class Peek(Component):
 
 
 def peek(**kw):
-    return Peek(**kw).to_netlist("peek", with_clock=True, with_reset=True).to_verilog()
+    return Peek(**kw).to_ir("peek", with_clock=True, with_reset=True).to_verilog()
 
 
 def test_random_start_of_the_array_and_the_read_register():

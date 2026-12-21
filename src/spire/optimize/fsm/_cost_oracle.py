@@ -1,10 +1,10 @@
 """Cost oracle for encoding-search candidates.
 
-Given a Netlist, a State subclass, and an objective metric, returns a callable ``cost_fn(assignment)`` that:
+Given a SpireIR, a State subclass, and an objective metric, returns a callable ``cost_fn(assignment)`` that:
 
 1. snapshots the current State encoding,
 2. applies ``assignment`` via ``apply_encoding``,
-3. measures the chosen objective on the in-memory ``Netlist`` via in-process pyosys (cells/wires/transistors) or
+3. measures the chosen objective on the in-memory ``SpireIR`` via in-process pyosys (cells/wires/transistors) or
    aigverse (aig_gates/aig_depth),
 4. restores the original encoding,
 5. returns the cost as a ``float`` (``inf`` on any failure so the search rejects).
@@ -23,7 +23,7 @@ from spire.optimize.fsm._emit import apply_encoding, restore_encoding, snapshot_
 from spire.helpers import get_aig_stats, get_yosys_metrics
 
 if TYPE_CHECKING:
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.state import State
 
 
@@ -39,19 +39,19 @@ Objective = Literal[
 _AIG_OBJECTIVES = {"aig_gates", "aig_depth", "adp_proxy"}
 
 
-def _measure(module: "Netlist", objective: Objective) -> float:
-    """Compute one synthesis metric on `module` in-process.
+def _measure(ir: "SpireIR", objective: Objective) -> float:
+    """Compute one synthesis metric on `ir` in-process.
 
     ``via_aig=False`` keeps the yosys flow on the direct read-Verilog path — no aigverse-side rewriting before the
     synth — so the cell / wire / transistor counts match what `yosys; clean -purge; stat` reports standalone (the
     same recipe the rtl_rewriter benchmark uses).
 
-    For AIG objectives (incl. ``adp_proxy``) ``module`` must be **combinational**
+    For AIG objectives (incl. ``adp_proxy``) ``ir`` must be **combinational**
     — aigverse rejects latches, so the caller passes the combinational cone
     (see ``make_cost_fn(bit_level_emit=True)``), never the sequential FSM.
     """
     if objective in _AIG_OBJECTIVES:
-        s = get_aig_stats(module)
+        s = get_aig_stats(ir)
         if objective == "aig_gates":
             return float(s["num_gates"])
         if objective == "aig_depth":
@@ -59,7 +59,7 @@ def _measure(module: "Netlist", objective: Objective) -> float:
         # adp_proxy: area proxy (gates) × delay proxy (depth)
         return float(s["num_gates"]) * float(s["depth"])
 
-    s = get_yosys_metrics(module, via_aig=False)
+    s = get_yosys_metrics(ir, via_aig=False)
     if objective == "cells":       return float(s["num_cells"])
     if objective == "wires":       return float(s["num_wires"])
     if objective == "transistors": return float(s["estimated_num_transistors"])
@@ -67,7 +67,7 @@ def _measure(module: "Netlist", objective: Objective) -> float:
 
 
 def make_cost_fn(
-    module: "Netlist",
+    ir: "SpireIR",
     state_cls: "type[State]",
     objective: Objective = "cells",
     *,
@@ -89,7 +89,7 @@ def make_cost_fn(
     the encoding choice visible to the search. ``adp_proxy`` always builds the
     cone (it is a sequential-FSM objective); ``cells``/``transistors``/
     ``aig_gates``/``aig_depth`` build it only when ``bit_level_emit`` is set —
-    otherwise they measure the module directly, preserving their original
+    otherwise they measure the IR directly, preserving their original
     behaviour (``aig_gates``/``aig_depth`` work on combinational state-select
     modules that have no state register and thus no cone).
     """
@@ -101,9 +101,9 @@ def make_cost_fn(
             apply_encoding(state_cls, assignment)
             if use_cone:
                 from spire.optimize.fsm._minimize_emit import build_comb_cone
-                target = build_comb_cone(module, state_cls, dont_cares=dont_cares)
+                target = build_comb_cone(ir, state_cls, dont_cares=dont_cares)
             else:
-                target = module
+                target = ir
             return _measure(target, objective)
         except Exception:
             return float("inf")

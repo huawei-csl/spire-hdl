@@ -12,7 +12,7 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import TestVect
 from spire.expr import Expr, Op2
 from spire.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -137,21 +137,21 @@ def optimize_aag(aag_lines: List[str], n_iter_optimizations: Optional[int] = Non
     return aag_optimized
 
 
-def refactor_module_to_aig(module: Netlist, optimize=True, n_iter_optimizations: Optional[int] = None) -> Netlist:
+def refactor_module_to_aig(ir: SpireIR, optimize=True, n_iter_optimizations: Optional[int] = None) -> SpireIR:
     # get AIG
-    aag = AigerExporter(module).get_aag()
+    aag = AigerExporter(ir).get_aag()
     if optimize:
         aag = optimize_aag(aag, n_iter_optimizations=n_iter_optimizations)
-    m_aig = AigerImporter(aag).get_spire_netlist()
+    m_aig = AigerImporter(aag).get_spire_ir()
     try:
-        spec = module.component.get_spec()
+        spec = ir.component.get_spec()
     except (AttributeError, TypeError):
-        spec = module.get_spec()
+        spec = ir.get_spec()
     IOCollector().group(m_aig, spec) # regroup I/Os to match original port widths
     return m_aig
 
 
-def get_aig_stats(m: Netlist, n_iter_optimizations: Optional[int] = None, simple=False) -> dict:
+def get_aig_stats(m: SpireIR, n_iter_optimizations: Optional[int] = None, simple=False) -> dict:
     aag_lines = AigerExporter(m).get_aag()
     aig = conv_aag_into_aig(aag_lines)
 
@@ -175,7 +175,7 @@ def get_aig_stats(m: Netlist, n_iter_optimizations: Optional[int] = None, simple
 # -- sim
 
 def run_vectors(
-    m: Netlist, vectors: TestVectors, 
+    m: SpireIR, vectors: TestVectors,
     decoder: Callable[[int], float] | None = None, exprs: Optional[List[Expr]] = None,
     use_signed: bool = False,
     raise_on_fail: bool = True,
@@ -261,9 +261,9 @@ def get_switch_count(states_list) -> float:
     return total_switches / len(states_list)  # average per vector
 
 
-def sim_and_switch_count(module: Netlist, vectors: TestVectors) -> Netlist:
+def sim_and_switch_count(ir: SpireIR, vectors: TestVectors) -> SpireIR:
 
-    m_aig = refactor_module_to_aig(module)
+    m_aig = refactor_module_to_aig(ir)
 
     # AIG network test sim
     run_vectors(m_aig, vectors[0:min(16, len(vectors))])  # smoke test
@@ -422,7 +422,7 @@ def extract_yosys_heavy_metrics_from_verilog(verilog_lines: list[str], keep_regi
         os.remove(verilog_tmp_file)
 
 
-def get_yosys_metrics(m: Netlist, n_iter_optimizations: Optional[int] = None, deepsyn=False, suppress_stderr: bool = True, via_aig=True) -> int:
+def get_yosys_metrics(m: SpireIR, n_iter_optimizations: Optional[int] = None, deepsyn=False, suppress_stderr: bool = True, via_aig=True) -> int:
     if via_aig:
         with _suppress_output(stderr=suppress_stderr):
             print("Exporting AAG...")
@@ -442,6 +442,6 @@ def get_yosys_metrics(m: Netlist, n_iter_optimizations: Optional[int] = None, de
 def get_transistor_count_from_stats(stats: dict) -> int:
     return stats["estimated_num_transistors"]
 
-def get_yosys_transistor_count(m: Netlist, n_iter_optimizations: Optional[int] = None, deepsyn=False, via_aig=True) -> int:
+def get_yosys_transistor_count(m: SpireIR, n_iter_optimizations: Optional[int] = None, deepsyn=False, via_aig=True) -> int:
     stats = get_yosys_metrics(m, n_iter_optimizations=n_iter_optimizations, deepsyn=deepsyn, via_aig=via_aig)
     return get_transistor_count_from_stats(stats)

@@ -2,7 +2,7 @@
 
 Usage::
 
-    with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+    with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
         with switch_(reg):
             with case_(S.S0): ...
             ...
@@ -13,7 +13,7 @@ On ``__exit__``:
 2. Run Hopcroft → ``{state_value -> canonical_state_value}`` mapping.
 3. Apply the canonical map via ``apply_encoding`` — every merged state's Const is mutated to its representative's
    value, propagating through the already-built Expr DAG.
-4. Run ``apply_simplify(module)`` to fold the now-redundant mux branches.
+4. Run ``apply_simplify(ir)`` to fold the now-redundant mux branches.
 
 If ``minimize=False`` the wrapper is a no-op.
 
@@ -32,7 +32,7 @@ from spire.optimize.fsm._walker import find_state_consts
 
 if TYPE_CHECKING:
     from spire.expr import Signal
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.state import State
 
 
@@ -82,9 +82,9 @@ class optimized_fsm:
     Parameters
     ----------
     reg : Signal
-        The FSM state register (a `Netlist.reg(...)` instance).
-    module : Netlist
-        The Netlist containing ``reg``. Required so ``apply_simplify`` can run afterwards to collapse the mux
+        The FSM state register (a `SpireIR.reg(...)` instance).
+    ir : SpireIR
+        The SpireIR containing ``reg``. Required so ``apply_simplify`` can run afterwards to collapse the mux
         branches that become redundant once equivalent states share a value.
     minimize : bool
         Master switch. When False the wrapper is a no-op (just a marker).
@@ -99,14 +99,14 @@ class optimized_fsm:
     def __init__(
         self,
         reg: "Signal",
-        module: "Netlist",
+        ir: "SpireIR",
         *,
         minimize: bool = True,
         outputs: Sequence["Signal"] = (),
         state_cls: "type[State] | None" = None,
     ) -> None:
         self.reg = reg
-        self.module = module
+        self.ir = ir
         self.minimize = minimize
         self.outputs = list(outputs)
         self._state_cls_override = state_cls
@@ -147,7 +147,7 @@ class optimized_fsm:
         assignment = {name: canon[state_cls._values[name]] for name in state_cls.names}
         apply_encoding(state_cls, assignment)
 
-        # Fold the now-redundant mux branches. apply_simplify is in-place on the Netlist's signals + their drivers.
+        # Fold the now-redundant mux branches. apply_simplify is in-place on the SpireIR's signals + their drivers.
         from spire.simplify import apply_simplify
-        apply_simplify(self.module)
+        apply_simplify(self.ir)
         return False

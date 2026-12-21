@@ -4,7 +4,6 @@ from typing import DefaultDict, Dict, List
 from spire.helpers import get_yosys_transistor_count, run_vectors
 from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, MultiplierTestVectorsInt, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic
 from spire.expr import Bool, Concat, Const, Expr, SInt, Signal, UInt
-from spire.component import Netlist
 
 
 class BaughWooleyPartialProductGenerator(PartialProductGeneratorBase):
@@ -76,9 +75,9 @@ def main() -> None:
         ppa_cls=CompressorTreeAccumulator,
         fsa_cls=RippleCarryFinalAdder,
     )
-    module = mult.to_netlist(f"Mul{n_bits}")
+    ir = mult.to_ir(f"Mul{n_bits}")
 
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10, deepsyn=False)
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10, deepsyn=False)
     print(f"Yosys-reported transistor count: {transistor_count}")
 
     specs, vecs, decoder = MultiplierTestVectorsInt(
@@ -90,7 +89,7 @@ def main() -> None:
         signed_b=signed,
     ).generate()
     _ = specs
-    run_vectors(module, vecs, decoder=decoder, use_signed=True, print_on_pass=True)
+    run_vectors(ir, vecs, decoder=decoder, use_signed=True, print_on_pass=True)
 
 
 if __name__ == "__main__":

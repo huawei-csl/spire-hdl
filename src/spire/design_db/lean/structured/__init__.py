@@ -2,7 +2,7 @@
 
 Preserves aggregate + `fold` structure through the Spire→Lean translation so the proof is algebraic
 (Phase-1's `run_V` instantiated) instead of a whole-design SAT call. One authoritative Python `step`
-yields both the netlist (by unrolling) and the Lean `stepAt` (by tracing).
+yields both the IR (by unrolling) and the Lean `stepAt` (by tracing).
 
     ir.py             `IRComposite` / `Fold` / `Scan` / `NDSlice` — Concat-subclass nodes that live in the graph
     combinators.py    the generic array vocabulary (`head`/`tail`/`cons`/`apply_at`/`take`/`drop`/`append`/`zip_with`) + tracer

@@ -15,7 +15,7 @@ import random
 from typing import Any, Callable, Dict, List, Tuple, Union
 
 from spire.expr import Expr, HDLType, Signal, UInt, reset_shared_cache
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.aiger import AigerExporter
 from spire.simulator import Simulator
 from spire.optimize import abc_optimized, clear_optimization_cache
@@ -29,8 +29,8 @@ def wrap_in_module(
     name: str,
     input_specs: Dict[str, HDLType],
     build_fn: Callable[..., Union[Expr, Tuple[Expr, ...]]],
-) -> Netlist:
-    m = Netlist(name, with_clock=False, with_reset=False)
+) -> SpireIR:
+    m = SpireIR(name, with_clock=False, with_reset=False)
     inputs: Dict[str, Signal] = {}
     for pname, typ in input_specs.items():
         inputs[pname] = m.input(typ, pname)
@@ -46,26 +46,26 @@ def wrap_in_module(
     return m
 
 
-def get_aig_stats(module: Netlist) -> Dict[str, int]:
+def get_aig_stats(ir: SpireIR) -> Dict[str, int]:
     """Get AIG gate count and depth from the AAG header."""
-    aag_lines = AigerExporter(module).get_aag()
+    aag_lines = AigerExporter(ir).get_aag()
     header = aag_lines[0].split()
     # aag M I L O A
     return {"num_gates": int(header[5])}
 
 
 def simulate_module(
-    module: Netlist,
+    ir: SpireIR,
     test_vectors: List[Dict[str, int]],
 ) -> List[Dict[str, int]]:
-    sim = Simulator(module)
+    sim = Simulator(ir)
     results: List[Dict[str, int]] = []
     for inputs in test_vectors:
         for k, v in inputs.items():
             sim.set(k, v)
         sim.eval()
         out: Dict[str, int] = {}
-        for p in module._ports_of("output"):
+        for p in ir._ports_of("output"):
             out[p.name] = sim.get(p.name)
         results.append(out)
     return results
@@ -100,8 +100,8 @@ def test_abc_deepsyn_multiplier():
 
     # --- Optimized via ABC/DeepSyn ---
     reset_shared_cache()
-    opt_module = wrap_in_module("opt_mult", input_specs, opt_mult)
-    opt_stats = get_aig_stats(opt_module)
+    opt_ir = wrap_in_module("opt_mult", input_specs, opt_mult)
+    opt_stats = get_aig_stats(opt_ir)
 
     print(f"\nOriginal : {orig_stats['num_gates']} AIG gates")
     print(f"Optimized: {opt_stats['num_gates']} AIG gates")
@@ -121,7 +121,7 @@ def test_abc_deepsyn_multiplier():
     ]
 
     orig_results = simulate_module(orig_module, test_vectors)
-    opt_results = simulate_module(opt_module, test_vectors)
+    opt_results = simulate_module(opt_ir, test_vectors)
 
     for i, (tv, orig_out, opt_out) in enumerate(zip(test_vectors, orig_results, opt_results)):
         expected = (tv["a"] * tv["b"]) & mask

@@ -1,7 +1,7 @@
 # Structured IR: arrays, slices and folds that keep their shape in Lean
 
-For a Lean-gated slot (`README_lean_gate.md`), Spire translates the elaborated netlist into a Lean model of the
-circuit. A plain netlist reaches Lean as gates and word operations, one `let` per node. That is fine for small
+For a Lean-gated slot (`README_lean_gate.md`), Spire translates the elaborated IR into a Lean model of the
+circuit. A flat design reaches Lean as gates and word operations, one `let` per node. That is fine for small
 designs and for SAT-style proofs (`bv_decide`), but a proof that should hold "for every column" or "for every step"
 needs the design's structure. The structured IR keeps it: a few expression nodes that are ordinary concatenations to
 every hardware consumer (Verilog, simulator, AIG/CEC), and that the Lean bridge renders as lists, list projections
@@ -40,9 +40,9 @@ and are refused.
 from spire.composite.array import Array
 from spire.design_db.lean.structured import IRComposite
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
-net = Netlist("words", with_clock=False, with_reset=False)
+net = SpireIR("words", with_clock=False, with_reset=False)
 a = [net.input(UInt(4), f"a{k}") for k in range(4)]
 vec = IRComposite(Array(a))                                   # List (BitVec 4)
 mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]))         # List (List (BitVec 4)): [[a0, a1], [a2, a3]]
@@ -65,9 +65,9 @@ term as `stepAt<n>`, so both come from one description.
 ```python
 from spire.design_db.lean.structured import Fold, IRComposite, append, cons, drop, head, tail, take, zip_with
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
-net = Netlist("add5", with_clock=False, with_reset=False)
+net = SpireIR("add5", with_clock=False, with_reset=False)
 x, y = net.input(UInt(5), "x"), net.input(UInt(5), "y")
 s = net.output(UInt(5), "s")
 

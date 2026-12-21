@@ -11,11 +11,11 @@ import pytest
 
 from spire.expr import HDLType, Op2, SInt, UInt
 
-from .harness import diff_sim_vs_aiger, fresh_netlist
+from .harness import diff_sim_vs_aiger, fresh_ir
 
 
 def _raw_op_module(op, wa, sa, wb, sb, w_out, s_out, name):
-    m = fresh_netlist(name)
+    m = fresh_ir(name)
     a = m.input(SInt(wa) if sa else UInt(wa), "a")
     b = m.input(SInt(wb) if sb else UInt(wb), "b")
     y = m.output(UInt(w_out), "y")

@@ -55,15 +55,15 @@ def int_tb_sim():
         )
 
     with_clk = True
-    module = mult.to_module(f"Mul{n_bits}", with_clock=with_clk)
+    ir = mult.to_ir(f"Mul{n_bits}", with_clock=with_clk)
 
 
     # get yosys transistor count
-    yosys_metrics = get_yosys_metrics(module)
+    yosys_metrics = get_yosys_metrics(ir)
     print(f"Yosys metrics: {yosys_metrics}")
 
     file_name = f"temp.v"
-    module.to_verilog_file(file_name)
+    ir.to_verilog_file(file_name)
     yosys_metrics_verilog = extract_yosys_metrics_from_verilog_file(file_name)
     print(f"Yosys metrics from verilog: {yosys_metrics_verilog}")
 
@@ -83,9 +83,9 @@ def int_tb_sim():
 
     use_signed = False
 
-    run_vectors(module, vecs, print_on_pass=True, use_signed=use_signed)
+    run_vectors(ir, vecs, print_on_pass=True, use_signed=use_signed)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     sim.trace_enabled = True
     run_vectors_on_simulator(sim, vecs, decoder=decoder, use_signed=use_signed, print_on_pass=True, with_clk=with_clk)
 
@@ -95,10 +95,10 @@ def int_tb_sim():
     vcd_filename = "int_multiplier_tb_sim.vcd"
     write_vcd(trace_by_names=trace_by_names, 
               filename=vcd_filename,
-              top_module=module.name, 
+              top_module=ir.name,
               timescale="1ns")
 
-    sim_tb = TestbenchGenSimulator(module)
+    sim_tb = TestbenchGenSimulator(ir)
     run_vectors_on_simulator(sim_tb, vecs, decoder=decoder, use_signed=use_signed, print_on_pass=False, with_clk=with_clk)
 
     print("\n".join(sim_tb.to_testbench_lines()))
@@ -110,7 +110,7 @@ def int_tb_sim():
     write_vector_data_file(vecs, data_filename)
 
     verilog_filename = "int_multiplier.v"
-    sim_tb.to_testbench_file(tb_filename, tb_module_name=module.name+"_tb")
+    sim_tb.to_testbench_file(tb_filename, tb_module_name=ir.name+"_tb")
     sim_tb.to_data_driver_testbench_file(
         data_tb_filename,
         data_file=data_filename,
@@ -118,7 +118,7 @@ def int_tb_sim():
         outputs_expected=["y"],
         with_clk=with_clk
     )
-    module.to_verilog_file(verilog_filename)
+    ir.to_verilog_file(verilog_filename)
 
     return
 

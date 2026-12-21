@@ -1,7 +1,7 @@
 """Construction-time validation of constants and shift amounts, and boundary-literal emission."""
 import pytest
 
-from differential.harness import diff_sim_vs_verilog, exhaustive, fresh_netlist
+from differential.harness import diff_sim_vs_verilog, exhaustive, fresh_ir
 from spire.expr import Bool, Const, HDLType, SInt, UInt
 
 
@@ -23,7 +23,7 @@ def test_const_range_bounds_accepted():
 
 
 def test_negative_shift_amount_raises():
-    m = fresh_netlist("shift_neg")
+    m = fresh_ir("shift_neg")
     a = m.input(UInt(4), "a")
     with pytest.raises(ValueError, match="Shift amount"):
         a << -1
@@ -50,7 +50,7 @@ def test_inferred_keyword_name_is_sanitized():
 def test_explicit_illegal_signal_name_rejected_at_emission(bad):
     from spire.expr import UInt
 
-    m = fresh_netlist("bad_names")
+    m = fresh_ir("bad_names")
     a = m.input(UInt(4), bad)
     y = m.output(UInt(4), "y")
     y <<= a
@@ -61,13 +61,13 @@ def test_explicit_illegal_signal_name_rejected_at_emission(bad):
 @pytest.mark.parametrize("bad", ["my design", "module", "3mod", ""])
 def test_illegal_module_name_rejected(bad):
     with pytest.raises(ValueError, match="not a legal Verilog identifier"):
-        fresh_netlist(bad)
+        fresh_ir(bad)
 
 
 @pytest.mark.parametrize("cval,cw", [(-8, 4), (-1, 1), (-7, 4)])
 def test_boundary_const_conformance(cval, cw):
     # A most-negative (or ordinary negative) literal as an arithmetic operand must survive context extension.
-    m = fresh_netlist(f"bconst_{cw}_{abs(cval)}")
+    m = fresh_ir(f"bconst_{cw}_{abs(cval)}")
     c = m.input(SInt(8), "c")
     y = m.output(SInt(9), "y")
     y <<= Const(cval, SInt(cw)) + c

@@ -41,7 +41,7 @@ def test_generate_multiplier_api_with_artifacts_and_sim(tmp_path: Path):
 
     result = generate_multiplier(cfg, actions=actions)
 
-    assert result.module.name.startswith("mul_")
+    assert result.ir.name.startswith("mul_")
     assert result.verilog_out == tmp_path / "mul.v"
     assert result.aag_out == tmp_path / "mul.aag"
     assert result.verilog_out.exists()

@@ -70,8 +70,8 @@ def test_mmac_core_sign_magnitude_pipeline():
         f"Output matrix Y has shape: ({dim}, {dim}) with element width {core.io.Y[0,0].typ.width} bits"
     )
 
-    module = core.to_module("matmul_accumulate_core_sign_mag")
-    sim = Simulator(module)
+    ir = core.to_ir("matmul_accumulate_core_sign_mag")
+    sim = Simulator(ir)
 
     a_vals = EncodingModel(encoding).get_uniform_sample_np(a_width, size=(dim, dim))
     b_vals = EncodingModel(encoding).get_uniform_sample_np(b_width, size=(dim, dim))
@@ -101,7 +101,7 @@ def test_mmac_core_sign_magnitude_pipeline():
         )(y_np)
         assert np.array_equal(y_hw, y_np_encoded), "Simulation mismatch for matmul accumulate core"
 
-    yosys_metrics = get_yosys_metrics(module)
+    yosys_metrics = get_yosys_metrics(ir)
     print(f"Yosys metrics: {yosys_metrics}")
 
 

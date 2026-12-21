@@ -19,9 +19,8 @@ from spire.control_structures import fresh_condition_scope
 from spire.visitor import expr_children
 
 
-# The flat netlist IR now lives in spire.ir (one-way layering: component -> ir -> spire).
 # Re-exported here so existing `from spire.component import IOCollector/...` keep working.
-from spire.ir import (Netlist, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
+from spire.ir import (SpireIR, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
 # IO normalization helpers live in the composite layer; re-exported here for back-compat
 # (e.g. `from spire.component import iter_values`).
 from spire.composite.record import CompositeRecord, _to_composite, iter_values
@@ -54,7 +53,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     def _finalize(self) -> None:
         """Tag each IO leaf with its owning Component once construction is complete.
 
-        Ownership lets the netlist attribute IO leaves by identity (membership in ``_ports`` decides
+        Ownership lets the IR attribute IO leaves by identity (membership in ``_ports`` decides
         global-vs-internal) with no destructive ``kind`` mutation — this replaced the old ``inline()``.
         Subclasses extend it (see ``CustomVerilogComponent``).
 
@@ -96,31 +95,31 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     def to_verilog(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
                    with_reset: Optional[bool] = None, **emit_opts) -> str:
-        """Lower to the netlist IR and emit Verilog. Users never touch the IR directly."""
-        return self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).to_verilog(**emit_opts)
+        """Lower to Spire IR and emit Verilog. Users never touch the IR directly."""
+        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog(**emit_opts)
 
     def to_verilog_file(self, filepath: str, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
                         with_reset: Optional[bool] = None, **emit_opts) -> None:
-        self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).to_verilog_file(filepath, **emit_opts)
+        self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog_file(filepath, **emit_opts)
 
     def to_aag(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
                with_reset: Optional[bool] = None) -> List[str]:
-        """Lower to the netlist IR and export AIGER (AAG) lines."""
+        """Lower to Spire IR and export AIGER (AAG) lines."""
         from spire.aiger import AigerExporter
-        return AigerExporter(self.to_netlist(name, with_clock=with_clock, with_reset=with_reset)).get_aag()
+        return AigerExporter(self.to_ir(name, with_clock=with_clock, with_reset=with_reset)).get_aag()
 
     def analyze(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
                 with_reset: Optional[bool] = None, **opts) -> GraphReport:
-        """Lower to the netlist IR and run combinational-cone analysis."""
-        return self.to_netlist(name, with_clock=with_clock, with_reset=with_reset).analyze(**opts)
+        """Lower to Spire IR and run combinational-cone analysis."""
+        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).analyze(**opts)
 
-    def to_netlist(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None) -> 'Netlist':
-        """Lower to the netlist IR. A flag left at ``None`` (the default) follows the design: ``clk``/``rst`` are
+    def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
+              with_reset: Optional[bool] = None) -> SpireIR:
+        """Lower to Spire IR. A flag left at ``None`` (the default) follows the design: ``clk``/``rst`` are
         added iff it holds registers or clocked memories. Explicit True/False always wins."""
         # Deterministic default name: the component's class name. Clock/reset are attached after signal
         # collection, once the auto mode can see the registers.
-        module = Netlist(name or self.name, with_clock=False, with_reset=False)
+        ir = SpireIR(name or self.name, with_clock=False, with_reset=False)
 
         for sig in self.get_ios().signals():
             # Clock and reset are framework-provided, never IO leaves: added automatically for registered designs,
@@ -128,27 +127,32 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             if sig.name in ("clk", "rst"):
                 raise ValueError(f"IO leaf '{sig.name}': clock/reset are not declared in a component's IO — "
                                  f"they are added automatically when the design has registers (or pass "
-                                 f"with_clock=True / with_reset=True to to_netlist()/to_verilog())")
+                                 f"with_clock=True / with_reset=True to to_ir()/to_verilog())")
 
             if sig.kind == "input":
-                module.add_input(sig)
+                ir.add_input(sig)
             elif sig.kind == "output":
-                module.add_output(sig)
+                ir.add_output(sig)
             else:
                 raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
-        module.component = self # can be used for debugging
-        module.collect_signals()
-        module._attach_clock_reset(with_clock, with_reset)   # None resolves against the collected design
-        return module
+        ir.component = self  # Keep the owner for debugging and custom Verilog emission.
+        ir.collect_signals()
+        ir._attach_clock_reset(with_clock, with_reset)   # None resolves against the collected design
+        return ir
 
-    def load_netlist(self, net: 'Netlist', group=False) -> Self:
+    def load_ir(self, ir: SpireIR, group=False) -> Self:
+        """Map IR ports by name to top-level IO fields, optionally regrouping bit ports.
+
+        Nested records and channels stay flat. Use Component.from_ir(ir) to
+        create a new component whose IO fields match the flattened ports.
+        """
         if group:
-            IOCollector().group(net, self.get_spec())
+            IOCollector().group(ir, self.get_spec())
 
-        # Map the netlist's ports onto this component's IO fields, from _ports (final grouped names
+        # Map the IR ports onto this component's IO fields, from _ports (final grouped names
         # after group()), not _signals (which may contain renamed duplicates).
-        for sig in net._ports:
-            # Component IO reserves these names (to_netlist injects them); an rst data input is usually a folded reset.
+        for sig in ir._ports:
+            # Component IO reserves these names (to_ir injects them); an rst data input is usually a folded reset.
             if sig.name in ("clk", "rst"):
                 raise ValueError(
                     f"imported design has a data port named {sig.name!r}, reserved for the framework-injected "
@@ -162,7 +166,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         if type(self).elaborate is ImportedComponent.elaborate:
             self.elaborate()
         else:
-            warnings.warn("load_netlist: skipping elaborate() — the imported netlist already drives the IO",
+            warnings.warn("load_ir: skipping elaborate() — the imported IR already drives the IO",
                           RuntimeWarning, stacklevel=2)
         self._finalize()
         # No inlining step: if this imported component is later embedded in a parent, the parent's
@@ -202,17 +206,17 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     def from_aag_lines(self, aag_lines: List[str], group=True) -> Self:
         from spire.aiger import AigerImporter
 
-        m = AigerImporter(aag_lines).get_spire_netlist()
-        return self.load_netlist(m, group=group)
+        ir = AigerImporter(aag_lines).get_spire_ir()
+        return self.load_ir(ir, group=group)
 
     @classmethod
-    def from_netlist(cls, net: "Netlist") -> "Component":
-        """Wrap a netlist's ports as a Component IO (shares Signal objects, no copy).
+    def from_ir(cls, ir: SpireIR) -> "Component":
+        """Wrap the IR ports as a Component IO (shares Signal objects, no copy).
 
-        Spec-free reinsertion (absorbs the former ``Netlist.to_component()``), e.g. for an optimized AIG; returns
+        Use this for spec-free reinsertion of an optimized AIG. Returns
         an ``ImportedComponent``. Non-identifier ports (a[0]) get sanitized field names; the Signal keeps ``.name``.
         """
-        port_signals = [p for p in net._ports if p.kind in ("input", "output")]
+        port_signals = [p for p in ir._ports if p.kind in ("input", "output")]
 
         def sanitize(n: str) -> str:
             s = ''.join(c if (c.isalnum() or c == '_') else '_' for c in n)
@@ -234,15 +238,11 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     def get_spec(self) -> Dict[str, HDLType]:
         return {s.name: s.typ for s in self.get_ios().signals()}
 
-    # Renamed for clarity; aliases kept for one release.
-    to_module = to_netlist       # deprecated
-    from_module = load_netlist   # deprecated
-
 
 class ImportedComponent(Component):
-    """A Component whose logic arrives via import (``from_netlist`` / ``from_aag_lines`` /
+    """A Component whose logic arrives via import (``from_ir`` / ``from_aag_lines`` /
     ``from_verilog``) rather than ``elaborate()``. Satisfies the (now abstract) ``elaborate()``
-    with a no-op — its logic is reinjected by ``load_netlist`` at import time, not built here."""
+    with a no-op — its logic is reinjected by ``load_ir`` at import time, not built here."""
 
     def __init__(self, io: "CompositeRecord | Any") -> None:
         self.io = io

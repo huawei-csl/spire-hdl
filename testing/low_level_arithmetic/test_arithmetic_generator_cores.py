@@ -48,7 +48,7 @@ def test_generate_matmulacc_unsigned_with_artifacts_and_sim(tmp_path: Path):
 
     result = generate_matmul_accumulate(cfg, actions=actions)
 
-    assert result.module.name.startswith("matmul_")
+    assert result.ir.name.startswith("matmul_")
     assert result.verilog_out == tmp_path / "matmulacc.v"
     assert result.aag_out == tmp_path / "matmulacc.aag"
     assert result.verilog_out.exists()
@@ -175,7 +175,7 @@ def test_generate_fp_matmulacc_sim(tmp_path: Path):
     with pytest.warns(UserWarning, match="incorrectly flushed"):  # documented FTZ corner
         result = generate_fp_matmul_accumulate(cfg, actions=actions)
 
-    assert result.module.name.startswith("fp_matmul_")
+    assert result.ir.name.startswith("fp_matmul_")
     assert result.verilog_out == tmp_path / "fp_matmulacc.v"
     assert result.verilog_out.exists()
     assert result.simulation_failures == 0

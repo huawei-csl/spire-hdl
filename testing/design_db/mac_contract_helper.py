@@ -49,7 +49,7 @@ COPIED = {'description.md': '# mac_clear\n\nClear empties the accumulator.\n', '
 def design_text(name: str, constants: str = '') -> str:
     """A design file for one MAC variant, its module named `mac` as the testbench expects."""
     return (f'import sys\nsys.path.insert(0, {str(HERE)!r})\nfrom lean_matmul_helper import mac_components\n'
-            f'{constants}def build():\n    net = mac_components()[{name!r}]()\n    net.name = "mac"\n    return net\n')
+            f'{constants}def build():\n    ir = mac_components()[{name!r}]()\n    ir.name = "mac"\n    return ir\n')
 
 
 # A python check (the simulation arm's sim.python_checks): the design in Spire's simulator, `--runs=K` times
@@ -91,7 +91,7 @@ class NoClear(Component):
 
 
 def build():
-    return NoClear().to_netlist("mac", with_clock=True, with_reset=True)
+    return NoClear().to_ir("mac", with_clock=True, with_reset=True)
 '''
 
 # The golden MAC with a copy of its accumulator: y reads both, and they differ only after a register upset. Synthesis
@@ -114,7 +114,7 @@ class Shadow(Component):
 
 
 def build():
-    return Shadow().to_netlist("mac", with_clock=True, with_reset=True)
+    return Shadow().to_ir("mac", with_clock=True, with_reset=True)
 '''
 
 

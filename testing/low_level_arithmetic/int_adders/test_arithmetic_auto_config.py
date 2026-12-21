@@ -64,9 +64,9 @@ def test_auto_config_replaces_all_ops():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AutoALU", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU", with_clock=True, with_reset=True)
 
-    report = module.module_analyze()
+    report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<->", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
@@ -78,7 +78,7 @@ def test_auto_config_correctness_add():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AutoALU_add", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_add", with_clock=True, with_reset=True)
 
     vecs = AdderTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_add.typ.width,
@@ -87,7 +87,7 @@ def test_auto_config_correctness_add():
         y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = []
     for name, inputs, expected in vecs:
         remapped.append((name, inputs, {"y_add": expected["y"]}))
@@ -100,7 +100,7 @@ def test_auto_config_correctness_sub():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AutoALU_sub", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_sub", with_clock=True, with_reset=True)
 
     vecs = SubtractorTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_sub.typ.width,
@@ -109,7 +109,7 @@ def test_auto_config_correctness_sub():
         y_encoding=Encoding.twos_complement,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = []
     for name, inputs, expected in vecs:
         remapped.append((name, inputs, {"y_sub": expected["y"]}))
@@ -122,7 +122,7 @@ def test_auto_config_correctness_mul():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AutoALU_mul", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_mul", with_clock=True, with_reset=True)
 
     vecs = MultiplierTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_mul.typ.width,
@@ -131,7 +131,7 @@ def test_auto_config_correctness_mul():
         y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = []
     for name, inputs, expected in vecs:
         remapped.append((name, inputs, {"y_mul": expected["y"]}))
@@ -144,7 +144,7 @@ def test_transistor_count_comparison():
 
     # Unreplaced (operator-based, Yosys default synthesis)
     comp_plain = _ALU(N_BITS)
-    mod_plain = comp_plain.to_module("ALU_plain")
+    mod_plain = comp_plain.to_ir("ALU_plain")
     ym_plain = get_yosys_metrics(mod_plain)
     aig_plain = get_aig_stats(mod_plain)
     tc_plain = ym_plain["estimated_num_transistors"]
@@ -157,7 +157,7 @@ def test_transistor_count_comparison():
         cfg = ArithmeticAutoConfig(objective=objective)
         comp = _ALU(N_BITS)
         replace_arithmetic_ops(comp, cfg)
-        mod = comp.to_module(f"ALU_{objective}")
+        mod = comp.to_ir(f"ALU_{objective}")
         ym = get_yosys_metrics(mod)
         aig = get_aig_stats(mod)
         results.append((objective, ym["estimated_num_transistors"], aig["depth"]))
@@ -174,7 +174,7 @@ def test_transistor_count_comparison():
     reset_shared_cache()
     comp_check = _ALU(N_BITS)
     replace_arithmetic_ops(comp_check, AUTO_CFG)
-    report = comp_check.to_module("ALU_check").module_analyze()
+    report = comp_check.to_ir("ALU_check").analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
 
@@ -187,9 +187,9 @@ def test_all_objectives(objective):
     cfg = ArithmeticAutoConfig(objective=objective)
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, cfg)
-    module = comp.to_module(f"AutoALU_{objective}", with_clock=True, with_reset=True)
+    ir = comp.to_ir(f"AutoALU_{objective}", with_clock=True, with_reset=True)
 
-    report = module.module_analyze()
+    report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<->", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
@@ -201,7 +201,7 @@ def test_all_objectives(objective):
         a_encoding=Encoding.unsigned, b_encoding=Encoding.unsigned,
         y_encoding=Encoding.unsigned,
     ).generate()
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = [(n, i, {"y_add": e["y"]}) for n, i, e in vecs]
     run_vectors_on_simulator(sim, remapped, use_signed=False, with_clk=False)
 
@@ -303,9 +303,9 @@ def test_asymmetric_replaces_all_ops():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AsymALU", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU", with_clock=True, with_reset=True)
 
-    report = module.module_analyze()
+    report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<->", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
@@ -317,7 +317,7 @@ def test_asymmetric_correctness_add():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AsymALU_add", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_add", with_clock=True, with_reset=True)
 
     vecs = AdderTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_add.typ.width,
@@ -326,7 +326,7 @@ def test_asymmetric_correctness_add():
         y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = [(n, i, {"y_add": e["y"]}) for n, i, e in vecs]
     run_vectors_on_simulator(sim, remapped, use_signed=False, with_clk=False)
 
@@ -337,7 +337,7 @@ def test_asymmetric_correctness_sub():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AsymALU_sub", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_sub", with_clock=True, with_reset=True)
 
     vecs = SubtractorTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_sub.typ.width,
@@ -346,7 +346,7 @@ def test_asymmetric_correctness_sub():
         y_encoding=Encoding.twos_complement,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = [(n, i, {"y_sub": e["y"]}) for n, i, e in vecs]
     run_vectors_on_simulator(sim, remapped, use_signed=False, with_clk=False)
 
@@ -357,7 +357,7 @@ def test_asymmetric_correctness_mul():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("AsymALU_mul", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_mul", with_clock=True, with_reset=True)
 
     vecs = MultiplierTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_mul.typ.width,
@@ -366,7 +366,7 @@ def test_asymmetric_correctness_mul():
         y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     remapped = [(n, i, {"y_mul": e["y"]}) for n, i, e in vecs]
     run_vectors_on_simulator(sim, remapped, use_signed=False, with_clk=False)
 
@@ -376,7 +376,7 @@ def test_asymmetric_transistor_comparison():
     reset_shared_cache()
 
     comp_plain = _AsymALU(A_W, B_W)
-    mod_plain = comp_plain.to_module("AsymALU_plain")
+    mod_plain = comp_plain.to_ir("AsymALU_plain")
     ym_plain = get_yosys_metrics(mod_plain)
     tc_plain = ym_plain["estimated_num_transistors"]
 
@@ -384,7 +384,7 @@ def test_asymmetric_transistor_comparison():
 
     comp_auto = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp_auto, AUTO_CFG)
-    mod_auto = comp_auto.to_module("AsymALU_auto")
+    mod_auto = comp_auto.to_ir("AsymALU_auto")
     ym_auto = get_yosys_metrics(mod_auto)
     tc_auto = ym_auto["estimated_num_transistors"]
 
@@ -392,7 +392,7 @@ def test_asymmetric_transistor_comparison():
     print(f"  Plain: {tc_plain}")
     print(f"  Auto:  {tc_auto}")
 
-    report = mod_auto.module_analyze()
+    report = mod_auto.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
 
@@ -430,9 +430,9 @@ def test_mac_replaces_ops():
 
     comp = _Mac(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("MAC_replaced", with_clock=True, with_reset=True)
+    ir = comp.to_ir("MAC_replaced", with_clock=True, with_reset=True)
 
-    report = module.module_analyze()
+    report = ir.analyze()
     # The plain + should be gone (either fused or replaced with prefix adder)
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
 
@@ -444,9 +444,9 @@ def test_mac_correctness():
 
     comp = _Mac(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("MAC_correct", with_clock=True, with_reset=True)
+    ir = comp.to_ir("MAC_correct", with_clock=True, with_reset=True)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     rng = random.Random(42)
     mask_ab = (1 << N_BITS) - 1
     mask_c = (1 << (2 * N_BITS)) - 1
@@ -469,14 +469,14 @@ def test_mac_depth_improvement():
     comp_sep = _Mac(N_BITS)
     from spire.arithmetic.int_arithmetic_config import ArithmeticConfig
     replace_arithmetic_ops(comp_sep, ArithmeticConfig())
-    mod_sep = comp_sep.to_module("MAC_sep")
+    mod_sep = comp_sep.to_ir("MAC_sep")
     aig_sep = get_aig_stats(mod_sep)
 
     reset_shared_cache()
 
     comp_auto = _Mac(N_BITS)
     replace_arithmetic_ops(comp_auto, ArithmeticAutoConfig(objective="delay"))
-    mod_auto = comp_auto.to_module("MAC_auto_delay")
+    mod_auto = comp_auto.to_ir("MAC_auto_delay")
     aig_auto = get_aig_stats(mod_auto)
 
     print(f"\nMAC depth comparison ({N_BITS}-bit):")
@@ -527,9 +527,9 @@ def test_inner_product_replaces_ops():
 
     comp = _Dot4(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("Dot4_replaced", with_clock=True, with_reset=True)
+    ir = comp.to_ir("Dot4_replaced", with_clock=True, with_reset=True)
 
-    report = module.module_analyze()
+    report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report.by_class_incl_typ.get("Op2<*>", 0) == 0
 
@@ -541,9 +541,9 @@ def test_inner_product_correctness():
 
     comp = _Dot4(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    module = comp.to_module("Dot4_correct", with_clock=True, with_reset=True)
+    ir = comp.to_ir("Dot4_correct", with_clock=True, with_reset=True)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     rng = random.Random(123)
     mask = (1 << N_BITS) - 1
     mask_y = (1 << (2 * N_BITS + 2)) - 1
@@ -566,14 +566,14 @@ def test_inner_product_depth():
     comp_fixed = _Dot4(N_BITS)
     from spire.arithmetic.int_arithmetic_config import ArithmeticConfig
     replace_arithmetic_ops(comp_fixed, ArithmeticConfig())
-    mod_fixed = comp_fixed.to_module("Dot4_fixed")
+    mod_fixed = comp_fixed.to_ir("Dot4_fixed")
     aig_fixed = get_aig_stats(mod_fixed)
 
     reset_shared_cache()
 
     comp_auto = _Dot4(N_BITS)
     replace_arithmetic_ops(comp_auto, ArithmeticAutoConfig(objective="delay"))
-    mod_auto = comp_auto.to_module("Dot4_auto_delay")
+    mod_auto = comp_auto.to_ir("Dot4_auto_delay")
     aig_auto = get_aig_stats(mod_auto)
 
     print(f"\n4-term inner product depth ({N_BITS}-bit):")

@@ -67,7 +67,7 @@ def get_shared_wires() -> list["Signal"]:
 
 def _create_new_shared_wire(typ: HDLType, suggested_name: Optional[str] = None) -> "Signal":
     # Construction names are provisional (possibly duplicated across builds); the collector assigns canonical
-    # per-netlist names at emission — suggested names are uniquified there, anonymous ones renumbered.
+    # per-design names at emission — suggested names are uniquified there, anonymous ones renumbered.
     base = sanitize_signal_name(suggested_name) if suggested_name else None
     if base:
         name = base

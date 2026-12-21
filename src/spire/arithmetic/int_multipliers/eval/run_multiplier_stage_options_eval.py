@@ -44,11 +44,11 @@ def run_stage_multiplier_demo() -> None:  # pragma: no cover - demonstration onl
                     optim_type="area",
                 )
                 
-                module = multiplier.to_netlist(
+                ir = multiplier.to_ir(
                     f"demo_{ppg_opt.name.lower()}_{signed_a}_{signed_b}_{fsa_opt.name.lower()}"
                 )
                 print(
-                    f"Built module '{module.name}' using PPG={ppg_opt.name}, PPA={ppa_opt.name}, FSA={fsa_opt.name}"
+                    f"Built module '{ir.name}' using PPG={ppg_opt.name}, PPA={ppa_opt.name}, FSA={fsa_opt.name}"
                 )
                 
 
@@ -62,11 +62,11 @@ def run_stage_multiplier_demo() -> None:  # pragma: no cover - demonstration onl
                     y_encoding=to_encoding(signed_a or signed_b),
                 ).generate()
 
-                run_vectors(module, vecs)
+                run_vectors(ir, vecs)
 
                 completed_demo_runs += 1
                 print(f"Completed {completed_demo_runs} multiplier demos.")
-                gr = module.module_analyze()
+                gr = ir.analyze()
                 print(f"Graph report: {gr}")
 
 

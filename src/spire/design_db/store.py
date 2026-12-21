@@ -197,7 +197,7 @@ class DesignDB:
             return True
         self._locked_manifest_write(_mutate)
 
-def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
+def register_slot(ir_or_component: Any, db: Optional[str | Path] = None, *,
                   name: Optional[str] = None, params: Optional[Dict[str, Any]] = None) -> str:
     """Register a slot for a design: write ``spec.json`` + ``golden.v`` (+ the default Tier-0 CEC
     ``verification.json`` for combinational slots) and update the manifest. Idempotent — returns the
@@ -208,16 +208,16 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
     from spire.design_db import keys as _keys
     from spire.design_db.verify import default_verification, detect_class
 
-    module = _keys.normalize(module_or_component)
+    ir = _keys.normalize(ir_or_component)
     try:
         params = _keys.slot_params(params)
     except ValueError as exc:
         raise DesignDBError(str(exc)) from None
-    verilog, ports, key = _keys.golden_and_key(module, params)
-    circuit_class = detect_class(module)
+    verilog, ports, key = _keys.golden_and_key(ir, params)
+    circuit_class = detect_class(ir)
 
     d = DesignDB.open(db)
-    reg_name = name or getattr(module, "name", "design") + (f":{key[:10]}" if params else "")
+    reg_name = name or getattr(ir, "name", "design") + (f":{key[:10]}" if params else "")
     existing = d.read_json(d.manifest_path, {"slots": {}}).get("slots", {}).get(reg_name)
     if existing and existing.get("spec_key") != key:
         raise DesignDBError(
@@ -229,8 +229,8 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
     (slot / "designs").mkdir(parents=True, exist_ok=True)
     now = now_ts()
 
-    clk = getattr(module, "clk", None)
-    rst = getattr(module, "rst", None)
+    clk = getattr(ir, "clk", None)
+    rst = getattr(ir, "rst", None)
     spec = d.read_json(slot / "spec.json", None)
     if spec is None:
         spec = {"schema": SPEC_SCHEMA, "name": reg_name, "ports": ports, "class": circuit_class,
@@ -247,7 +247,7 @@ def register_slot(module_or_component: Any, db: Optional[str | Path] = None, *,
         d.atomic_write_text(slot / "golden.v", verilog)
     if not (slot / "golden_lean.json").exists():        # Lean tier input, best effort (text only)
         from spire.design_db.verify_lean import golden_lean_capture
-        capture = golden_lean_capture(module, spec["ports"], spec.get("clock"))
+        capture = golden_lean_capture(ir, spec["ports"], spec.get("clock"))
         if capture is not None:
             d.write_json(slot / "golden_lean.json", capture)
     if not (slot / "verification.json").exists():

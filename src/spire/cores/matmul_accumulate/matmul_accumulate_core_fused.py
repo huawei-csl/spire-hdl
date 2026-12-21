@@ -11,7 +11,7 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding
 from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import OptimType, SelectionMode, SplitMode, TwoInputAritConfig
 from spire.cores.matmul_accumulate.matmul_accumulate_core import MatmulAccumulateCore, MatmulAccumulateIO, MMAcDims, MMAcWidths
 from spire.expr import Bool, Concat, Const, Expr, HDLType, SInt, Signal, fit_type, fit_width, reinterpret, s_ext
-from spire.component import Component, Netlist
+from spire.component import Component
 
 
 @dataclass

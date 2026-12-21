@@ -39,7 +39,7 @@ def test_generate_mac_api_with_artifacts_and_sim(tmp_path: Path):
 
     result = generate_mac(cfg, actions=actions)
 
-    assert result.module.name.startswith("mac_")
+    assert result.ir.name.startswith("mac_")
     assert result.verilog_out == tmp_path / "mac.v"
     assert result.aag_out == tmp_path / "mac.aag"
     assert result.verilog_out.exists()

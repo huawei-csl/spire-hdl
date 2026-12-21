@@ -19,7 +19,7 @@ class _Counter(Component):
 
 def test_clocked_component_via_flags():
     reset_shared_cache()
-    m = _Counter().to_netlist(with_clock=True, with_reset=True)
+    m = _Counter().to_ir(with_clock=True, with_reset=True)
     text = m.to_verilog()
     assert "posedge clk" in text
 
@@ -45,7 +45,7 @@ def test_io_leaf_named_clk_rst_rejected(leaf):
             self.io.q <<= 0
 
     with pytest.raises(ValueError, match="framework|with_clock"):
-        _Bad().to_netlist()
+        _Bad().to_ir()
 
 
 def test_dict_io_keeps_field_names():
@@ -59,7 +59,7 @@ def test_dict_io_keeps_field_names():
         def elaborate(self):
             self.io["bar"] <<= self.io["foo"]
 
-    m = _DictIO().to_netlist()
+    m = _DictIO().to_ir()
     assert [p.name for p in m._ports] == ["foo", "bar"]
     # and the generated record class must not carry a Signal-comparing dataclass __eq__
     rec = _DictIO().get_ios()

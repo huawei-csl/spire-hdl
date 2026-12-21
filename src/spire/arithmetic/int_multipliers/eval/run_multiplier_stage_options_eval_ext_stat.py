@@ -60,8 +60,8 @@ def run_configuration(
         optim_type="area",
     )
 
-    module = multiplier.to_netlist(f"mult_{ppg_opt.name.lower()}_{encodings.a.name.lower()}_{encodings.b.name.lower()}_{fsa_opt.name.lower()}")
-    print(f"Built module '{module.name}' using PPG={ppg_opt.name}, PPA={ppa_opt.name}, FSA={fsa_opt.name}")
+    ir = multiplier.to_ir(f"mult_{ppg_opt.name.lower()}_{encodings.a.name.lower()}_{encodings.b.name.lower()}_{fsa_opt.name.lower()}")
+    print(f"Built module '{ir.name}' using PPG={ppg_opt.name}, PPA={ppa_opt.name}, FSA={fsa_opt.name}")
 
     vecs = MultiplierTestVectors(
                 a_w=n_bits,
@@ -74,10 +74,10 @@ def run_configuration(
                 y_encoding=encodings.y,
             ).generate()
 
-    run_vectors(module, vecs[0:min(16, len(vecs))])  # smoke test
+    run_vectors(ir, vecs[0:min(16, len(vecs))])  # smoke test
 
     # -- swact --
-    m_aig = refactor_module_to_aig(module)
+    m_aig = refactor_module_to_aig(ir)
 
     # AIG network test sim
     print("Sim (AIG) …")
@@ -110,7 +110,7 @@ def run_configuration(
         switches.append(run_and_count(vecs))
         print(f"Average AND switches (sigma={sigma}): {switches[-1]}")
 
-    gr = m_aig.module_analyze()
+    gr = m_aig.analyze()
     tc = get_yosys_transistor_count(m_aig)
     ym = get_yosys_metrics(m_aig)
     num_aig_gates = len(all_ands) # aig.gates()
@@ -124,7 +124,7 @@ def run_configuration(
         row = MultiplierRow(
                     run_id=run_id,
                     timestamp=t_now,
-                    module_name=module.name,
+                    module_name=ir.name,
             
                     n_bits=int(n_bits),
                     multiplier_opt=multiplier_opt.name,

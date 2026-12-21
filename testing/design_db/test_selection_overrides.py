@@ -12,7 +12,7 @@ import pytest
 
 from spire import UInt
 from spire.aiger import AigerExporter
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, PINS_ENV, from_design_db, insert_design,
                              register_slot, seed_original, pick_design, selection_overrides)
 from spire.design_db.store import DB_ENV, DesignDB
@@ -96,7 +96,7 @@ def test_override_reaches_the_decorator_splice(db):
         return (a + b)[0:8]
 
     def build(tag):
-        m = Netlist(f"T_{tag}", with_clock=False, with_reset=False)
+        m = SpireIR(f"T_{tag}", with_clock=False, with_reset=False)
         a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
         y = m.output(UInt(8), "y")
         y <<= add8(a, b)
@@ -138,7 +138,7 @@ def test_selection_log_records_each_splice(db, tmp_path, monkeypatch):
         return (a + b)[0:8]
 
     def build(tag):
-        m = Netlist(f"L_{tag}", with_clock=False, with_reset=False)
+        m = SpireIR(f"L_{tag}", with_clock=False, with_reset=False)
         a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
         y = m.output(UInt(8), "y")
         y <<= add8(a, b)

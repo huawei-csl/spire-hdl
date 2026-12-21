@@ -30,7 +30,7 @@ from spire.cores.matmul_accumulate.matmul_accumulate_core import (
     MMAcWidths,
 )
 from spire.expr import Expr, Signal
-from spire.component import Component, Netlist
+from spire.component import Component
 
 
 @dataclass

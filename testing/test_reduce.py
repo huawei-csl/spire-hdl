@@ -7,15 +7,15 @@ import random
 import pytest
 
 from spire import Simulator
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.expr import UInt, mux
 from spire.reduce import (argmax_, argmin_, clamp_, max_, min_, prefix_scan,
                           prod_, reduce_tree, sum_)
 from spire.selection_analysis import collect_chain
 
 
-def _netlist(n, w):
-    m = Netlist("R", with_clock=False, with_reset=False)
+def _ir(n, w):
+    m = SpireIR("R", with_clock=False, with_reset=False)
     xs = [m.input(UInt(w), f"x{i}") for i in range(n)]
     return m, xs
 
@@ -28,7 +28,7 @@ def _run(sim, vals):
 
 @pytest.mark.parametrize("n", [1, 2, 3, 5, 16, 20])
 def test_max_min_equivalence(n):
-    m, xs = _netlist(n, 8)
+    m, xs = _ir(n, 8)
     mx = m.output(UInt(8), "mx")
     mn = m.output(UInt(8), "mn")
     mx <<= max_(xs)
@@ -43,7 +43,7 @@ def test_max_min_equivalence(n):
 
 
 def test_max_tree_is_log_depth():
-    m, xs = _netlist(16, 8)
+    m, xs = _ir(16, 8)
     y = m.output(UInt(8), "y")
     y <<= max_(xs)
     pairs, _ = collect_chain(y._driver)
@@ -52,7 +52,7 @@ def test_max_tree_is_log_depth():
 
 @pytest.mark.parametrize("topology", ["tree", "chain", "huffman"])
 def test_sum_equivalence(topology):
-    m, xs = _netlist(16, 8)
+    m, xs = _ir(16, 8)
     y = m.output(UInt(12), "y")  # 16 x 8-bit fits in 12 bits
     y <<= sum_(xs, topology)[0:12]
     sim = Simulator(m)
@@ -64,7 +64,7 @@ def test_sum_equivalence(topology):
 
 
 def test_prod_equivalence():
-    m, xs = _netlist(4, 4)
+    m, xs = _ir(4, 4)
     y = m.output(UInt(16), "y")
     y <<= prod_(xs)
     sim = Simulator(m)
@@ -77,7 +77,7 @@ def test_prod_equivalence():
 
 @pytest.mark.parametrize("n", [1, 2, 5, 8])
 def test_argmax_argmin_leftmost_ties(n):
-    m, xs = _netlist(n, 2)
+    m, xs = _ir(n, 2)
     iw = max(1, (n - 1).bit_length())
     v, i = argmax_(xs)
     _, j = argmin_(xs)
@@ -93,7 +93,7 @@ def test_argmax_argmin_leftmost_ties(n):
 
 
 def test_clamp():
-    m, xs = _netlist(3, 3)
+    m, xs = _ir(3, 3)
     y = m.output(UInt(3), "y")
     y <<= clamp_(xs[0], xs[1], xs[2])
     sim = Simulator(m)
@@ -105,7 +105,7 @@ def test_clamp():
 
 
 def test_reduce_tree_generic_xor():
-    m, xs = _netlist(16, 8)
+    m, xs = _ir(16, 8)
     y = m.output(UInt(8), "y")
     y <<= reduce_tree(lambda a, b: a ^ b, xs)
     sim = Simulator(m)
@@ -118,7 +118,7 @@ def test_reduce_tree_generic_xor():
 
 @pytest.mark.parametrize("topology", ["tree", "chain", "huffman", "matrix"])
 def test_max_min_topologies(topology):
-    m, xs = _netlist(9, 8)  # odd count exercises leftover elements
+    m, xs = _ir(9, 8)  # odd count exercises leftover elements
     m.output(UInt(8), "mx").assign(max_(xs, topology))
     m.output(UInt(8), "mn").assign(min_(xs, topology))
     sim = Simulator(m)
@@ -132,7 +132,7 @@ def test_max_min_topologies(topology):
 
 @pytest.mark.parametrize("topology", ["tree", "chain", "matrix"])
 def test_argmax_topologies_leftmost_ties(topology):
-    m, xs = _netlist(5, 2)
+    m, xs = _ir(5, 2)
     v, i = argmax_(xs, topology)
     m.output(UInt(2), "v").assign(v)
     m.output(UInt(3), "i").assign(i)
@@ -145,7 +145,7 @@ def test_argmax_topologies_leftmost_ties(topology):
 
 def test_huffman_shallower_on_skewed_inputs():
     from spire.reduce import _expr_depth
-    m, xs = _netlist(9, 8)
+    m, xs = _ir(9, 8)
     deep = xs[0]
     for _ in range(8):
         deep = (deep + 1)[0:8]  # artificially deep input cone
@@ -167,7 +167,7 @@ def test_huffman_shallower_on_skewed_inputs():
 @pytest.mark.parametrize("topology", ["sklansky", "brentkung", "koggestone"])
 @pytest.mark.parametrize("n", [1, 5, 8])
 def test_prefix_scan_running_max(topology, n):
-    m, xs = _netlist(n, 8)
+    m, xs = _ir(n, 8)
     for i, o in enumerate(prefix_scan(lambda a, b: mux(a >= b, a, b), xs, topology)):
         m.output(UInt(8), f"y{i}").assign(o)
     sim = Simulator(m)
@@ -183,7 +183,7 @@ def test_prefix_scan_running_max(topology, n):
 def test_prefix_scan_preserves_operand_order(topology):
     # fn(a, b) = b is associative but not commutative: prefix i must equal x_i,
     # so any swapped combine inside a scan variant shows up immediately
-    m, xs = _netlist(6, 4)
+    m, xs = _ir(6, 4)
     for i, o in enumerate(prefix_scan(lambda a, b: b, xs, topology)):
         m.output(UInt(4), f"y{i}").assign(o)
     sim = Simulator(m)

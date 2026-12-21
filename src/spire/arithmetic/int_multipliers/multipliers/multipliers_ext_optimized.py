@@ -23,7 +23,6 @@ from spire.aiger import AigerImporter
 from spire.component import Component, ImportedComponent
 from spire.io_record import IORecord, Input, Output
 from spire.expr import Bool, Concat, Const, Expr, Signal, SInt, UInt, mux, mux_if
-from spire.component import Netlist
 
 from spire.aig.aig_to_aag import aig_file_to_aag_lines
 from spire.aig.aig_yosys import verilog_to_aag_lines_via_yosys, verilog_to_aag_via_yosys
@@ -157,12 +156,12 @@ class OptimizedMultiplier(StageBasedMultiplierBase):
 
     def elaborate(self) -> None:
 
-        m = AigerImporter(self.f_aag_lines(self.aw, self.bw, self.a_encoding, self.b_encoding)).get_spire_netlist()
+        m = AigerImporter(self.f_aag_lines(self.aw, self.bw, self.a_encoding, self.b_encoding)).get_spire_ir()
 
         this_class = self
 
         class LoadedMultiplier(ImportedComponent):
-            # Import shell: logic is reinjected via load_netlist(); no elaborate().
+            # Import shell: logic is reinjected via load_ir(); no elaborate().
             def __init__(self):
                 self.io = IORecord(
                     operand_a_i=Input(UInt(this_class.aw)),
@@ -171,7 +170,7 @@ class OptimizedMultiplier(StageBasedMultiplierBase):
                 )
 
         self.mult = LoadedMultiplier()
-        self.mult.load_netlist(m, group=True)
+        self.mult.load_ir(m, group=True)
 
         # todo: test from_verlog and from_aig_file
 
@@ -431,13 +430,13 @@ def test_multiplier_ext_optimized() -> None:
         fsa_cls=None,
         optim_type="area",
     )
-    mod = c.to_netlist("multiplier_ext_optimized")
+    mod = c.to_ir("multiplier_ext_optimized")
     print(mod)
 
-    module = mod
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    ir = mod
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -453,7 +452,7 @@ def test_multiplier_ext_optimized() -> None:
         y_encoding=to_encoding(signed),
     ).generate()
 
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
 
     # sign magnitude version
 
@@ -472,12 +471,12 @@ def test_multiplier_ext_optimized() -> None:
         ppa_cls=None,
         fsa_cls=None,
     )
-    mod = c.to_netlist("multiplier_ext_optimized_sign_magnitude")
+    mod = c.to_ir("multiplier_ext_optimized_sign_magnitude")
     print(mod)
-    module = mod
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    ir = mod
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -493,7 +492,7 @@ def test_multiplier_ext_optimized() -> None:
         y_encoding=encodings.y,
     ).generate()
 
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
 
     # assembled from 4 bit blocks
 
@@ -508,12 +507,12 @@ def test_multiplier_ext_optimized() -> None:
         ppa_cls=None,
         fsa_cls=None,
     )
-    mod = c.to_netlist("multiplier_ext_optimized_8x8_from_4x4")
+    mod = c.to_ir("multiplier_ext_optimized_8x8_from_4x4")
     print(mod)
-    module = mod
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    ir = mod
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -528,7 +527,7 @@ def test_multiplier_ext_optimized() -> None:
         b_encoding=Encoding.unsigned,
         y_encoding=Encoding.unsigned,
     ).generate()
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
 
     # use a different file
 
@@ -546,13 +545,13 @@ def test_multiplier_ext_optimized() -> None:
         optim_type="area",
     )
 
-    mod = c.to_netlist("multiplier_ext_optimized")
+    mod = c.to_ir("multiplier_ext_optimized")
     print(mod)
 
-    module = mod
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    ir = mod
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -567,7 +566,7 @@ def test_multiplier_ext_optimized() -> None:
         b_encoding=Encoding.unsigned,
         y_encoding=Encoding.unsigned,
     ).generate()
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
     
     n_bits = 16
     signed = False
@@ -583,13 +582,13 @@ def test_multiplier_ext_optimized() -> None:
         optim_type="area",
     )
     
-    mod = c.to_netlist("multiplier_ext_optimized")
+    mod = c.to_ir("multiplier_ext_optimized")
     print(mod)
     
-    module = mod
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    ir = mod
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -604,7 +603,7 @@ def test_multiplier_ext_optimized() -> None:
         b_encoding=Encoding.unsigned,
         y_encoding=Encoding.unsigned,
     ).generate()
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
 
 
 if __name__ == "__main__":

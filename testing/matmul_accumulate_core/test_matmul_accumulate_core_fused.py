@@ -29,16 +29,16 @@ def test_mmac_core_basic_simulation():
     cfg = MMAcFusedCfg(dims=dims, widths=widths, mult_cfg=mult_cfg, encoding=encoding)
 
     core = MatmulAccumulateComponent(cfg)
-    module = core.to_module("matmul_accumulate_core_fused")
+    ir = core.to_ir("matmul_accumulate_core_fused")
     print(f"Output matrix Y has shape: ({dim}, {dim}) with element width {core.io.Y[0, 0].typ.width} bits")
 
     vectors = generate_matmul_vectors(core, encoding=encoding, num_vectors=16)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     failures = run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
     print(f"Simulation complete: {failures} failures")
 
-    yosys_metrics = get_yosys_metrics(module)
+    yosys_metrics = get_yosys_metrics(ir)
     print(f"Yosys metrics: {yosys_metrics}")
 
 
@@ -86,9 +86,9 @@ def test_fused_matmul_ppg_dim_k_sweep(ppg_opt, encoding, signed_io_type, dim_k, 
     cfg = MMAcFusedCfg(dims=dims, widths=widths, mult_cfg=mult_cfg, encoding=encoding)
 
     core = MatmulAccumulateComponent(cfg, signed_io_type=signed_io_type)
-    module = core.to_module(f"mm_{ppg_opt.name}_{encoding.name}_sio{int(signed_io_type)}_k{dim_k}")
+    ir = core.to_ir(f"mm_{ppg_opt.name}_{encoding.name}_sio{int(signed_io_type)}_k{dim_k}")
     vectors = generate_matmul_vectors(core, encoding=encoding, num_vectors=8)
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
 
 

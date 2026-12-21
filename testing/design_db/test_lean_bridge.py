@@ -12,8 +12,8 @@ import pytest
 
 from spire.design_db.lean.bridge import (SEMANTICS_FILE, InterfaceMismatch, LeanExportOptions, ProofCheckError,
                                          TheoremCheck, check_theorems, collect_signed_arith_shapes, default_spec_lean,
-                                         design_modules, interface_to_lean, lake_build, lean_imports, netlist_ports,
-                                         netlist_to_lean, write_lean_project)
+                                         design_modules, interface_to_lean, lake_build, lean_imports, ir_ports,
+                                         ir_to_lean, write_lean_project)
 
 pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
@@ -32,10 +32,10 @@ def candidates():
 def proj(tmp_path_factory):
     """Golden = balanced; Dleft_ proven via the Mmac layer; Dnew_ (swapped multiplier operands) by delta to Dleft_; Dot via Mmac."""
     c = candidates(); d = tmp_path_factory.mktemp('lean')
-    nets = {n: c.CANDIDATES[n]().to_netlist(n) for n in ('BalancedMmac', 'LeftDeepMmac', 'CommutedMulMmac')}
-    ports = netlist_ports(nets['BalancedMmac'])
-    circ = lambda net, ns: netlist_to_lean(net, options=LeanExportOptions(namespace=ns, ports=ports))
-    shapes = {n: collect_signed_arith_shapes(net) for n, net in nets.items()}
+    nets = {n: c.CANDIDATES[n]().to_ir(n) for n in ('BalancedMmac', 'LeftDeepMmac', 'CommutedMulMmac')}
+    ports = ir_ports(nets['BalancedMmac'])
+    circ = lambda ir, ns: ir_to_lean(ir, options=LeanExportOptions(namespace=ns, ports=ports))
+    shapes = {n: collect_signed_arith_shapes(ir) for n, ir in nets.items()}
     lc, lp = design_modules('left'); nc, np_ = design_modules('new')
     files = {
         'Interface.lean': interface_to_lean(ports), 'GoldenCircuit.lean': circ(nets['BalancedMmac'], 'GoldenCircuit'),
@@ -69,17 +69,17 @@ def test_interface_and_circuit_roles(proj):
     assert (proj['dir'] / 'SpireSemantics.lean').read_text() == SEMANTICS_FILE.read_text()
 
 
-def test_shapes_follow_each_netlist(proj):
+def test_shapes_follow_each_ir(proj):
     s = {n: sorted(v) for n, v in {k: collect_signed_arith_shapes(v) for k, v in proj['nets'].items()}.items()}
     assert s['BalancedMmac'] == [('*', 8, 8, 16), ('+', 16, 16, 17), ('+', 17, 17, 18), ('+', 20, 18, 21)]
     assert s['LeftDeepMmac'] == [('*', 8, 8, 16), ('+', 16, 16, 17), ('+', 17, 16, 18), ('+', 18, 16, 19), ('+', 20, 19, 21)]
-    assert s['CommutedMulMmac'] == s['LeftDeepMmac']         # same shapes, different netlist (operands swapped)
+    assert s['CommutedMulMmac'] == s['LeftDeepMmac']         # same shapes, different IR (operands swapped)
 
 
 def test_interface_mismatch_reported_in_python(proj):
     bad = MatmulContract(**{**proj['cand'].CONTRACT.__dict__, 'c_width': 16})
-    with pytest.raises(InterfaceMismatch, match=r'input c_0_0: netlist=\(20, True\) interface=\(16, True\)'):
-        netlist_to_lean(proj['nets']['BalancedMmac'], options=LeanExportOptions(namespace='X', ports=bad.ports()))
+    with pytest.raises(InterfaceMismatch, match=r'input c_0_0: ir=\(20, True\) interface=\(16, True\)'):
+        ir_to_lean(proj['nets']['BalancedMmac'], options=LeanExportOptions(namespace='X', ports=bad.ports()))
 
 
 def test_custom_verilog_component_is_refused():
@@ -91,7 +91,7 @@ def test_custom_verilog_component_is_refused():
         def elaborate(self): self.io.y <<= self.io.a
         def custom_verilog(self): return 'assign y = 8\'d0;'
     with pytest.raises(NotImplementedError, match='custom_verilog'):
-        netlist_to_lean(Odd().to_netlist('odd'), options=LeanExportOptions(namespace='X'))
+        ir_to_lean(Odd().to_ir('odd'), options=LeanExportOptions(namespace='X'))
 
 
 def test_candidates_match_math_in_simulation(proj):
@@ -150,18 +150,18 @@ def test_operator_semantics_match_simulator(tmp_path):
     import random
     from spire.simulator import Simulator
     from lean_matmul_helper import opzoo_component
-    core = opzoo_component(); net = core.to_netlist('zoo')
-    ports = netlist_ports(net)
+    core = opzoo_component(); ir = core.to_ir('zoo')
+    ports = ir_ports(ir)
     ins = {p['name']: p['width'] for p in ports if p['dir'] == 'input'}
     outs = [p['name'] for p in ports if p['dir'] == 'output']; outw = {p['name']: p['width'] for p in ports}
     files = {'Interface.lean': interface_to_lean(ports),
-             'OpZooCircuit.lean': netlist_to_lean(net, options=LeanExportOptions(namespace='OpZooCircuit', ports=ports))}
+             'OpZooCircuit.lean': ir_to_lean(ir, options=LeanExportOptions(namespace='OpZooCircuit', ports=ports))}
     for n, t in files.items(): (tmp_path / n).write_text(t)
     write_lean_project(tmp_path, ['Interface', 'OpZooCircuit'])
     lake_build(tmp_path, 'OpZooCircuit')
     rng = random.Random(7); corners = [0, 1, 0x7F, 0x80, 0xFF]
     vectors = [{n: rng.choice(corners + [rng.randrange(1 << w)]) & ((1 << w) - 1) for n, w in ins.items()} for _ in range(40)]
-    sim = Simulator(net); expected = []
+    sim = Simulator(ir); expected = []
     for vec in vectors:
         for n, v in vec.items(): sim.set(getattr(core.io, n), v)
         sim.eval()
@@ -173,7 +173,7 @@ def test_operator_semantics_match_simulator(tmp_path):
 
 
 def test_flattened_subcomponent_ports_translate(tmp_path):
-    """A component instantiated inside another keeps its IO leaves (kind input/output) in the flattened netlist;
+    """A component instantiated inside another keeps its IO leaves (kind input/output) in the flattened IR;
     the translator treats them as wires — here with an internal input shared by a `let`."""
     import random
     from spire import Component, IORecord, Input, Output, UInt
@@ -195,14 +195,14 @@ def test_flattened_subcomponent_ports_translate(tmp_path):
             inner = Inner(); inner.io.a <<= t; inner.io.b <<= self.io.z
             self.io.y <<= inner.io.y ^ t
 
-    core = Outer(); net = core.to_netlist('outer'); ports = netlist_ports(net)
-    text = netlist_to_lean(net, options=LeanExportOptions(namespace='OuterCircuit', ports=ports))
+    core = Outer(); ir = core.to_ir('outer'); ports = ir_ports(ir)
+    text = ir_to_lean(ir, options=LeanExportOptions(namespace='OuterCircuit', ports=ports))
     assert 'i.a' not in text and 'i.b' not in text          # the inner ports are not interface fields
     (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'OuterCircuit.lean').write_text(text)
     write_lean_project(tmp_path, ['Interface', 'OuterCircuit'])
     lake_build(tmp_path, 'OuterCircuit')
     rng = random.Random(3); vectors = [{'x': rng.randrange(16), 'z': rng.randrange(16)} for _ in range(20)]
-    sim = Simulator(net); expected = []
+    sim = Simulator(ir); expected = []
     for vec in vectors:
         sim.set(core.io.x, vec['x']); sim.set(core.io.z, vec['z']); sim.eval(); expected.append([sim.get(core.io.y)])
     assert _lean_eval(tmp_path, 'OuterCircuit', {'x': 4, 'z': 4}, ['y'], vectors) == expected
@@ -213,7 +213,7 @@ def test_structured_leaves_may_reach_shared_nodes(tmp_path):
     the structured defs are rendered before the prelude names exist, so their leaves are inlined."""
     import random
     from spire.expr import UInt
-    from spire.ir import Netlist
+    from spire.ir import SpireIR
     from spire.simulator import Simulator
     from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
 
@@ -222,20 +222,20 @@ def test_structured_leaves_may_reach_shared_nodes(tmp_path):
         x, c0 = head(c0), tail(c0); y, c0 = head(c0), tail(c0); z, c0 = head(c0), tail(c0)
         return cons(cons(x ^ y ^ z, c0), cons(cons((x & y) | (z & (x ^ y)), head(rest)), tail(rest)))
 
-    net = Netlist('shared_leaves', with_clock=False, with_reset=False)
-    a, b = net.input(UInt(3), 'a'), net.input(UInt(3), 'b')
+    ir = SpireIR('shared_leaves', with_clock=False, with_reset=False)
+    a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     t, u = a ^ b, a & b                                   # used by the leaves and twice by eval: `let`-bound there
     cols = [[t[i] & u[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
     heap = Fold(lambda H, k: apply_at(H, k, compress), IRComposite(cols), [2, 3])
-    p = net.output(UInt(7), 'p'); p <<= (heap[:, 0] + heap[:, 1]) ^ (t + u) ^ (t | u)
-    ports = netlist_ports(net)
-    text = netlist_to_lean(net, options=LeanExportOptions(namespace='SharedCircuit', ports=ports))
+    p = ir.output(UInt(7), 'p'); p <<= (heap[:, 0] + heap[:, 1]) ^ (t + u) ^ (t | u)
+    ports = ir_ports(ir)
+    text = ir_to_lean(ir, options=LeanExportOptions(namespace='SharedCircuit', ports=ports))
     assert '\n  let ' in text                            # eval does share t and u
     (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'SharedCircuit.lean').write_text(text)
     write_lean_project(tmp_path, ['Interface', 'SharedCircuit'])
     lake_build(tmp_path, 'SharedCircuit')
     rng = random.Random(5); vectors = [{'a': rng.randrange(8), 'b': rng.randrange(8)} for _ in range(20)]
-    sim = Simulator(net); expected = []
+    sim = Simulator(ir); expected = []
     for vec in vectors:
         sim.set('a', vec['a']); sim.set('b', vec['b']); sim.eval(); expected.append([sim.get('p')])
     assert _lean_eval(tmp_path, 'SharedCircuit', {'a': 3, 'b': 3}, ['p'], vectors) == expected
@@ -245,11 +245,11 @@ def test_whole_design_bv_decide_proof_is_accepted(tmp_path):
     """A bitwise rewrite proven by SAT on the whole (small) design — allowed; the certificate hangs off `implements`."""
     from lean_matmul_helper import bits_components
     golden, alt = bits_components()
-    gnet, anet = golden.to_netlist('g'), alt.to_netlist('a'); ports = netlist_ports(gnet)
+    gnet, anet = golden.to_ir('g'), alt.to_ir('a'); ports = ir_ports(gnet)
     circ, proof = design_modules('alt')
     files = {'Interface.lean': interface_to_lean(ports), 'Spec.lean': default_spec_lean(),
-             'GoldenCircuit.lean': netlist_to_lean(gnet, options=LeanExportOptions(namespace='GoldenCircuit', ports=ports)),
-             f'{circ}.lean': netlist_to_lean(anet, options=LeanExportOptions(namespace=circ, ports=ports)),
+             'GoldenCircuit.lean': ir_to_lean(gnet, options=LeanExportOptions(namespace='GoldenCircuit', ports=ports)),
+             f'{circ}.lean': ir_to_lean(anet, options=LeanExportOptions(namespace=circ, ports=ports)),
              f'{proof}.lean': f'''import {circ}
 import Spec
 import Std.Tactic
@@ -269,10 +269,10 @@ end {proof}
 
 # --- sequential ------------------------------------------------------------------------------------
 
-def _sim_trace(net, cycles, out_name, mask):
+def _sim_trace(ir, cycles, out_name, mask):
     from spire.simulator import Simulator
-    io = net.component.io
-    sim = Simulator(net); sim.reset(True); sim.deassert_reset(); trace = []
+    io = ir.component.io
+    sim = Simulator(ir); sim.reset(True); sim.deassert_reset(); trace = []
     for c in cycles:
         for n, v in c.items(): sim.set(getattr(io, n), v)
         sim.eval(); trace.append(sim.get(getattr(io, out_name)) & mask); sim.step()
@@ -285,9 +285,9 @@ def seq(tmp_path_factory):
     from lean_matmul_helper import mac_components, machine_proof_lean
     from spire.design_db.lean.bridge import default_spec_lean, is_sequential
     d = tmp_path_factory.mktemp('seq'); nets = {n: c() for n, c in mac_components().items()}
-    ports = netlist_ports(nets['golden'])
+    ports = ir_ports(nets['golden'])
     assert all(is_sequential(n) for n in nets.values()) and {p['name'] for p in ports} == {'a', 'b', 'en', 'clear', 'y'}
-    circ = lambda net, ns: netlist_to_lean(net, options=LeanExportOptions(namespace=ns, ports=ports))
+    circ = lambda ir, ns: ir_to_lean(ir, options=LeanExportOptions(namespace=ns, ports=ports))
     files = {'Interface.lean': interface_to_lean(ports), 'GoldenCircuit.lean': circ(nets['golden'], 'GoldenCircuit'),
              'Spec.lean': default_spec_lean(sequential=True)}
     mods = {n: design_modules(n) for n in ('swap', 'split', 'retimed')}
@@ -378,9 +378,9 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
             acc <<= fit_width(acc + product(x, self.io.b), UInt(7))              # leaves: a register and an input
             self.io.y <<= fit_width(product(acc[0:3], x) + self.io.a, UInt(7))   # leaves: two registers
 
-    net = SeqFold().to_netlist('seq_fold', with_clock=True, with_reset=True)
-    ports = netlist_ports(net)
-    text = netlist_to_lean(net, options=LeanExportOptions(namespace='SeqFold', ports=ports))
+    ir = SeqFold().to_ir('seq_fold', with_clock=True, with_reset=True)
+    ports = ir_ports(ir)
+    text = ir_to_lean(ir, options=LeanExportOptions(namespace='SeqFold', ports=ports))
     folds = re.findall(r'^def (fold\d+) \(s : State\) \(i : Inputs\)', text, re.M)
     assert len(folds) == 2 and all(f'({f} s i)' in text for f in folds)
     assert not re.search(r'^def \w+ \(i : Inputs\)', text, re.M)                  # every def takes the state
@@ -395,7 +395,7 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
                                           f'#eval (SeqFold.machine.trace [{lit}]).map (fun o => o.y.toNat)\n')
     out = subprocess.run([find_lake(), 'env', 'lean', '_Trace.lean'], cwd=tmp_path, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
-    trace = _sim_trace(net, cycles, 'y', 0x7F)
+    trace = _sim_trace(ir, cycles, 'y', 0x7F)
     assert len(set(trace)) > 20 and [int(x) for x in re.findall(r'\d+', out.stdout)] == trace
 
 
@@ -405,12 +405,12 @@ def test_structured_model_is_translated_before_verilog_emission(tmp_path):
     across folds (constant second-row bits), so the gate translates structured designs before emitting."""
     import re
     from spire.design_db.insert import _materialize_any
-    from spire.design_db.lean.bridge import (PRE_NAMESPACE, LeanExportOptions, data_ports, netlist_ports,
-                                             netlist_to_lean, rename_pre_translation)
+    from spire.design_db.lean.bridge import (PRE_NAMESPACE, LeanExportOptions, data_ports, ir_ports,
+                                             ir_to_lean, rename_pre_translation)
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.design_db.lean.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
                                              zip_with)
 
@@ -438,23 +438,23 @@ def level(acc, s):
 
 
 def build():
-    net = Netlist("t", with_clock=False, with_reset=False)
-    a, b, c = net.input(UInt(4), "a"), net.input(UInt(4), "b"), net.input(UInt(4), "c")
+    ir = SpireIR("t", with_clock=False, with_reset=False)
+    a, b, c = ir.input(UInt(4), "a"), ir.input(UInt(4), "b"), ir.input(UInt(4), "c")
     for o in range(2):
         heap = Fold(step, IRComposite([[a[k], b[k], c[k]] for k in range(4)] + [[]]), [0, 1, 2, 3])
         r0, r1 = heap[:, 0], heap[:, 1]
         xs, ys = [r0[k] for k in range(5)], [r1[k] for k in range(5)]
         G = Fold(level, IRComposite([[xs[k] & ys[k], xs[k] ^ ys[k]] for k in range(5)]), [1, 2, 4])
-        y = net.output(UInt(5), f"y{o}")
+        y = ir.output(UInt(5), f"y{o}")
         y <<= IRComposite([xs[0] ^ ys[0]] + [(xs[k] ^ ys[k]) ^ G[k - 1, 0] for k in range(1, 5)])
-    return net
+    return ir
 ''')
     from spire.design_db.keys import normalize
     import runpy
     probe = normalize(runpy.run_path(str(design))["build"]())
-    ports = data_ports(netlist_ports(probe), None)
-    _, _, net = _materialize_any(design, tmp_path, ports)          # a Lean slot: translate, then emit Verilog
-    pre = net._structured_lean
+    ports = data_ports(ir_ports(probe), None)
+    _, _, ir = _materialize_any(design, tmp_path, ports)          # a Lean slot: translate, then emit Verilog
+    pre = ir._structured_lean
     assert PRE_NAMESPACE in pre
     pat = r"\(fold(\d+) i\)\.map \(fun x\d+ => \(x\d+\.getD 1 default\)\)\)\.getD (\d+) default"
     reads = {}
@@ -467,7 +467,7 @@ def build():
     assert all({k for _, k in r} == set(range(5)) for r in reads.values())            # every column
     named = rename_pre_translation(pre, "Dabc_Circuit", "abc")
     assert "namespace Dabc_Circuit" in named and "end Dabc_Circuit" in named and PRE_NAMESPACE not in named
-    late = netlist_to_lean(net, options=LeanExportOptions(namespace="X", source_name="x", ports=ports))
+    late = ir_to_lean(ir, options=LeanExportOptions(namespace="X", source_name="x", ports=ports))
     assert late != pre.replace(PRE_NAMESPACE, "X").replace("'pre'", "'x'")   # emission changed the graph
 
 
@@ -476,7 +476,7 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     prefix DAG that combines node `k // 4` with node `k % 4` and prepends the result, checked against the simulator."""
     import random
     from spire.expr import UInt
-    from spire.ir import Netlist
+    from spire.ir import SpireIR
     from spire.simulator import Simulator
     from spire.design_db.lean.structured import Fold, IRComposite, cons, drop, head, tail
 
@@ -487,20 +487,20 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     def step(acc, k):
         return cons(comb(head(drop(k // 4, acc)), head(drop(k % 4, acc))), acc)
 
-    net = Netlist('two_index', with_clock=False, with_reset=False)
-    a, b = net.input(UInt(3), 'a'), net.input(UInt(3), 'b')
+    ir = SpireIR('two_index', with_clock=False, with_reset=False)
+    a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     gp = IRComposite([[a[i] & b[i], a[i] ^ b[i]] for i in range(3)])
     G = Fold(step, gp, [1 * 4 + 0, 3 * 4 + 0])        # [n10, p0, p1, p2] then [n210, n10, p0, p1, p2]
-    s = net.output(UInt(4), 's')
+    s = ir.output(UInt(4), 's')
     s <<= IRComposite([a[0] ^ b[0], (a[1] ^ b[1]) ^ G[2, 0], (a[2] ^ b[2]) ^ G[1, 0], G[0, 0]])
-    ports = netlist_ports(net)
-    text = netlist_to_lean(net, options=LeanExportOptions(namespace='TwoIndex', ports=ports))
+    ports = ir_ports(ir)
+    text = ir_to_lean(ir, options=LeanExportOptions(namespace='TwoIndex', ports=ports))
     assert '(k / 4)' in text and '(k % 4)' in text
     (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'TwoIndex.lean').write_text(text)
     write_lean_project(tmp_path, ['Interface', 'TwoIndex'])
     lake_build(tmp_path, 'TwoIndex')
     rng = random.Random(7); vectors = [{'a': rng.randrange(8), 'b': rng.randrange(8)} for _ in range(20)]
-    sim = Simulator(net); expected = []
+    sim = Simulator(ir); expected = []
     for vec in vectors:
         sim.set('a', vec['a']); sim.set('b', vec['b']); sim.eval(); expected.append([sim.get('s')])
         assert sim.get('s') == vec['a'] + vec['b']

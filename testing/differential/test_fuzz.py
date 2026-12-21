@@ -59,9 +59,9 @@ def test_aiger_mux_selector_multibit():
 
     from spire.expr import UInt, mux
 
-    from .harness import diff_sim_vs_aiger, fresh_netlist
+    from .harness import diff_sim_vs_aiger, fresh_ir
 
-    m = fresh_netlist("mux_sel3")
+    m = fresh_ir("mux_sel3")
     s = m.input(UInt(3), "s")
     c = m.input(UInt(4), "c")
     d = m.input(UInt(4), "d")

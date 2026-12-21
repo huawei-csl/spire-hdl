@@ -33,7 +33,7 @@ from spire.composite.record import Record
 # ---------------------------------------------------------------------------
 
 def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
-    """Wraps a FIFOPrimitive in a parent Component so it sits as the top of a Netlist."""
+    """Wraps a FIFOPrimitive in a parent Component so it sits as the top of a SpireIR."""
     count_w = (depth - 1).bit_length() + 1
 
     class TopFifo(Component):
@@ -69,7 +69,7 @@ def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
             self.io.count <<= fifo.io.count
 
     reset_shared_cache()
-    return TopFifo().to_module(name="fifotop", with_clock=True, with_reset=True)
+    return TopFifo().to_ir(name="fifotop", with_clock=True, with_reset=True)
 
 
 # ---------------------------------------------------------------------------
@@ -268,7 +268,7 @@ def test_sim_composite_elem_type_fifo():
             self.io.dout_valid <<= out_bus.valid
 
     reset_shared_cache()
-    m = TopAggFifo().to_module(name="aggfifo", with_clock=True, with_reset=True)
+    m = TopAggFifo().to_ir(name="aggfifo", with_clock=True, with_reset=True)
     # Sanity: storage width matches the packed composite.
     v = m.to_verilog()
     assert "reg [8:0] bfifo__mem[0:3];" in v

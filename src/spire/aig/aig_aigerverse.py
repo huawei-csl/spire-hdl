@@ -1,6 +1,6 @@
 # aag_loader.py
 # Minimal AIGER-ASCII (.aag) reader → builds graph via create_pi/create_po/create_and/create_buf.
-# Latches are built when the adapter provides latch()/latch_next() (e.g. the Spire netlist adapter);
+# Latches are built when the adapter provides latch()/latch_next() (e.g. the Spire IR adapter);
 # adapters without them (the aigverse Aig adapter) keep rejecting sequential AAGs.
 
 from __future__ import annotations

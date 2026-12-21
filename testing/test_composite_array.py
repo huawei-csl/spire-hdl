@@ -10,7 +10,7 @@ from spire.expr import (
     reset_shared_cache,
 )
 from spire.composite.array import Array
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from testing.test_composite_register_and_array import DummyAgg
 
@@ -183,7 +183,7 @@ def sim_test_composite_array():
     # ---------------------------------------------
     # Build module
     # ---------------------------------------------
-    m = Netlist("AggArrayDemo", with_clock=False, with_reset=False)
+    m = SpireIR("AggArrayDemo", with_clock=False, with_reset=False)
 
     a0 = m.input(UInt(4), "a0")
     a1 = m.input(UInt(4), "a1")

@@ -12,7 +12,7 @@ import pytest
 
 from spire.expr import Bool, SInt, UInt, cat, flat_emit, mux
 
-from .harness import diff_sim_vs_verilog, format_mismatches, fresh_netlist, sweep
+from .harness import diff_sim_vs_verilog, format_mismatches, fresh_ir, sweep
 
 def shape_sub_plus(m):  # (a - b) + c, unsigned: inner sub must wrap at 5 bits
     a, b, c = m.input(UInt(4), "a"), m.input(UInt(4), "b"), m.input(UInt(8), "c")
@@ -157,11 +157,11 @@ def _params():
 def test_nested_shape(build, flat):
     if flat:
         with flat_emit():
-            m = fresh_netlist(build.__name__)
+            m = fresh_ir(build.__name__)
             inputs, vectors = build(m)
             bad, text = diff_sim_vs_verilog(m, inputs, vectors)
     else:
-        m = fresh_netlist(build.__name__)
+        m = fresh_ir(build.__name__)
         inputs, vectors = build(m)
         bad, text = diff_sim_vs_verilog(m, inputs, vectors)
     assert not bad, f"{build.__name__}\n{format_mismatches(bad, inputs)}\n{text}"

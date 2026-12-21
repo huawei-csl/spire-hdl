@@ -42,12 +42,12 @@ class MacDemo(Component):
 
 ## Driving the Spire simulator
 
-`Simulator` accepts a `Component` directly (combinational designs) or a netlist when you
+`Simulator` accepts a `Component` directly (combinational designs) or a `SpireIR` object when you
 want the framework clock and reset:
 
 ```python
-net = MacDemo().to_netlist("mac")
-sim = Simulator(net)
+ir = MacDemo().to_ir("mac")
+sim = Simulator(ir)
 
 sim.reset()                    # assert rst: registers take their init values
 sim.deassert_reset()
@@ -79,7 +79,7 @@ sim.peek_outputs()             # {'prod': ..., 'acc': ...} in one call
 sim.peek_inputs()              # the currently applied inputs
 
 # peek() also takes expression objects, so ad-hoc probes need no design change:
-mac = net.component
+mac = ir.component
 sim.peek(mac.io.a + mac.io.b)  # evaluate an expression that is not part of the design
 ```
 
@@ -104,8 +104,8 @@ tools are involved:
 ```python
 from spire.various.vcd_writer import write_vcd
 
-net = MacDemo().to_netlist("mac")
-sim = Simulator(net)
+ir = MacDemo().to_ir("mac")
+sim = Simulator(ir)
 sim.trace_enabled = True       # snapshot all traced expressions at every eval()/step()
 
 sim.reset()
@@ -140,8 +140,8 @@ compares each output against what the Spire simulator produced:
 ```python
 from spire.verilog_testbench import TestbenchGenSimulator
 
-net = MacDemo().to_netlist("mac")
-tb = TestbenchGenSimulator(net)
+ir = MacDemo().to_ir("mac")
+tb = TestbenchGenSimulator(ir)
 
 tb.reset()
 tb.deassert_reset()
@@ -149,7 +149,7 @@ for av, bv in [(3, 5), (2, 2), (15, 15)]:
     tb.set("a", av).set("b", bv).eval()
     tb.step()
 
-net.to_verilog_file("mac.v")                            # the DUT
+ir.to_verilog_file("mac.v")                            # the DUT
 tb.to_testbench_file("mac_tb.v", tb_module_name="mac_tb")   # the recorded run as a testbench
 ```
 

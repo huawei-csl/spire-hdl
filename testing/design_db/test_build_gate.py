@@ -111,7 +111,7 @@ def test_model_variant_verifies_the_same_impl_design(db):
     with build_context(variant="model", verify=True, db=db):
         model = Mul4()
     assert model.design_db.design_id == impl.design_db.design_id and model.design_db.deduped is True
-    assert model.to_netlist().variant == "model" and " * " in model.to_verilog("m")
+    assert model.to_ir().variant == "model" and " * " in model.to_verilog("m")
 
 
 def test_wrong_elaborate_is_rejected_and_nothing_is_admitted(db):

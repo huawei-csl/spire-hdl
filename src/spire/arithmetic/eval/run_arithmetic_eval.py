@@ -128,11 +128,11 @@ def _pareto_filter(rows: list[dict]) -> list[dict]:
     return result
 
 
-def _yosys_metrics(module) -> dict:
+def _yosys_metrics(ir) -> dict:
     """Run BOTH the lite (`abc -fast`) and heavy (`synth; clean -purge`) yosys
     pipelines on the same emitted Verilog and return both transistor counts.
     """
-    verilog_lines = module.to_verilog().splitlines()
+    verilog_lines = ir.to_verilog().splitlines()
     metrics = extract_yosys_metrics_from_verilog(verilog_lines)
     try:
         heavy = extract_yosys_heavy_metrics_from_verilog(verilog_lines)
@@ -155,9 +155,9 @@ def eval_adder(fsa_opt: FSAOption, a_w: int, b_w: int, signed: bool,
         a_w=a_w, b_w=b_w, signed_a=signed, signed_b=signed,
         optim_type=optim_type, fsa_cls=fsa_opt.value, full_output_bit=True,
     )
-    module = adder.to_netlist(f"adder_{fsa_opt.name}_{a_w}x{b_w}_{optim_type}")
-    ym = _yosys_metrics(module)
-    aig = get_aig_stats(module)
+    ir = adder.to_ir(f"adder_{fsa_opt.name}_{a_w}x{b_w}_{optim_type}")
+    ym = _yosys_metrics(ir)
+    aig = get_aig_stats(ir)
     return {
         "op": "add", "a_w": a_w, "b_w": b_w, "signed": "signed" if signed else "unsigned",
         "fsa_opt": fsa_opt.name, "ppg_opt": "", "ppa_opt": "", "optim_type": optim_type,
@@ -174,9 +174,9 @@ def eval_subtractor(fsa_opt: FSAOption, a_w: int, b_w: int, signed: bool,
         a_w=a_w, b_w=b_w, signed_a=signed, signed_b=signed,
         optim_type=optim_type, fsa_cls=fsa_opt.value, full_output_bit=True,
     )
-    module = sub.to_netlist(f"sub_{fsa_opt.name}_{a_w}x{b_w}_{optim_type}")
-    ym = _yosys_metrics(module)
-    aig = get_aig_stats(module)
+    ir = sub.to_ir(f"sub_{fsa_opt.name}_{a_w}x{b_w}_{optim_type}")
+    ym = _yosys_metrics(ir)
+    aig = get_aig_stats(ir)
     return {
         "op": "sub", "a_w": a_w, "b_w": b_w, "signed": "signed" if signed else "unsigned",
         "fsa_opt": fsa_opt.name, "ppg_opt": "", "ppa_opt": "", "optim_type": optim_type,
@@ -196,11 +196,11 @@ def eval_multiplier(
         ppg_cls=ppg_opt.value, ppa_cls=ppa_opt.value,
         fsa_cls=fsa_opt.value, optim_type=optim_type,
     )
-    module = multiplier.to_netlist(
+    ir = multiplier.to_ir(
         f"mul_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{a_w}x{b_w}_{encoding.name}_{optim_type}"
     )
-    ym = _yosys_metrics(module)
-    aig = get_aig_stats(module)
+    ym = _yosys_metrics(ir)
+    aig = get_aig_stats(ir)
     return {
         "op": "mul", "a_w": a_w, "b_w": b_w,
         "signed": "signed" if is_signed(encoding) else "unsigned",
@@ -284,11 +284,11 @@ def eval_mac(
         ppg_opt=ppg_opt, ppa_opt=ppa_opt, fsa_opt=fsa_opt,
         encoding=encoding, optim_type=optim_type, use_operator=False,
     ))
-    module = fused.to_netlist(
+    ir = fused.to_ir(
         f"mac_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_c{c_bits}_{encoding.name}_{optim_type}"
     )
-    ym = _yosys_metrics(module)
-    aig = get_aig_stats(module)
+    ym = _yosys_metrics(ir)
+    aig = get_aig_stats(ir)
     return {
         "op": "mac", "a_w": n_bits, "b_w": n_bits, "signed": "signed" if is_signed(encoding) else "unsigned",
         "fsa_opt": fsa_opt.name, "ppg_opt": ppg_opt.name, "ppa_opt": ppa_opt.name,
@@ -337,7 +337,7 @@ def eval_mia(
     `lookup_best_mia_config(N, width, signed, …)` snaps to the nearest `N`.
     """
     reset_shared_cache()
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.expr import UInt, SInt
     from spire.arithmetic.int_multipliers.stages.ppa_fsa_util import (
         OutputConfig, compressor_sum, compressor_sum_columns, sign_extension_columns,
@@ -351,7 +351,7 @@ def eval_mia(
     extra = max(1, (n_inputs - 1).bit_length())
     out_w = n_bits + extra
 
-    m = Netlist(
+    m = SpireIR(
         f"mia{n_inputs}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}",
         with_clock=False, with_reset=False,
     )
@@ -422,8 +422,8 @@ def eval_inner_product(
         optim_type=optim_type,
     )
 
-    from spire.component import Netlist
-    m = Netlist(f"dot{n_terms}_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}",
+    from spire.ir import SpireIR
+    m = SpireIR(f"dot{n_terms}_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}",
                with_clock=False, with_reset=False)
     vec_a = [m.input(io_type(n_bits), f"a{i}") for i in range(n_terms)]
     vec_b = [m.input(io_type(n_bits), f"b{i}") for i in range(n_terms)]

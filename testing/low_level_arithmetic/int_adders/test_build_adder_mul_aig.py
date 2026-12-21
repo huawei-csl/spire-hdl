@@ -248,7 +248,7 @@ def test_build_adder_spire_and_aig(use_operator: bool, enc: Encoding):
     signed = enc == Encoding.twos_complement
     cfg = _adder_cfg(use_operator, enc)
     comp = _make_adder_component(cfg, signed)
-    module = comp.to_module(
+    ir = comp.to_ir(
         f"Add_{'op' if use_operator else 'struct'}_{enc.name}",
         with_clock=True, with_reset=True,
     )
@@ -256,10 +256,10 @@ def test_build_adder_spire_and_aig(use_operator: bool, enc: Encoding):
 
     # Spire-level simulation (already well-covered by the existing suite,
     # but we keep it here so a failure tells you *which* path broke).
-    run_vectors(module, vecs, use_signed=False)
+    run_vectors(ir, vecs, use_signed=False)
 
     # AIG round-trip — the path that flows into sim_and_switch_count.
-    m_aig = refactor_module_to_aig(module)
+    m_aig = refactor_module_to_aig(ir)
     run_vectors(m_aig, vecs, use_signed=False)
 
 
@@ -271,14 +271,14 @@ def test_build_multiplier_spire_and_aig(use_operator: bool, enc: Encoding):
     signed = enc == Encoding.twos_complement
     cfg = _mult_cfg(use_operator, enc)
     comp = _make_multiplier_component(cfg, signed)
-    module = comp.to_module(
+    ir = comp.to_ir(
         f"Mul_{'op' if use_operator else 'struct'}_{enc.name}",
         with_clock=True, with_reset=True,
     )
     vecs = _mul_vectors(signed)
 
-    run_vectors(module, vecs, use_signed=False)
-    m_aig = refactor_module_to_aig(module)
+    run_vectors(ir, vecs, use_signed=False)
+    m_aig = refactor_module_to_aig(ir)
     run_vectors(m_aig, vecs, use_signed=False)
 
 
@@ -300,7 +300,7 @@ def test_signed_add_sext_in_aig():
     reset_shared_cache()
     cfg = AdderConfig(use_operator=True, encoding=Encoding.twos_complement, optim_type="area")
     comp = _make_adder_component(cfg, signed=True)
-    module = comp.to_module("SignedAddSext", with_clock=True, with_reset=True)
+    ir = comp.to_ir("SignedAddSext", with_clock=True, with_reset=True)
 
     witnesses = [
         (-1, 1, 0),       # the smoking gun: bit 8 must be 0, not 1
@@ -315,7 +315,7 @@ def test_signed_add_sext_in_aig():
     ]
 
     # AIG path is where the bug lived — this is the must-pass assertion.
-    m_aig = refactor_module_to_aig(module)
+    m_aig = refactor_module_to_aig(ir)
     run_vectors(m_aig, vecs, use_signed=False)
 
 
@@ -337,7 +337,7 @@ def test_signed_sub_sext_in_aig():
             pass
 
     comp = SubWrap()
-    module = comp.to_module("SignedSubSext", with_clock=True, with_reset=True)
+    ir = comp.to_ir("SignedSubSext", with_clock=True, with_reset=True)
 
     witnesses = [
         (1, -1, 2),        # 1 - (-1) = 2, but both sign bits need extension
@@ -351,7 +351,7 @@ def test_signed_sub_sext_in_aig():
         for a, b, y in witnesses
     ]
 
-    m_aig = refactor_module_to_aig(module)
+    m_aig = refactor_module_to_aig(ir)
     run_vectors(m_aig, vecs, use_signed=False)
 
 

@@ -56,7 +56,7 @@ Mult8().to_verilog_file("design.v", name="mult8")
 
 ## Sequential logic (clock / reset)
 
-Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_verilog_file`, `to_netlist`,
+Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_verilog_file`, `to_ir`,
 ...) adds the `clk`/`rst` inputs by itself whenever the design contains registers or clocked memories.
 Override with `with_clock=`/`with_reset=` only when needed, e.g. `with_reset=False` for no async reset:
 
@@ -95,6 +95,8 @@ vd = pipeline(vec, 2)                   # Array/record/FixedPoint → same shape
 
 Each call builds its own delay line (registers are state, so nothing is shared between calls);
 pass `init=` for a reset value on every stage, or `name=` to choose the stage prefix.
+Use `reset=False` to omit reset logic from every stage. Omit `init` in that case.
+The stages still capture enabled inputs during reset.
 
 ## Hierarchical designs
 

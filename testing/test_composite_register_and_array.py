@@ -11,7 +11,7 @@ from spire.expr import (
     reset_shared_cache,
 )
 from spire.composite.fixed_point import FixedPoint, FixedPointType
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator  # your HDLComposite fixed-point type
 
 
@@ -184,7 +184,7 @@ def sim_test_composite_register():
     # ---------------------------------------------
     # Build module
     # ---------------------------------------------
-    m = Netlist("AggRegDemo", with_clock=True, with_reset=False)
+    m = SpireIR("AggRegDemo", with_clock=True, with_reset=False)
 
     x = m.input(UInt(8), "x")  # 8-bit unsigned input
 

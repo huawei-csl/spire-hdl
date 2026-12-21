@@ -10,7 +10,7 @@ import pytest
 
 from spire import Bool, Component, IORecord, Input, Output, Register, Simulator, UInt
 from spire.aiger import AigerExporter
-from spire.design_db.lean.bridge import LeanExportOptions, has_no_reset, netlist_to_lean, quantify_no_reset
+from spire.design_db.lean.bridge import LeanExportOptions, has_no_reset, ir_to_lean, quantify_no_reset
 from spire.design_db.verify_lean import golden_lean_capture
 from spire.expr import mux
 
@@ -30,7 +30,7 @@ class Hold(Component):
 
 
 def hold():
-    return Hold().to_netlist("hold", with_clock=True, with_reset=True)
+    return Hold().to_ir("hold", with_clock=True, with_reset=True)
 
 
 def test_a_register_without_reset_takes_no_init():
@@ -59,8 +59,8 @@ def test_simulator_random_start_untouched_by_reset_loads_while_reset_held():
     assert a.get("cnt") == 1 and a.get("data") == 77                                   # the flop still loads
 
 
-def latch_lines(netlist) -> list:
-    aag = AigerExporter(netlist).get_aag()
+def latch_lines(ir) -> list:
+    aag = AigerExporter(ir).get_aag()
     _, _, n_in, n_latch, _, _ = aag[0].split()
     return aag[1 + int(n_in):1 + int(n_in) + int(n_latch)]
 
@@ -73,7 +73,7 @@ def test_aiger_writes_uninitialized_latches_without_the_reset_mux():
 
 
 def test_lean_start_state_takes_the_registers_without_reset():
-    text = netlist_to_lean(hold(), options=LeanExportOptions(namespace="C"))
+    text = ir_to_lean(hold(), options=LeanExportOptions(namespace="C"))
     assert "structure Unreset where\n  data : BitVec 40" in text
     assert "def initFrom (u : Unreset) : State :=\n  {\n    cnt := BitVec.ofNat 4 1,\n    data := u.data\n  }" in text
     assert "def machineFrom (u : Unreset) : Machine Inputs Outputs State := ⟨initFrom u, next, out⟩" in text
@@ -96,10 +96,10 @@ def test_without_the_flag_nothing_changes():
             cnt = Register(UInt(4), init=1, name="cnt")
             cnt <<= cnt + 1
             self.io.q <<= cnt
-    n = Count().to_netlist("count", with_clock=True, with_reset=True)
+    n = Count().to_ir("count", with_clock=True, with_reset=True)
     assert not has_no_reset(n) and "SPIRE_RANDOM_INIT" not in n.to_verilog()
     assert "def machine : Machine Inputs Outputs State := ⟨init, next, out⟩" in \
-        netlist_to_lean(n, options=LeanExportOptions(namespace="C"))
+        ir_to_lean(n, options=LeanExportOptions(namespace="C"))
     assert [len(l.split()) for l in latch_lines(n)] == [2] * 4
 
 

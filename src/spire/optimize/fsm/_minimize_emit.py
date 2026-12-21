@@ -46,7 +46,7 @@ from spire.optimize.fsm._walker import find_state_consts
 
 if TYPE_CHECKING:
     from spire.expr import Expr, Signal
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.state import State
 
 
@@ -66,15 +66,15 @@ def _require_sympy():
 # ---------------------------------------------------------------------------
 # Discovery: state register + FSM outputs
 # ---------------------------------------------------------------------------
-def find_state_register(module: "Netlist", state_cls: "type[State]") -> "Signal":
+def find_state_register(ir: "SpireIR", state_cls: "type[State]") -> "Signal":
     """Return the single ``reg`` whose value holds ``state_cls`` states.
 
     A register qualifies if its ``_init`` is a Const of this state class, or its
     driver references state Consts of this class. Raises if zero or >1 match.
     """
-    module.collect_signals()
+    ir.collect_signals()
     cands: List["Signal"] = []
-    for s in module._signals:
+    for s in ir._signals:
         if s.kind != "reg":
             continue
         init = getattr(s, "_init", None)
@@ -100,19 +100,19 @@ def find_state_register(module: "Netlist", state_cls: "type[State]") -> "Signal"
 
 
 def find_fsm_outputs(
-    module: "Netlist", state_reg: "Signal", state_cls: "type[State]",
+    ir: "SpireIR", state_reg: "Signal", state_cls: "type[State]",
 ) -> List["Signal"]:
-    """Netlist outputs whose driver depends on ``state_reg`` (and only on the
+    """SpireIR outputs whose driver depends on ``state_reg`` (and only on the
     state register + module inputs). Outputs that depend on *other* registers
     are skipped — we only rewrite logic we can fully recover from the
     (state × input) enumeration.
     """
     from spire.optimize.fsm._walker import find_input_signals
-    module.collect_signals()
-    inputs_ok = {id(s) for s in module._signals if s.kind == "input"}
+    ir.collect_signals()
+    inputs_ok = {id(s) for s in ir._signals if s.kind == "input"}
     inputs_ok.add(id(state_reg))
     outs: List["Signal"] = []
-    for s in module._signals:
+    for s in ir._signals:
         if s.kind != "output" or s._driver is None:
             continue
         # support = non-state signal leaves of the driver, plus whether it uses the state reg
@@ -234,7 +234,7 @@ class MinimizedFSM:
 
 
 def minimize_fsm_logic(
-    module: "Netlist",
+    ir: "SpireIR",
     state_cls: "type[State]",
     *,
     state_reg: Optional["Signal"] = None,
@@ -243,16 +243,16 @@ def minimize_fsm_logic(
 ) -> MinimizedFSM:
     """Recover the FSM tables and minimise each next-state bit + output bit.
 
-    Does **not** mutate the module — returns a :class:`MinimizedFSM` the caller
+    Does **not** mutate the IR — returns a :class:`MinimizedFSM` the caller
     materialises (rewrite in place, or build a combinational cone).
     """
     _require_sympy()
     from sympy import symbols
 
     if state_reg is None:
-        state_reg = find_state_register(module, state_cls)
+        state_reg = find_state_register(ir, state_cls)
     if outputs is None:
-        outputs = find_fsm_outputs(module, state_reg, state_cls)
+        outputs = find_fsm_outputs(ir, state_reg, state_cls)
     outputs = list(outputs)
 
     table = extract_transition_table(state_reg, state_cls, outputs=outputs)
@@ -300,7 +300,7 @@ def minimize_fsm_logic(
 
 
 # ---------------------------------------------------------------------------
-# Materialise: rewrite the live module in place
+# Materialise: rewrite the live IR in place
 # ---------------------------------------------------------------------------
 def _concat_bits(bit_exprs: List["Expr"]) -> "Expr":
     """Concat 1-bit exprs (LSB first) into a wider value."""
@@ -311,7 +311,7 @@ def _concat_bits(bit_exprs: List["Expr"]) -> "Expr":
 
 
 def minimize_and_rewrite(
-    module: "Netlist",
+    ir: "SpireIR",
     state_cls: "type[State]",
     *,
     state_reg: Optional["Signal"] = None,
@@ -323,7 +323,7 @@ def minimize_and_rewrite(
     """
     from spire.expr import flat_emit
 
-    mf = minimize_fsm_logic(module, state_cls, state_reg=state_reg,
+    mf = minimize_fsm_logic(ir, state_cls, state_reg=state_reg,
                             outputs=outputs, dont_cares=dont_cares)
     sreg = mf.state_reg
 
@@ -355,23 +355,23 @@ def minimize_and_rewrite(
 # Combinational cone (for the PDK-free adp_proxy cost objective)
 # ---------------------------------------------------------------------------
 def build_comb_cone(
-    module: "Netlist",
+    ir: "SpireIR",
     state_cls: "type[State]",
     *,
     dont_cares: bool = False,
-) -> "Netlist":
-    """Build a fresh **combinational** Netlist: the FSM's next-state + output
+) -> "SpireIR":
+    """Build a fresh **combinational** SpireIR: the FSM's next-state + output
     logic with the state register turned into an input port. This is exactly
     the logic the encoding affects, and being combinational it can be measured
     by aigverse (the sequential design cannot — the AIG reader rejects latches).
     """
     from spire.expr import UInt, flat_emit
-    from spire.component import Netlist
+    from spire.ir import SpireIR
 
-    mf = minimize_fsm_logic(module, state_cls, dont_cares=dont_cares)
+    mf = minimize_fsm_logic(ir, state_cls, dont_cares=dont_cares)
     w = mf.state_reg.typ.width
 
-    cone = Netlist(f"{module.name}__cone", with_clock=False, with_reset=False)
+    cone = SpireIR(f"{ir.name}__cone", with_clock=False, with_reset=False)
     state_in = cone.input(UInt(w), "state")
     in_ports = [cone.input(s.typ, s.name) for s in mf.input_signals]
 

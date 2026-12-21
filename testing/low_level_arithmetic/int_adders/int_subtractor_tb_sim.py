@@ -25,7 +25,7 @@ def int_subtractor_tb_sim():
             fsa_cls=fsa_cls,
             full_output_bit=full_output_bit,
         )
-        module = sub.to_module(f"Subtractor{n_bits}_{fsa_name}", with_clock=True, with_reset=True)
+        ir = sub.to_ir(f"Subtractor{n_bits}_{fsa_name}", with_clock=True, with_reset=True)
 
         vecs = SubtractorTestVectors(
             a_w=n_bits,
@@ -38,7 +38,7 @@ def int_subtractor_tb_sim():
             y_encoding=enc,
         ).generate()
 
-        sim = Simulator(module)
+        sim = Simulator(ir)
         run_vectors_on_simulator(sim, vecs, use_signed=False, print_on_pass=True, with_clk=False, test_name=f"Subtractor Test ({fsa_name})")
 
 
