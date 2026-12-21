@@ -35,7 +35,7 @@ Every composite exposes:
 - `@= rhs` — *element-wise* assignment: drive each leaf from the matching rhs leaf.
 - `get_wire_clone()` creates fresh wires from the descriptor and preserves hardware
   names. Numeric formats and arithmetic settings travel with the descriptor.
-  [Instance attributes stay local](README_type_system.md#metadata-on-custom-composites).
+  The clone omits instance attributes such as debug labels.
   For a register, clone its structured `.value` view.
 - `pipeline(value, cycles)` — see [Delaying a composite](#delaying-a-composite).
 

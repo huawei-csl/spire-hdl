@@ -123,60 +123,18 @@ All descriptors expose a packed `width`. Composite descriptors also describe the
 storage word through `to_hdl_type()`. Built-in descriptors are immutable, so values
 can share the same layout and still have independent signals and drivers.
 
-## Where a value keeps its type
+## Reuse a layout with `.typ`
 
-`HDLValue` stores the descriptor and reads `width` directly from `self.typ.width`.
-This works for expressions and composites without traversing any leaves.
-Scalar and composite values expose a read-only `.typ`. In custom `Expr`
-constructors, replace `self.typ = typ` with `super().__init__(typ)`.
-
-A named record shares its class layout.
-An anonymous record or array keeps the descriptor passed to its constructor.
-For a numeric value or composite register, `value.bits.typ` describes the packed
-word. For fixed-point and floating-point values, `value.typ` describes the numeric format.
+Every hardware value has a read-only `.typ` property. Pass it to `Wire` to
+create a value with the same layout and its own signals. Here, `scratch`
+has all the fields and methods of `Packet` and starts undriven.
 
 ```python
-from spire import FixedPointType, RecordType, Register
-
-rx = Input(Packet)
-assert rx.typ is Packet.type()
-assert rx.header.typ is Header.type()
-assert rx.samples.typ is Packet.samples
-
-layout = RecordType(tag=UInt(4), amount=FixedPointType(12, 4))
-word = Wire(layout)
-assert word.typ is layout
-assert word.amount.typ.width_frac == 4
-assert word.amount.bits.typ == SInt(12)
-held = Register(word.typ)
-assert held.typ is held.value.typ is layout
-assert held.bits.typ == UInt(16)
+scratch = Wire(io.rx.typ)
+assert scratch.typ is Packet.type()
+assert scratch.width == 16
+assert scratch.header.tag is not io.rx.header.tag
 ```
-
-Field order and child types come from the composite descriptor. A register can
-allocate its packed word from the descriptor even when the source contains expressions.
-
-```python
-from spire import pipeline
-from spire.composite.array import Array
-from spire.composite.record import CompositeRecord
-from spire.expr import Const
-
-copy = Wire(rx.typ)
-assert isinstance(copy, Packet) and copy.header.tag is not rx.header.tag
-assert copy.is_last() is copy.header.last
-counts = Array([Const(n, UInt(3)) for n in (1, 2, 7)])
-group = CompositeRecord(packet=rx, counts=counts)
-assert group.typ.fields["counts"] == ArrayType(UInt(3), 3)
-assert group.width == 25
-assert pipeline(group).typ is group.typ
-```
-
-`CompositeRecord` groups existing hardware and preserves its names. `IORecord`
-assigns hierarchical port names. A group infers its fields once, so attaching a
-debug signal later leaves its layout unchanged. Replacing a declared field requires
-the same descriptor, including field order and the value class. Directions belong
-to the leaves. Use `get_wire_clone()` when you also want the original names.
 
 ### Arrays and numeric formats
 
@@ -185,11 +143,10 @@ An [array](README_composite_types.md#array) and its descriptor both expose
 The last index varies fastest, so `packets[0, 1]` follows `packets[0, 0]`
 in the packed word.
 
-[`Numeric[Format]`](../src/spire/composite/base.py) shares the packed signal,
-assignment and port naming code for `FixedPoint` and `FloatingPoint`.
-The type parameter keeps `.typ` precise. For example, `FixedPoint` inherits
-from `Numeric[FixedPointType]`, so a type checker can follow `x.typ.width_frac`.
-Each subclass implements its own arithmetic.
+For fixed-point and floating-point values, `x.typ` describes the numeric format
+and `x.bits.typ` describes the packed word. For example, if
+`x = Wire(FixedPointType(12, 4))`, then `x.typ.width_frac` is `4` and
+`x.bits.typ` is `SInt(12)`.
 
 [`FloatingPointType`](../src/spire/composite/floating_point.py) carries the numeric
 format and optional adder and multiplier settings. Rebuilt views share these
@@ -306,74 +263,6 @@ port.rdata <<= memory.io.read_data
   types and expose packed words. The example shows the data connections only.
   In an actual design also connect the address, enables and any handshake signals.
 
-### Migrating existing code
-
-| Previous use | How to express it now |
-|---|---|
-| `BitSerializable` | Import `HDLValue` from `spire`. Direct subclasses provide a descriptor via `super().__init__(typ)` and implement `to_list()` |
-| `BitSerializableLike` | Import `HDLValueLike` from `spire.hdl_traits` |
-| Mixed widths or signedness in an array | Convert to one element type or use a record with distinct fields |
-| Rows of different lengths | Use a record of rows for packed hardware or a Python list for elaboration |
-| `Array([1, 2, 7])` | `Array([Const(n, UInt(3)) for n in (1, 2, 7)])` |
-| `CompositeRegister.like(value)` | `Register(value.typ)` |
-| `number.ftype` | `number.typ` |
-| `Packet.type(samples=...)` | Redeclare `samples` in a subclass of `Packet` |
-| Rebinding a field to change the layout | Construct a new record or array |
-| Grouping existing values to assign port names | Use `IORecord` at the interface boundary |
-| Testing `value.typ is None` | Read `value.typ` directly. Invalid groups fail during construction |
-
-### Metadata on custom composites
-
-Rebuilding a `CompositeRecord` or `Array` from its layout restores the class and
-hardware fields. It skips the subclass constructor. Python attributes such as
-debug labels stay local to the original instance and have no effect on type
-equality. Derive properties from the hardware when possible.
-
-```python
-class Samples(CompositeRecord):
-    def __init__(self, lanes):
-        super().__init__(data=Wire(ArrayType(SInt(6), lanes)))
-
-    @property
-    def lanes(self):
-        return len(self.data)
-
-samples = Samples(4)
-assert Register(samples.typ).value.lanes == 4
-assert pipeline(samples).lanes == 4
-```
-
-When a setting such as a unit of measurement must survive reconstruction,
-declare it as a field on a custom descriptor and read it through `self.typ`.
-
-For a direct `HDLComposite` subclass, pass the descriptor to `super().__init__`
-and implement `to_list_first_level()` in packing order. The descriptor's
-`value_class` supplies `from_layout(layout, port)`. Use `port(child_type)` to
-create each child with the requested direction. See the
-[custom composite test](../testing/test_shapes.py) for an example.
-
-### Migrating from value templates
-
-| Previous spelling | Type-only declaration |
-|---|---|
-| `class Packet(TemplateRecord)` with `tag = Wire(UInt(4))` | `class Packet(Record)` with `tag = UInt(4)` |
-| `Packet()` for a declared record | `Wire(Packet)` |
-| `Stream(Packet())`, `Flow(packet)` | `Stream(Packet)`, `Flow(Packet)` |
-| `packet.as_input()`, `packet.as_output()` | `Input(Packet)`, `Output(Packet)` |
-| `CompositeRegister(FixedPoint, fmt)` | `Register(fmt)` |
-| `number.typ` for a fixed-point or floating-point value's raw bits | `number.bits.typ` |
-| `MemoryPrimitive(packet, depth=16)` with a live value | `MemoryPrimitive(Packet, depth=16)` |
-| `Array.wire_like(value)` | `value.get_wire_clone()` |
-
-- `CompositeRecord` groups existing fields into a value. Declare reusable layouts with `Record` or `RecordType`.
-- For operations on existing values, use `pipeline(value)`, `Register(value.typ)`
-  or `value.get_wire_clone()`. Each preserves the structure of that value.
-- A `Record` declaration accepts descriptors and nested record classes. Keep live signals and expressions out of
-  class fields. For a mixed-direction interface, use `IORecord` and `Flipped` as in
-  [the interface guide](README_interfaces.md). `forward(parent, child)` re-exports a child port.
-- Dynamic `IORecord(**fields)` names are available at runtime. Declare fields on a
-  typed `IORecord` subclass when the IDE also needs to follow the enclosing IO path.
-
 See the [descriptor tests](../testing/test_shapes.py) for simulation and Verilog examples,
 the [typing checks](../testing/test_shape_typing.py) for inferred field and channel types,
 and the [composite reference](README_composite_types.md) for operations on values.
@@ -390,7 +279,7 @@ def layout_of[D: HDLShape](value: HDLValue[D]) -> D:
     return value.typ
 
 assert layout_of(Wire(UInt(3))) == UInt(3)
-assert layout_of(word.amount).width_frac == 4
+assert layout_of(io.rx) is Packet.type()
 ```
 
 `Assignable` adds the ability to drive a value with `<<=`. A `Signal` and a
