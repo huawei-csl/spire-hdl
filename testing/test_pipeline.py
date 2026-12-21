@@ -5,11 +5,11 @@ Covers the delay itself (scalar / aggregate / expression inputs), the stage opti
 """
 import pytest
 
-from spire import Component, IORecord, Input, Output, Wire, pipeline
+from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
-from spire.composite.register import CompositeRegister
+from spire.control_structures import else_, fresh_condition_scope, if_
 from spire.expr import Bool, SInt, UInt, cat, reset_shared_cache
 from spire.interfaces.stream import Stream
 from spire.ir import Netlist
@@ -164,6 +164,37 @@ def test_enable_holds_the_line():
     assert sim.get("y") == 4
 
 
+def test_enable_does_not_open_an_else_branch():
+    reset_shared_cache()
+    with fresh_condition_scope():
+        pipeline(Wire(UInt(4)), 2, enable=True)
+        with pytest.raises(RuntimeError, match="must follow an if_"):
+            else_()
+
+
+def test_enable_preserves_the_callers_pending_if():
+    reset_shared_cache()
+    m = Netlist("pipe_branch", with_clock=True)
+    select = m.input(Bool(), "sel")
+    en = m.input(Bool(), "en")
+    x = m.input(UInt(4), "x")
+    y = m.output(UInt(4), "y")
+    delayed = m.output(UInt(4), "delayed")
+    with fresh_condition_scope():
+        with if_(select):
+            y <<= x
+        delayed <<= pipeline(x, enable=en)
+        with else_():
+            y <<= 7
+
+    sim = _sim(m)
+    sim.set("x", 5)
+    for sel in (0, 1):
+        for enabled in (0, 1):
+            sim.set("sel", sel).set("en", enabled).eval()
+            assert sim.get("y") == (5 if sel else 7)
+
+
 def test_name_overrides_the_inferred_base():
     reset_shared_cache()
     m = Netlist("pipe_name", with_clock=True)
@@ -179,10 +210,7 @@ def test_name_overrides_the_inferred_base():
 # ---------------------------------------------------------------------------
 
 class _Packet(CompositeRecord):
-    """Record with a constructor argument and a non-HDL attribute."""
-
     def __init__(self, width: int = 8):
-        self.width_arg = width
         super().__init__(flag=Wire(Bool()), data=Wire(UInt(width)))
 
 
@@ -221,7 +249,7 @@ def test_array_pipeline_keeps_structure_and_delays():
     assert sim.peek("y") == 0x4433
 
 
-def test_record_pipeline_exposes_fields_and_extra_attrs():
+def test_record_pipeline_preserves_the_field_layout():
     reset_shared_cache()
 
     class Dut(Component):
@@ -235,7 +263,7 @@ def test_record_pipeline_exposes_fields_and_extra_attrs():
             pkt.data <<= self.io.d
             pkt_d = pipeline(pkt, name="pkt")
             assert isinstance(pkt_d, _Packet)
-            assert pkt_d.width_arg == 8          # non-HDL attributes survive the clone
+            assert pkt_d.typ is pkt.typ and pkt_d.data.typ == UInt(8)
             assert pkt_d.data is not pkt.data    # fresh leaves
             self.io.y <<= cat(pkt_d.data, pkt_d.flag)
 
@@ -288,7 +316,7 @@ def test_fixed_point_pipeline_round_trips_value():
         def elaborate(self):
             fp = FixedPoint(Q8_8, bits=self.io.x)
             fp_d = pipeline(fp, 2, name="fp")
-            assert isinstance(fp_d, FixedPoint) and fp_d.ftype == Q8_8
+            assert isinstance(fp_d, FixedPoint) and fp_d.typ == Q8_8
             self.io.y <<= fp_d.bits
 
     m = Dut().to_netlist("fp", with_clock=True)
@@ -366,11 +394,11 @@ def test_composite_register_is_delayed_as_its_value_type():
             self.elaborate()
 
         def elaborate(self):
-            acc = CompositeRegister(FixedPoint, Q8_8, name="acc", init=0)
+            acc = Register(Q8_8, name="acc", init=0)
             acc <<= self.io.x
             acc_d = pipeline(acc, 2)              # the register, not its .value
             assert isinstance(acc_d, FixedPoint)  # comes back as what the register holds
-            assert acc_d.ftype == Q8_8
+            assert acc_d.typ == Q8_8
             self.io.y <<= acc_d.bits
 
     m = Dut().to_netlist("creg", with_clock=True, with_reset=True)

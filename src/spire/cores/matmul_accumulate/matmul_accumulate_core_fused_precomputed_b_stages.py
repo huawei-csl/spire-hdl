@@ -8,14 +8,14 @@ from typing import Callable, DefaultDict, Iterable, List, Optional
 from spire.composite.array import Array
 from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_lib import FSAOption, PPAOption, PPGOption
 from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding, is_signed
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import OptimType, StageBasedMultiplierIO, TwoInputAritConfig
+from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import OptimType, TwoInputAritConfig
 from spire.arithmetic.int_multipliers.stages.ppg_booth_precomputed_b_stages import (
     BoothGroupDecode,
     BoothPrecomputedBPartialProductGenerator,
     precompute_booth_b_decode,
 )
 from spire.cores.matmul_accumulate.matmul_accumulate_core import MatmulAccumulateCore, MatmulAccumulateIO, MMAcDims, MMAcWidths
-from spire.expr import Bool, Concat, Const, Expr, HDLType, SInt, Signal, UInt, fit_type, fit_width, reinterpret, s_ext
+from spire.expr import Bool, Concat, Const, Expr, HDLType, SInt, Signal, fit_type, fit_width, reinterpret, s_ext
 from spire.component import Component, Netlist
 
 
@@ -126,12 +126,7 @@ def fused_inner_product(
             assert precomputed_b_decode is not None
             cols = ppg.generate_columns_precomputed(a_sig, precomputed_b_decode[idx])
         else:
-            io = StageBasedMultiplierIO(
-                a=a_sig,
-                b=b_sig,
-                y=Signal(name=f"pp_{idx}", typ=UInt(result_width), kind="wire")  # dummy
-            )
-            cols = ppg.generate_columns(io)
+            cols = ppg.generate_columns(a_sig, b_sig)
         for weight, bits in cols.items():
             if weight < result_width:
                 merged_cols[weight].extend(bits)
@@ -175,24 +170,7 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
         signed_io_type: bool = False,
     ):
         self.cfg = cfg
-        self.io_hdl_type = SInt if (is_signed(self.cfg.encoding) and signed_io_type) else UInt
-
-        def build_matrix(name: str, width: int, rows: int, cols: int, kind: str = "wire") -> Array:
-            return Array(
-                [
-                    Array(
-                        [
-                            Signal(name=f"{name}_{i}_{j}", typ=self.io_hdl_type(width), kind=kind)
-                            for j in range(cols)
-                        ]
-                    )
-                    for i in range(rows)
-                ]
-            )
-
-        self.A = build_matrix("a", self.cfg.widths.a_width, self.cfg.dims.dim_m, self.cfg.dims.dim_k, kind="input")
-        self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, kind="input")
-        self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, kind="input")
+        self._build_inputs(cfg.dims, cfg.widths, signed_io_type and is_signed(cfg.encoding))
 
         self.elaborate()
 

@@ -25,7 +25,7 @@ from spire.expr import (
 from spire.component import Component
 from spire.simulator import Simulator
 from spire.primitives import FIFOPrimitive
-from spire.composite.record import CompositeRecord
+from spire.composite.record import Record
 
 
 # ---------------------------------------------------------------------------
@@ -226,13 +226,13 @@ def test_sim_underflow_and_overflow_safety():
 # Composite element type
 # ---------------------------------------------------------------------------
 
-class _Bus(CompositeRecord):
-    def __init__(self):
-        super().__init__(data=Wire(UInt(8)), valid=Wire(UInt(1)))
+class _Bus(Record):
+    data = UInt(8)
+    valid = UInt(1)
 
 
 def test_sim_composite_elem_type_fifo():
-    """Element type is an HDLComposite. User packs / unpacks at the port boundary."""
+    """The Record class determines the packed port width."""
 
     class TopAggFifo(Component):
         def __init__(self):
@@ -256,13 +256,13 @@ def test_sim_composite_elem_type_fifo():
 
         def elaborate(self):
             fifo = FIFOPrimitive(_Bus, depth=4, name="bfifo")
-            bus_in = _Bus()
+            bus_in = Wire(_Bus)
             bus_in.data  <<= self.io.din_data
             bus_in.valid <<= self.io.din_valid
             fifo.io.push <<= self.io.push
             fifo.io.pop  <<= self.io.pop
             fifo.io.din  <<= bus_in.to_bits()
-            out_bus = _Bus()
+            out_bus = Wire(_Bus)
             out_bus <<= fifo.io.dout
             self.io.dout_data  <<= out_bus.data
             self.io.dout_valid <<= out_bus.valid

@@ -6,15 +6,10 @@ import random
 
 import numpy as np
 
-from spire.composite.array import Array
 from spire.arithmetic.floating_point.fp_encoding import fp_decode, fp_encode
 from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding, EncodingModel
 from spire.cores.matmul_accumulate.matmul_accumulate_core import MatmulAccumulateCore
 from spire.cores.matmul_accumulate.matmul_accumulate_core_float import FpMatmulAccumulateComponent
-
-
-def _shape2d(arr: Array) -> Tuple[int, int]:
-    return len(arr), len(arr[0])
 
 
 def generate_matmul_vectors(
@@ -39,9 +34,9 @@ def generate_matmul_vectors(
     c_width = core.io.C[0, 0].typ.width
     y_width = core.io.Y[0, 0].typ.width
 
-    a_rows, a_cols = _shape2d(core.io.A)  # A: (m, k)
-    b_rows, b_cols = _shape2d(core.io.B)  # B: (k, n)
-    c_rows, c_cols = _shape2d(core.io.C)  # C/Y: (m, n)
+    a_rows, a_cols = core.io.A.shape  # A: (m, k)
+    b_rows, b_cols = core.io.B.shape  # B: (k, n)
+    c_rows, c_cols = core.io.C.shape  # C/Y: (m, n)
 
     enc_model = EncodingModel(encoding)
     enc_model_inputs = EncodingModel(encoding_ab_inputs) if encoding_ab_inputs is not None else enc_model

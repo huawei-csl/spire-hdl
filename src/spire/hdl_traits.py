@@ -1,32 +1,33 @@
-# hdl_traits.py
-# Two orthogonal capability traits shared by every HDL value (leaf Expr or
-# structured Composite). Pure-abc; the only spire import is a *lazy* one inside
-# to_bits() to avoid a cycle (expr.py and composite/base.py both sit ABOVE this).
+"""Typed hardware values and the separate capability to accept assignments."""
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from typing import List, TYPE_CHECKING, Union
+from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from spire.expr import Expr
+    from spire.shape import HDLShape
 
 
-class BitSerializable(ABC):
-    """Read side: flattens to an ordered list of Expr leaves.
+class HDLValue[Layout: HDLShape](ABC):
+    """A typed hardware value with an ordered list of bit leaves."""
 
-    Subclasses supply the single primitive ``to_list()``; ``width`` and ``to_bits()``
-    are derived from it once, here, for both leaves and composites.
-    """
+    def __init__(self, typ: Layout):
+        self._layout = typ
+
+    @property
+    def typ(self) -> Layout:
+        return self._layout
 
     @abstractmethod
-    def to_list(self) -> List["Expr"]:
+    def to_list(self) -> list[Expr]:
         """Ordered Expr leaves (a single-element list for a leaf)."""
         ...
 
     @property
     def width(self) -> int:
-        return sum(leaf.typ.width for leaf in self.to_list())
+        return self.typ.width
 
-    def to_bits(self) -> "Expr":
+    def to_bits(self) -> Expr:
         from spire.expr import Concat  # lazy: expr.py imports this module
         parts = self.to_list()
         if not parts:
@@ -34,9 +35,8 @@ class BitSerializable(ABC):
         return parts[0] if len(parts) == 1 else Concat(parts)
 
 
-# Anything that can drive an l-value (the RHS of ``<<=`` / ``assign``). A composite RHS is packed to a
-# single bitvector via ``to_bits()`` at the assignment boundary; ``Expr`` is itself ``BitSerializable``.
-BitSerializableLike = Union[BitSerializable, int, bool]
+# Assignment accepts a hardware value or a literal.
+HDLValueLike = HDLValue | int | bool
 
 
 class Assignable(ABC):
@@ -48,9 +48,9 @@ class Assignable(ABC):
     """
 
     @abstractmethod
-    def assign(self, rhs: "BitSerializableLike") -> None:
+    def assign(self, rhs: HDLValueLike) -> None:
         ...
 
-    def __ilshift__(self, rhs: "BitSerializableLike"):
+    def __ilshift__(self, rhs: HDLValueLike):
         self.assign(rhs)
         return self

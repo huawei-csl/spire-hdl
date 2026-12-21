@@ -22,7 +22,7 @@ from spire.expr import (
 from spire.component import Component, Netlist
 from spire.simulator import Simulator
 from spire.primitives import MemoryPrimitive
-from spire.composite.record import CompositeRecord
+from spire.composite.record import Record
 
 
 # ---------------------------------------------------------------------------
@@ -223,15 +223,15 @@ def test_sim_rom_init_and_registered_read():
 # Composite element type — the capability the built-in Memory lacks.
 # ---------------------------------------------------------------------------
 
-class _Bus(CompositeRecord):
-    def __init__(self):
-        super().__init__(data=Wire(UInt(8)), valid=Wire(UInt(1)))
+class _Bus(Record):
+    data = UInt(8)
+    valid = UInt(1)
 
 
 def test_sim_composite_elem_type():
-    """Element type is an HDLComposite. User packs / unpacks at the port boundary."""
+    """The Record class determines the packed port width."""
 
-    bus_width = _Bus().width  # 9 bits
+    bus_width = _Bus.type().width  # 9 bits
 
     class TopAgg(Component):
         def __init__(self):
@@ -258,7 +258,7 @@ def test_sim_composite_elem_type():
         def elaborate(self):
             mem = MemoryPrimitive(_Bus, depth=4, name="busmem")
             # Pack input bus into UInt(9) for the write port.
-            bus_in = _Bus()
+            bus_in = Wire(_Bus)
             bus_in.data  <<= self.io.din_data
             bus_in.valid <<= self.io.din_valid
             mem.io.write_data   <<= bus_in.to_bits()
@@ -266,7 +266,7 @@ def test_sim_composite_elem_type():
             mem.io.write_enable <<= self.io.we
             mem.io.read_addr    <<= self.io.addr_r
             # Unpack read port into a structured bus view.
-            out_bus = _Bus()
+            out_bus = Wire(_Bus)
             out_bus <<= mem.io.read_data
             self.io.dout_data  <<= out_bus.data
             self.io.dout_valid <<= out_bus.valid

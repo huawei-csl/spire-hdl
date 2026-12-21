@@ -1,9 +1,7 @@
 """Registered delay lines — ``pipeline(value, cycles)``.
 
-Retiming a datapath by hand means declaring a register, repeating its type, and wiring
-next-state for every signal — and once per leaf for an aggregate. ``pipeline`` states the
-intent instead and returns a value of the *same type* as its input, so adding or removing a
-stage is a one-token edit::
+``pipeline`` preserves the input layout and wires the register stages for you.
+Change the cycle count to add or remove stages::
 
     y = pipeline(x)                    # 1 cycle  (default)
     y = pipeline(x, 3)                 # 3 cycles, 3 chained registers
@@ -12,7 +10,7 @@ stage is a one-token edit::
 
 It accepts any leaf ``Expr``/``Signal`` and any :class:`~spire.composite.base.HDLComposite`
 (``Array``, records/interfaces, ``FixedPoint``, ``FloatingPoint``). Each composite stage is a
-:class:`CompositeRegister` built with ``CompositeRegister.like(value)``, and the result is the
+:class:`CompositeRegister` built with ``Register(value.typ)``, and the result is the
 last stage's ``.value`` view, so ``.bits`` / field access / arithmetic all keep working on the
 delayed value. A ``CompositeRegister`` input is delayed as the value it holds and comes back as
 its ``.value`` type.
@@ -23,35 +21,55 @@ named by ``CompositeRegister`` (``<base>_dN_<field path>``, or ``<base>_dN_q`` f
 """
 from __future__ import annotations
 
-from typing import Optional, TypeVar, Union
+from typing import overload
 
 from spire.composite.base import HDLComposite
 from spire.composite.register import CompositeRegister
-from spire.control_structures import if_
+from spire.control_structures import _ConditionalContext
 from spire.expr import Expr, ExprLike, Register, Signal, as_expr
 from spire.signal_name_inference import (infer_expression_binding_name,
                                          sanitize_signal_name)
 
-T = TypeVar("T", bound=Union[Expr, HDLComposite])
-
 __all__ = ["pipeline"]
 
 
+@overload
+def pipeline[T: HDLComposite](
+    value: CompositeRegister[T], cycles: int = 1, *,
+    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+) -> T: ...
+
+
+@overload
+def pipeline[T: HDLComposite](
+    value: T, cycles: int = 1, *,
+    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+) -> T: ...
+
+
+@overload
 def pipeline(
-    value: Union[T, int, bool],
+    value: ExprLike, cycles: int = 1, *,
+    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+) -> Expr: ...
+
+
+def pipeline(
+    value: ExprLike | HDLComposite,
     cycles: int = 1,
     *,
-    init: Optional[ExprLike] = None,
-    enable: Optional[ExprLike] = None,
-    name: Optional[str] = None,
-) -> T:
-    """Delay ``value`` by ``cycles`` clock cycles, returning the same type.
+    init: ExprLike | None = None,
+    enable: ExprLike | None = None,
+    name: str | None = None,
+) -> Expr | HDLComposite:
+    """Delay ``value`` by ``cycles`` clock cycles.
 
     Args:
         value: what to delay — an ``Expr``/``Signal``, an int/bool literal, or any
             ``HDLComposite``. Composites come back as a new same-shaped instance; a
             ``CompositeRegister`` comes back as its structured ``.value`` type.
-        cycles: number of register stages (default 1). ``0`` returns ``value`` undelayed.
+        cycles: number of register stages (default 1). At zero cycles, literals
+            become expressions and composite registers return their current value.
         init: reset value applied to **every** stage; must be a constant (an ``int`` for a
             composite, interpreted as the packed reset pattern).
         enable: 1-bit stall control. While low, every stage holds its value.
@@ -74,44 +92,26 @@ def pipeline(
 
     base = _base_name(value, name)
 
-    if isinstance(value, HDLComposite):
-        if cycles == 0:
-            return value
-        return _delay(value, cycles, base, init, enable).value
-
-    e = as_expr(value)
+    source = value if isinstance(value, HDLComposite) else as_expr(value)
     if cycles == 0:
-        return e
-    return _delay(e, cycles, base, init, enable)
+        return source
 
-
-def _delay(value, cycles: int, base: str, init: Optional[ExprLike], enable: Optional[ExprLike]):
-    """Chain of ``cycles`` registers holding ``value``; returns the last one.
-
-    A composite gets ``CompositeRegister.like`` stages and stays a composite throughout: every
-    stage is assigned the previous one directly (``r <<= prev``), so nothing is packed or sliced
-    here. A leaf gets plain ``Register`` stages the same way.
-
-    ``enable`` wraps each stage's assignment in ``if_``, so a low enable holds the whole line —
-    the same thing you would write by hand.
-    """
-    composite = isinstance(value, HDLComposite)
     en = None if enable is None else as_expr(enable)
-    prev = value
+    prev = source
     for stage in range(1, cycles + 1):
         stage_name = f"{base}_d{stage}"
-        r = (CompositeRegister.like(value, name=stage_name, init=init) if composite
-             else Register(value.typ, init=init, name=stage_name))
+        r = Register(source.typ, init=init, name=stage_name)
         if en is None:
             r <<= prev
         else:
-            with if_(en):
+            # Guard the stage without starting or replacing the caller's if_/else_ chain.
+            with _ConditionalContext(en):
                 r <<= prev
         prev = r
-    return r
+    return prev.value if isinstance(prev, CompositeRegister) else prev
 
 
-def _base_name(value, name: Optional[str]) -> str:
+def _base_name(value, name: str | None) -> str:
     """Prefix for the stage names: ``name=``, else the input's own name, else the variable the
     result is assigned to (``y = pipeline(x)`` -> ``y``), else ``"pipe"``."""
     if name:

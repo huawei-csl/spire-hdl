@@ -14,17 +14,17 @@ Composite element types are supported via user-side pack / unpack at the port
 boundary. The port wires are always ``UInt(elem_w)``; store the structured payload
 and keep control bits (e.g. ``valid``) out of the array::
 
-    class Sample(CompositeRecord):              # the stored payload — itself a composite
-        def __init__(self):
-            super().__init__(re=Wire(SInt(12)), im=Wire(SInt(12)))
+    class Sample(Record):
+        re = SInt(12)
+        im = SInt(12)
 
-    class Bus(CompositeRecord):                 # payload + a handshake bit that is NOT stored
-        def __init__(self):
-            super().__init__(data=Sample(), valid=Wire(UInt(1)))
+    class Bus(Record):
+        data = Sample
+        valid = Bool()
 
-    mem = MemoryPrimitive(Sample, depth=16)     # element width = Sample().width = 24
+    mem = MemoryPrimitive(Sample, depth=16)     # element width = Sample.type().width = 24
     # write: pack only the data payload; `valid` gates the write, it isn't stored
-    bus_in = Bus()
+    bus_in = Wire(Bus)
     bus_in.data.re <<= some_re
     bus_in.data.im <<= some_im
     bus_in.valid   <<= some_valid
@@ -32,7 +32,7 @@ and keep control bits (e.g. ``valid``) out of the array::
     mem.io.write_enable <<= bus_in.valid
     mem.io.write_data   <<= bus_in.data.to_bits()
     # read: address the array, then unpack the word back into a Sample
-    out = Sample()
+    out = Wire(Sample)
     mem.io.read_addr <<= rd_addr
     out <<= mem.io.read_data
     re_out <<= out.re
@@ -53,7 +53,8 @@ from spire.expr import (
 )
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord, Input, Output
-from spire.composite.base import HDLComposite
+from spire.composite.record import layout_of
+from spire.shape import Shape
 from spire.primitives._ram_template import check_ruw_mask, norm_elem_values, ram_block
 
 
@@ -69,19 +70,9 @@ def _next_uid() -> int:
     return _PRIMITIVE_UID
 
 
-def _elem_bit_width(elem_type) -> int:
-    """Packed bit-width of an HDLType or HDLComposite (class or instance)."""
-    # HDLType (UInt, SInt, Bool, …) — exposes `.width` directly
-    if isinstance(elem_type, type) and issubclass(elem_type, HDLComposite):
-        # Composite class — instantiate (wire-only template) to read packed width
-        return elem_type().width
-    if isinstance(elem_type, HDLComposite):
-        return elem_type.width
-    if hasattr(elem_type, "width"):
-        return elem_type.width
-    raise TypeError(
-        f"elem_type must be HDLType or HDLComposite (class or instance); got {type(elem_type).__name__}"
-    )
+def _elem_bit_width(elem_type: Shape) -> int:
+    """Read the packed width without constructing hardware."""
+    return layout_of(elem_type).width
 
 
 class MemoryIO(IORecord):
@@ -103,7 +94,7 @@ class MemoryPrimitive(CustomVerilogComponent):
     """Component-based memory primitive (replacement candidate for built-in ``Memory``).
 
     Parameters (all kwargs except ``elem_type`` and ``depth``):
-      ``elem_type``        HDLType (e.g. ``UInt(8)``) **or** HDLComposite class / instance.
+      ``elem_type``        HDLShape (e.g. ``UInt(8)`` or ``Packet.type()``) or Record class.
                            For composites, the user packs / unpacks at the port boundary.
       ``depth``            Number of entries.
       ``init``             Optional per-cell init bit-pattern (length must equal ``depth``).

@@ -73,7 +73,7 @@ MemoryPrimitive(elem_type, depth, *,
                 name=None)
 ```
 
-`elem_type` is an `HDLType` (`UInt`/`SInt`/`Bool`) **or** an `HDLComposite` — see
+`elem_type` accepts a descriptor or a `Record` class — see
 [Composite element types](#composite-element-types).
 
 ### Ports (`mem.io.*`)
@@ -206,20 +206,28 @@ push+pop on a non-empty/non-full FIFO leaves `count` unchanged; underflow/overfl
 
 ## Composite element types
 
-Any primitive's `elem_type` may be an `HDLComposite` (record). Boundary ports are flat
-`UInt(width)`; pack/unpack at the edge with `to_bits()` / `from_bits()`:
+Pass the record class or a descriptor as `elem_type`. The primitive reads its
+packed width without creating a sample value. Ports carry flat `UInt(width)` words.
 
 ```python
-class Bus(CompositeRecord):
-    data  = Wire(UInt(8))
-    valid = Wire(UInt(1))
+from spire import Bool, Record, UInt, Wire
+from spire.primitives import MemoryPrimitive
 
-mem = MemoryPrimitive(Bus, depth=16)               # 9-bit storage
-bus_in = Bus(); bus_in.data <<= d; bus_in.valid <<= v
+class Bus(Record):
+    data = UInt(8)
+    valid = Bool()
+
+mem = MemoryPrimitive(Bus, depth=16)
+bus_in = Wire(Bus)
+bus_in.data <<= 7
+bus_in.valid <<= 1
 mem.io.write_data <<= bus_in.to_bits()
-out = Bus(); out <<= mem.io.read_data                     # from_bits view
-data_out <<= out.data; valid_out <<= out.valid
+out = Wire(Bus)
+out <<= mem.io.read_data
+assert out.width == 9
 ```
+
+Connect the address and enable ports separately as shown above.
 
 ## Simulation
 

@@ -243,9 +243,9 @@ class _ArrayIndex(Expr):
     """
 
     def __init__(self, mem: "_MemoryArray", addr_wire: Signal, typ: HDLType):
+        super().__init__(typ)
         self.mem = mem
         self.addr_wire = addr_wire
-        self.typ = typ
 
     def to_verilog(self) -> str:
         return f"{self.mem.name}[{self.addr_wire.name}]"

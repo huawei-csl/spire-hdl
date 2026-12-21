@@ -72,6 +72,8 @@ def from_design_db(_fn: Optional[Callable[..., Any]] = None, *,
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
+            from spire.expr import Expr, HDLType
+
             bound = fn_sig.bind(*args, **kwargs)
             logic_args: Dict[str, Tuple[int, bool]] = {}
             other_args: Dict[str, Any] = {}
@@ -83,12 +85,12 @@ def from_design_db(_fn: Optional[Callable[..., Any]] = None, *,
                 if param.kind == inspect.Parameter.VAR_POSITIONAL:
                     for i, v in enumerate(value):
                         vn = f"{pname}_{chr(ord('a') + i)}"
-                        if hasattr(v, "typ"):
+                        if isinstance(v, Expr):
                             logic_args[vn] = (v.typ.width, v.typ.signed)
                             actual[vn] = v
                         else:
                             other_args[vn] = v
-                elif hasattr(value, "typ"):                  # an Expr
+                elif isinstance(value, Expr):
                     logic_args[pname] = (value.typ.width, value.typ.signed)
                     actual[pname] = value
                 else:
@@ -97,7 +99,6 @@ def from_design_db(_fn: Optional[Callable[..., Any]] = None, *,
                 return fn(*args, **kwargs)
 
             # Heavy machinery only now (keeps `import spire.design_db` light).
-            from spire.expr import HDLType
             from spire.optimize.optimize import _build_component, _instantiate_from_cache
 
             comp, output_names = _build_component(fn, logic_args, other_args)

@@ -5,9 +5,9 @@ Each interface is an :class:`~spire.io_record.IORecord` subclass declared ONCE i
 
 * the sink/slave side via ``Flipped(Interface(...))`` (mirrors every leaf direction),
 * peer wiring via ``connect(a, b)`` (the ``output`` side drives the ``input`` side per leaf, in
-  either argument order), and
-* feedthrough via ``iface.view_as_flipped()`` (re-export a port without changing its declared
-  direction).
+  either argument order),
+* ``forward(parent, child)`` to expose a child's port through its parent, and
+* ``iface.view_as_flipped()`` to view a port from inside its component.
 
 Because an interface *is* an ``IORecord``, behaviour can live on it as plain methods
 (``Stream.fire()`` etc.), and nesting one inside a Component's ``IORecord`` yields hierarchical

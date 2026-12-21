@@ -1,18 +1,14 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional, Union, Sequence, Type, TypeVar, Generic
+from typing import Optional
 
-from spire.composite.base import HDLComposite
-from spire.expr import Const, Expr, ExprLike, HDLType, Resize, SInt, Wire, as_expr, fit_type, fit_width, reinterpret
-from spire.hdl_traits import BitSerializable
-
-# -----------------------------
-# Fixed-point type description
-# -----------------------------
+from spire.composite.base import Numeric
+from spire.expr import Const, Expr, HDLType, Resize, SInt, fit_type, reinterpret
+from spire.shape import HDLCompositeType
 
 
 @dataclass(frozen=True)
-class FixedPointType:
+class FixedPointType(HDLCompositeType["FixedPoint"]):
     """
     Fixed-point format description.
 
@@ -30,6 +26,7 @@ class FixedPointType:
             raise ValueError("FixedPointType.width_total must be >= 1")
         if not (0 <= self.width_frac <= self.width_total):
             raise ValueError("FixedPointType.width_frac must be in [0, width_total]")
+        object.__setattr__(self, "width", self.width_total)
 
     @property
     def width_int(self) -> int:
@@ -39,6 +36,7 @@ class FixedPointType:
     def to_hdl_type(self) -> HDLType:
         """Underlying HDLType for the raw bitvector."""
         return HDLType(self.width_total, signed=self.signed, is_bool=False)
+
 
 class ARITHQuant(Enum):
     """
@@ -57,7 +55,7 @@ class ARITHQuant(Enum):
     SatRnd = "SatRnd"
 
 
-class FixedPoint(HDLComposite):
+class FixedPoint(Numeric[FixedPointType]):
     """
     Fixed-point composite backed by a single Expr/Signal, with an explicit
     FixedPointType describing width/frac/sign.
@@ -77,75 +75,17 @@ class FixedPoint(HDLComposite):
 
     """
 
-    def __init__(
-        self,
-        ftype: FixedPointType,
-        name: Optional[str] = None,
-        bits: Optional[ExprLike] = None,
-    ):
-        self.ftype = ftype
-        self._typ = ftype.to_hdl_type()
-
-        if bits is None:
-            # Owning case: create a fresh wire
-            sig = Wire(self._typ, name=name)
-            self._bits: Expr = sig
-        else:
-            # View case: reinterpret existing bits as this format
-            bits_e = fit_width(as_expr(bits), self._typ)
-            self._bits = bits_e
-
-    # ---- Introspection ----
-
-    @property
-    def bits(self) -> Expr:
-        """Underlying HDL Expr for the raw fixed-point bits."""
-        return self._bits
-
-    @property
-    def typ(self) -> HDLType:
-        """Underlying HDLType of the raw bits."""
-        return self._typ
-
-    @property
-    def width(self) -> int:
-        """Total bit-width (HDLComposite-style)."""
-        return self.ftype.width_total
-
     @property
     def width_frac(self) -> int:
-        return self.ftype.width_frac
+        return self.typ.width_frac
 
     @property
     def width_int(self) -> int:
-        return self.ftype.width_int
+        return self.typ.width_int
 
     @property
     def signed(self) -> bool:
-        return self.ftype.signed
-
-    # ---- HDLComposite API ----
-
-    def to_list_first_level(self) -> List[BitSerializable]:
-        return [self._bits]
-
-    @classmethod
-    def wire_like(
-        cls,
-        arg: Union["FixedPoint", FixedPointType],
-        name: Optional[str] = None,
-    ) -> "FixedPoint":
-        """Wire-backed FixedPoint from a template instance *or* from a bare ``FixedPointType``.
-
-        The type form is why this override exists: a fixed-point shape is fully described by its
-        ``FixedPointType``, so it can be built without a value to copy. Cloning a value is
-        :meth:`~spire.composite.base.HDLComposite.get_wire_clone`, which this delegates to.
-        """
-        if isinstance(arg, FixedPoint):
-            return arg.get_wire_clone() if name is None else cls(arg.ftype, name=name)
-        if isinstance(arg, FixedPointType):
-            return cls(arg, name=name, bits=None)
-        raise TypeError(f"FixedPoint.wire_like expects FixedPoint or FixedPointType, got {type(arg)}")
+        return self.typ.signed
 
     # ---------------------------------
     # Internal helpers for arithmetic
@@ -154,8 +94,8 @@ class FixedPoint(HDLComposite):
     def _check_compatible(self, other: "FixedPoint", *, allow_mixed_sign: bool = False) -> None:
         if not isinstance(other, FixedPoint):
             raise TypeError(f"Expected FixedPoint, got {type(other)}")
-        if not allow_mixed_sign and self.ftype.signed != other.ftype.signed:
-            raise ValueError("FixedPoint sign mismatch: " f"{self.ftype.signed} vs {other.ftype.signed}")
+        if not allow_mixed_sign and self.typ.signed != other.typ.signed:
+            raise ValueError("FixedPoint sign mismatch: " f"{self.typ.signed} vs {other.typ.signed}")
 
     @staticmethod
     def _quantize_bits(
@@ -362,5 +302,5 @@ class FixedPoint(HDLComposite):
         return self.mul(other)
 
     def __repr__(self) -> str:
-        t = self.ftype
+        t = self.typ
         return f"FixedPoint(total={t.width_total}, frac={t.width_frac}, " f"signed={t.signed})"

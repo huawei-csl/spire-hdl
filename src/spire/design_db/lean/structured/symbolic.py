@@ -44,7 +44,8 @@ class SymLeaf(Expr):
     ordinary nodes over it; it never reaches emission."""
 
     def __init__(self, typ: HDLType, term: Term):
-        self.typ, self.term = typ, term
+        super().__init__(typ)
+        self.term = term
 
     def as_expr(self) -> Expr:                          # a leaf is never wrapped into a shared wire
         return self

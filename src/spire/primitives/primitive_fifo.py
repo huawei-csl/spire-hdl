@@ -57,7 +57,7 @@ class FIFOPrimitive(CustomVerilogComponent):
     """Standard sync FIFO with registered output (one-cycle read latency).
 
     Parameters:
-      ``elem_type``  HDLType or HDLComposite (class / instance).
+      ``elem_type``  HDLShape or Record class.
       ``depth``      Power of two, ``>= 2``.
       ``name``       Optional instance name; used as Verilog mem-array prefix.
 

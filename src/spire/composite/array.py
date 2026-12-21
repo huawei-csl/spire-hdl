@@ -1,165 +1,130 @@
-from typing import Iterable, List, Sequence, Union, Tuple
+from __future__ import annotations
+
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 
 from spire.composite.base import HDLComposite
-from spire.expr import (
-    Expr,
-    as_expr,
-)
-from spire.hdl_traits import BitSerializable, BitSerializableLike
+from spire.composite.record import _check_value, layout_of
+from spire.expr import Const, Expr
+from spire.hdl_traits import HDLValue
+from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape
 
 
-# Each element is either a plain Expr (Signal/Const/etc.)
-# or any higher-level composite (Bundle, FixedPoint, nested Array, ...)
-ArrayElem = BitSerializable          # an Array element: a leaf Expr or a nested composite
-InputElem = BitSerializableLike      # what Array accepts: an element, or an int/bool literal coercible to one
+@dataclass(frozen=True, init=False)
+class ArrayType(HDLCompositeType["Array"]):
+    """Dimensions run from outermost to innermost. Index zero packs first."""
+
+    element: HDLShape
+    length: int
+    value_class: type[Array]
+
+    def __init__(self, element: Shape, length: int, *dimensions: int, _value_class: type[Array] | None = None):
+        if type(length) is not int or length < 1:
+            raise ValueError("Each ArrayType dimension must be a positive integer")
+        # Keep one representation: ArrayType(T, m, n) is ArrayType(ArrayType(T, n), m).
+        layout = ArrayType(element, *dimensions) if dimensions else layout_of(element)
+        object.__setattr__(self, "value_class", _value_class or Array)
+        object.__setattr__(self, "element", layout)
+        object.__setattr__(self, "length", length)
+        object.__setattr__(self, "width", length * layout.width)
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        inner = self.element.shape if isinstance(self.element, ArrayType) else ()
+        return (self.length, *inner)
+
+    @property
+    def ndim(self) -> int:
+        return len(self.shape)
 
 
-class Array(HDLComposite):
-    def __init__(
-        self,
-        values: Sequence[InputElem],
-    ):
-        """
-        Construct an Array from:
-          - ExprLike (int, bool, Expr) → Expr (via as_expr)
-          - HDLComposite                 → nested composite (Bundle, Array, FixedPoint, ...)
-        """
+ArrayElem = Expr | HDLComposite
+
+
+class Array(HDLComposite[ArrayType]):
+    """A nonempty, rectangular array of values with a common element type."""
+
+    def __init__(self, values: Sequence[ArrayElem]):
         if not values:
             raise ValueError("Array requires at least one element")
+        first = values[0]
+        if not isinstance(first, HDLValue):
+            raise TypeError("Array requires typed HDL values. Use Const(value, typ) for literals.")
+        element = first.typ
+        super().__init__(ArrayType(element, len(values), _value_class=type(self)))
+        self._elems = [_check_value(f"Array[{i}]", element, v) for i, v in enumerate(values)]
 
-        elems: List[ArrayElem] = []
-        for v in values:
-            if isinstance(v, HDLComposite):
-                # Any composite (Bundle, Array, FixedPoint, ...)
-                elems.append(v)
-            else:
-                # ExprLike (int, bool, Expr) → Expr
-                elems.append(as_expr(v))
+    @classmethod
+    def from_layout(cls, layout: ArrayType, port) -> Array:
+        value = cls._allocate(layout)
+        value._elems = [port(layout.element) for _ in range(layout.length)]
+        return value
 
-        self._elems: List[ArrayElem] = elems
-
-    # --------------------------------------------------------------
-    # Basic iteration / len
-    # --------------------------------------------------------------
     def __len__(self) -> int:
         return len(self._elems)
 
-    def __iter__(self) -> Iterable[ArrayElem]:
+    def __iter__(self) -> Iterator[ArrayElem]:
         return iter(self._elems)
 
-    # --------------------------------------------------------------
-    # N-dimensional indexing
-    # --------------------------------------------------------------
-    def __getitem__(self, key):
-        """
-        Generic N-dimensional indexing via tuples:
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return self.typ.shape
 
-          - 1D:
-              arr[i]
-              arr[i:j]
+    @property
+    def ndim(self) -> int:
+        return self.typ.ndim
 
-          - 2D:
-              mat[i, j]
-              mat[i, :]
-              mat[:, j]
-              mat[i0:i1, j0:j1]
+    def _subarray(self, index: int) -> Array:
+        child = self._elems[index]
+        if not isinstance(child, Array):
+            raise TypeError(f"Too many indices: expected an Array, got {type(child).__name__}")
+        return child
 
-          - ND:
-              tensor[i, j, k]
-              tensor[:, 1, 2:]
-              tensor[1:3, :, 0]
-
-        Works as long as the underlying structure is nested Arrays
-        where appropriate.
-        """
-        if not isinstance(key, tuple):
-            key = (key,)
-        return self._get_nd(key)
-
-    def _get_nd(self, keys: Tuple) -> Union[ArrayElem, "Array"]:
-        # No more axes: return this sub-array as-is
+    def __getitem__(self, key) -> ArrayElem:
+        """Integers select elements, slices retain axes, e.g. a[:, 1, 2:]."""
+        keys = key if isinstance(key, tuple) else (key,)
         if not keys:
             return self
+        index, rest = keys[0], keys[1:]
+        if isinstance(index, int):
+            return self._subarray(index)[rest] if rest else self._elems[index]
+        if isinstance(index, slice):
+            selected = range(len(self))[index]
+            return Array([self[i, *rest] for i in selected])
+        raise TypeError(f"Unsupported index type at this axis: {type(index)}")
 
-        idx, *rest = keys
+    def __setitem__(self, key, value) -> None:
+        """Replace entries in the original array, including strided and mixed slices."""
+        keys = key if isinstance(key, tuple) else (key,)
+        # Validate the entire selection and snapshot overlapping sources before writing.
+        updates = list(self._updates(keys or (slice(None),), value))
+        for parent, index, item in updates:
+            parent._elems[index] = item
 
-        # -------- Case 1: integer index at this dimension --------
-        if isinstance(idx, int):
-            elem = self._elems[idx]
-            if not rest:
-                # Last axis: return scalar element / sub-array / composite
-                return elem
-            # More axes: we must recurse into a nested Array
-            if not isinstance(elem, Array):
-                raise TypeError(f"Too many indices: element at this axis is {type(elem)}, not Array")
-            return elem._get_nd(tuple(rest))
+    def _updates(self, keys: tuple, value) -> Iterator[tuple[Array, int, ArrayElem]]:
+        index, rest = keys[0], keys[1:]
+        if isinstance(index, slice):
+            selected = range(len(self))[index]
+            if not isinstance(value, (Array, list, tuple)):
+                raise TypeError("Array slice assignment requires an Array, list or tuple")
+            if len(value) != len(selected):
+                raise ValueError(f"Array slice selects {len(selected)} elements, got {len(value)}")
+            for i, item in zip(selected, value, strict=True):
+                yield from self._updates((i, *rest), item)
+        elif not isinstance(index, int):
+            raise TypeError(f"Unsupported index type at this axis: {type(index)}")
+        elif rest:
+            yield from self._subarray(index)._updates(rest, value)
+        elif self._elems[index] is not value:
+            # Python writes the result of <<= and @= back to the index. Those
+            # operations already drove the original hardware in place.
+            element = self.typ.element
+            if isinstance(value, int) and isinstance(element, HDLType):
+                value = Const(value, element)
+            yield self, index, _check_value(f"Array[{index}]", element, value)
 
-        # -------- Case 2: slice at this dimension --------
-        if isinstance(idx, slice):
-            sliced_elems = self._elems[idx]
-
-            if not rest:
-                # Just slicing this dimension: return a 1D Array with those elements
-                return Array(sliced_elems)
-
-            # There are more axes: recurse into each element, collecting results
-            sub_arrays: List[ArrayElem] = []
-            for elem in sliced_elems:
-                if not isinstance(elem, Array):
-                    raise TypeError("Too many indices for Array: expected nested Array " f"but found {type(elem)}")
-                sub_arrays.append(elem._get_nd(tuple(rest)))
-
-            return Array(sub_arrays)
-
-        raise TypeError(f"Unsupported index type at this axis: {type(idx)}")
-
-    # --------------------------------------------------------------
-    # __setitem__ (still 1D for now; can be extended similarly)
-    # --------------------------------------------------------------
-    def __setitem__(
-        self,
-        idx,
-        value: InputElem,
-    ) -> None:
-        if isinstance(idx, tuple):
-            # ND assignment could be added similarly to _get_nd; for now we keep 1D.
-            raise NotImplementedError("N-dimensional __setitem__ not implemented")
-        elif isinstance(value, HDLComposite):
-            coerced = value
-        else:
-            coerced = as_expr(value)
-
-        self._elems[idx] = coerced
-
-    # --------------------------------------------------------------
-    # Width + bit packing
-    # --------------------------------------------------------------
-    @property
-    def width(self) -> int:
-        """
-        Total bit width of this array (recursively).
-
-        NOTE: This overrides HDLComposite.width for Arrays but is equivalent
-        to `self.to_bits().typ.width`.
-        """
-        total = 0
-        for elem in self._elems:
-            if isinstance(elem, Expr):
-                total += elem.typ.width
-            elif isinstance(elem, HDLComposite):
-                total += elem.width
-            else:
-                raise TypeError(f"Unsupported element type in width(): {type(elem)}")
-        return total
-
-    # get_wire_clone() / wire_like() need no override: the generic clone in HDLComposite rebuilds
-    # `_elems` element-wise (leaves as fresh wires, nested composites recursively).
-
-    def to_list_first_level(self) -> List[BitSerializable]:
-        list_first_level: List[BitSerializable] = []
-        for elem in self._elems:
-            list_first_level.append(elem)
-        return list_first_level
+    def to_list_first_level(self) -> list[HDLValue]:
+        return list(self._elems)
 
     def to_nested_list(self) -> list:
         """The elements as nested Python lists, `[[...], [...]]` for a 2-D array: nested Arrays become lists, every

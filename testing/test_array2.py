@@ -163,13 +163,6 @@ def build_matmul_accum_reg_module():
         ]
     )
 
-    # or use variable widths:
-    # A = Array([
-    #         Array([1, 2]),
-    #         Array([3, 4])
-    #     ]
-    # )
-
     B = Array(
         [
             Array([Const(5, UInt(w)), Const(6, UInt(w))]),

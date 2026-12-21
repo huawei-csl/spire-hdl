@@ -5,8 +5,8 @@ via ``elaborate``.
 Compared to the core's sim-only storage (``spire.memory._MemoryArray``), the
 primitives here live entirely in user-space: no simulator / emitter changes are
 needed to support them. They also support composite element types — the port
-boundary is always a flat ``UInt(width)``, and the user packs / unpacks with
-``HDLComposite.to_bits()`` / ``from_bits()``.
+boundary is always a flat ``UInt(width)``, and the user packs and unpacks with
+``value.to_bits()`` and ``value <<= word``.
 """
 
 from spire.primitives.primitive_memory import MemoryPrimitive

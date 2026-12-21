@@ -25,25 +25,20 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass, field
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import TYPE_CHECKING, Callable, Iterable, List, Optional, Tuple
 
 from spire.expr import Const, Expr, ExprLike, Signal, as_expr, mux
-from spire.hdl_traits import BitSerializable
 from spire.selection_analysis import DisjointnessTracker
 
+if TYPE_CHECKING:
+    from spire.selection_emission import selection_topology
 
-# Condition stack helpers
 
 class _ConditionState:
-    active: List[Expr] = []
-    pending_if_chain: Optional["_IfChain"] = None
-    switch_stack: List["_SwitchState"] = []
-    # Active `selection_topology` regions (see spire.selection_emission), innermost
-    # last. The innermost region captures every signal assigned in scope and
-    # eagerly rewrites the resulting selection cascades on region exit. Part
-    # of the chain-claim scope identity, so an if_/elif_ chain cannot straddle
-    # a region boundary.
-    selection_topology_stack: List[object] = []
+    active: list[_ConditionalContext] = []
+    pending_if_chain: _IfChain | None = None
+    switch_stack: list[_SwitchState] = []
+    selection_topology_stack: list[selection_topology] = []
 
 
 def _claim_or_gate(tracker: DisjointnessTracker, cond: Expr, covered: Expr) -> Expr:
@@ -128,25 +123,6 @@ def _validate_bool(expr: Expr, *, context: str) -> None:
         raise ValueError(f"{context} conditions must be 1-bit expressions, got width {expr.typ.width}")
 
 
-def _push_condition(cond: Expr) -> None:
-    _ConditionState.active.append(cond)
-
-
-def _pop_condition() -> None:
-    if not _ConditionState.active:
-        raise RuntimeError("Condition stack underflow")
-    _ConditionState.active.pop()
-
-
-def _combined_condition() -> Optional[Expr]:
-    if not _ConditionState.active:
-        return None
-    cond = _ConditionState.active[0]
-    for extra in _ConditionState.active[1:]:
-        cond = cond & extra
-    return cond
-
-
 # If/elif/else support
 
 @dataclass
@@ -187,15 +163,16 @@ class _ConditionalContext:
     def __enter__(self):
         if self._entered:
             raise RuntimeError("Conditional context is already active")
-        _push_condition(self._condition)
+        _ConditionState.active.append(self)
         self._entered = True
         return self
 
     def __exit__(self, exc_type, exc, tb):
-        if not self._entered:
+        stack = _ConditionState.active
+        if not stack or stack[-1] is not self:
             raise RuntimeError("Conditional context is not active")
+        stack.pop()
         self._entered = False
-        _pop_condition()
         if self._on_exit is not None:
             self._on_exit()
         return False
@@ -375,55 +352,31 @@ def default() -> _ConditionalContext:
     return _ConditionalContext(cond)
 
 
-# Assignment patching
-
-_PATCHED = False
-
-
-def _apply_active_conditions_to_expr(signal: Signal, rhs: ExprLike) -> ExprLike:
-    cond = _combined_condition()
-    if cond is None:
-        return rhs
-
-    rhs_expr = as_expr(rhs)
-
-    if signal._driver is None:
-        # No prior driver: a register holds its value, a combinational signal is 0 outside the covered arms (the
-        # same hardware as an explicit `y <<= 0` before the chain; an explicit prior assignment still wins).
-        fallback: ExprLike = signal if signal.kind == "reg" else Const(0, signal.typ)
-    else:
-        fallback = signal._driver
-
-    return mux(cond, rhs_expr, fallback)
-
-
-def _patch_signal_assignments() -> None:
-    """Wrap `Signal.assign` — the one assignment primitive (`<<=` routes through it) — so every driver update,
-    including direct `.assign()` calls, respects the active conditions."""
-    global _PATCHED
-    if _PATCHED:
+def _patch_signal_drive() -> None:
+    """Apply control flow after Signal.assign packs the value and before resizing."""
+    drive = Signal._drive
+    if drive.__module__ == __name__:  # Already installed, including on module reload.
         return
 
-    original_assign = Signal.assign
+    def guarded_drive(self: Signal, driver: ExprLike) -> None:
+        active = _ConditionState.active
+        if active:
+            cond = active[0]._condition
+            for inner in active[1:]:
+                cond = cond & inner._condition
+            fallback = self._driver
+            if fallback is None:
+                fallback = self if self.kind == "reg" else Const(0, self.typ)
+            driver = mux(cond, as_expr(driver), fallback)
 
-    def conditional_assign(self: Signal, rhs):
-        if isinstance(rhs, BitSerializable) and not isinstance(rhs, Expr):
-            rhs = rhs.to_bits()  # pack composites before gating, as the unconditional path does
-        wrapped_rhs = _apply_active_conditions_to_expr(self, rhs)
-        result = original_assign(self, wrapped_rhs)
-        # Region capture for selection_topology: every assigned signal (conditional or
-        # plain — hand-built cascades count too) is registered with the innermost
-        # active region, which rewrites the final cascades on region exit.
+        drive(self, driver)
         if _ConditionState.selection_topology_stack:
             _ConditionState.selection_topology_stack[-1]._register(self)
-        return result
 
-    Signal.assign = conditional_assign  # type: ignore[assignment]
-
-    _PATCHED = True
+    Signal._drive = guarded_drive
 
 
-_patch_signal_assignments()
+_patch_signal_drive()
 
 
 __all__ = ["if_", "elif_", "else_", "switch_", "case_", "default", "fresh_condition_scope"]

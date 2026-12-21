@@ -37,7 +37,7 @@ class RomPrimitive(CustomVerilogComponent):
     """Read-only memory.
 
     Parameters:
-      ``elem_type``        HDLType (e.g. ``UInt(8)``) or HDLComposite (class / instance).
+      ``elem_type``        HDLShape (e.g. ``UInt(8)`` or ``Packet.type()``) or Record class.
       ``depth``            Number of entries.
       ``init``             Per-cell contents (length must equal ``depth``). Required.
       ``registered_read``  ``True`` → 1-cycle registered read + a ``read_enable`` port

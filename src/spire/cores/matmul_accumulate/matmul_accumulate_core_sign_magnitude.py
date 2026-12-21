@@ -29,7 +29,7 @@ from spire.cores.matmul_accumulate.matmul_accumulate_core import (
     MMAcDims,
     MMAcWidths,
 )
-from spire.expr import Expr, SInt, Signal, UInt
+from spire.expr import Expr, Signal
 from spire.component import Component, Netlist
 
 
@@ -53,6 +53,21 @@ class MMAcEncodedCfg:
     mult_cfg: BaseMultiplierConfig
     add_cfg: AdderConfig
     encoding_cfg: SignMagnitudeEncoderConfig | None = field(default_factory=SignMagnitudeEncoderConfig)
+
+
+def encode_matrix(matrix: Array, cfg: SignMagnitudeEncoderConfig | None) -> Array:
+    if cfg is None or cfg.encoder_cls is None:
+        return matrix
+
+    encoder_cls = cfg.encoder_cls
+
+    def encode(value):
+        encoder = encoder_cls(width=value.width, clip_most_negative=cfg.encoder_clip_most_negative)
+        encoder.io.i <<= value
+        return encoder.io.o
+
+    rows, cols = matrix.shape
+    return Array([Array([encode(matrix[i, j]) for j in range(cols)]) for i in range(rows)])
 
 
 def build_multiplier(a: Expr, b: Expr, mult_cfg: BaseMultiplierConfig, enc_cfg: SignMagnitudeEncoderConfig | None) -> Expr:
@@ -114,53 +129,15 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
 
         self.cfg = cfg
 
-        self.io_hdl_type = SInt if (is_signed(self.cfg.add_cfg.encoding) and signed_io_type) else UInt
-
-        def build_matrix(name: str, width: int, rows: int, cols: int, kind: str = "wire") -> Array:
-            return Array(
-                [
-                    Array(
-                        [
-                            Signal(name=f"{name}_{i}_{j}", typ=self.io_hdl_type(width), kind=kind)
-                            for j in range(cols)
-                        ]
-                    )
-                    for i in range(rows)
-                ]
-            )
-
-        self.A = build_matrix("a", self.cfg.widths.a_width, self.cfg.dims.dim_m, self.cfg.dims.dim_k, kind="input")
-        self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, kind="input")
-        self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, kind="input")
+        self._build_inputs(cfg.dims, cfg.widths, signed_io_type and is_signed(cfg.add_cfg.encoding))
 
         self.elaborate()
 
         self.io = MatmulAccumulateIO(A=self.A, B=self.B, C=self.C, Y=self.Y)
 
-    def _encode_matrix(self, matrix: Array) -> Array:
-        enc_cfg = self.cfg.encoding_cfg
-        if enc_cfg is None or enc_cfg.encoder_cls is None:
-            return matrix
-
-        encoded_rows = []
-        rows = len(matrix)
-        cols = len(matrix[0])
-        for i in range(rows):
-            encoded_row = []
-            for j in range(cols):
-                encoder = enc_cfg.encoder_cls(
-                    width=matrix[i, j].typ.width,
-                    clip_most_negative=enc_cfg.encoder_clip_most_negative,
-                )
-                encoder.io.i <<= matrix[i, j]
-                encoded_row.append(encoder.io.o)
-            encoded_rows.append(Array(encoded_row))
-
-        return Array(encoded_rows)
-
     def elaborate(self):
-        encoded_A = self._encode_matrix(self.A)
-        encoded_B = self._encode_matrix(self.B)
+        encoded_A = encode_matrix(self.A, self.cfg.encoding_cfg)
+        encoded_B = encode_matrix(self.B, self.cfg.encoding_cfg)
 
         rows = []
         for i in range(self.cfg.dims.dim_m):

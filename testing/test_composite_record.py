@@ -1,37 +1,23 @@
+"""Record declarations, value construction, packing and assignment."""
+import pytest
 
-# NOTE: these tests exercise the DEPRECATED class-template record (`TemplateRecord`) — fields
-# declared as class attributes and cloned per instance. Kept to cover that behaviour; new code
-# should use `CompositeRecord` with an explicit `__init__`. See spire/composite/record.py.
-from spire.composite.record import TemplateRecord
+from spire import ArrayType, IORecord, Record
 from spire.composite.array import Array
-from spire.expr import SInt, UInt, Wire, Signal
-
-
 from spire.expr import (
-    UInt,
-    Wire,
-    Signal,
-    Input,
-    Output,
-    Register,
-    Expr,
-    Const,
-    reset_shared_cache,
-    Slice,
-    HDLType,
+    Const, Expr, HDLType, Input, Output, Register, SInt, Signal, Slice, UInt, Wire, reset_shared_cache,
 )
 from spire.component import Netlist
 from spire.simulator import Simulator
 
 
 def test_composite_record_basic():
-    class MyRecord(TemplateRecord):
-        a = Wire(UInt(8))
-        b = Wire(SInt(4))
-        c = Array([Wire(UInt(8)) for _ in range(4)])
+    class MyRecord(Record):
+        a = UInt(8)
+        b = SInt(4)
+        c = ArrayType(UInt(8), 4)
 
-    b0 = MyRecord()
-    b1 = MyRecord()
+    b0 = Wire(MyRecord)
+    b1 = Wire(MyRecord)
 
     # b0.a and b1.a are distinct Wire instances with same typ
     assert b0.a is not b1.a
@@ -46,14 +32,14 @@ def test_composite_record_basic():
 # -------------------------------------------------------------------
 
 
-class MyRecord(TemplateRecord):
-    a = Wire(UInt(8))
-    b = Wire(UInt(4))
+class MyRecord(Record):
+    a = UInt(8)
+    b = UInt(4)
 
 
-class RecordWithArray(TemplateRecord):
-    a   = Wire(UInt(8))
-    vec = Array([Wire(UInt(2)) for _ in range(3)])  # 3×2 bits
+class RecordWithArray(Record):
+    a = UInt(8)
+    vec = ArrayType(UInt(2), 3)  # 3×2 bits
 
 
 # -------------------------------------------------------------------
@@ -61,11 +47,11 @@ class RecordWithArray(TemplateRecord):
 # -------------------------------------------------------------------
 
 
-def test_compositerecord_instance_clones_wires():
+def test_compositerecord_instance_owns_wires():
     reset_shared_cache()
 
-    b0 = MyRecord()
-    b1 = MyRecord()
+    b0 = Wire(MyRecord)
+    b1 = Wire(MyRecord)
 
     # Each instance must have its own wires
     assert isinstance(b0.a, Signal)
@@ -83,48 +69,23 @@ def test_compositerecord_instance_clones_wires():
     assert b0.b.kind == "wire"
 
 
-def test_compositerecord_templates_collected():
-    # Class-level fields are captured as per-class templates. They also remain class attributes,
-    # which is what gives IDE autocomplete on the field names.
-    tmpl = MyRecord._record_field_templates
-    assert set(tmpl.keys()) == {"a", "b"}
-    assert tmpl["a"].kind == "wire" and tmpl["a"].typ.width == 8
-    assert tmpl["b"].kind == "wire" and tmpl["b"].typ.width == 4
+def test_class_fields_are_descriptors():
+    assert tuple(MyRecord.type().fields) == ("a", "b")
+    assert MyRecord.a == UInt(8)
+    assert MyRecord.b == UInt(4)
 
 
-def test_compositerecord_override_field_in_ctor():
-    reset_shared_cache()
-
-    custom_a = Wire(UInt(8))
-    b = MyRecord(a=custom_a)
-
-    # 'a' is the override; 'b' is still auto-cloned (distinct from the class template).
-    assert b.a is custom_a
-    assert isinstance(b.b, Signal)
-    assert b.b is not MyRecord._record_field_templates["b"]
+def test_record_requires_the_declared_fields():
+    with pytest.raises(TypeError, match="each declared field"):
+        MyRecord(a=Wire(UInt(8)))
+    with pytest.raises(TypeError, match="each declared field"):
+        MyRecord(a=Wire(UInt(8)), b=Wire(UInt(4)), extra=Wire(UInt(3)))
 
 
-def test_compositerecord_unknown_kwarg_adds_field():
-    # Lenient: an undeclared kwarg adds a field rather than raising.
-    reset_shared_cache()
-
-    extra = Wire(UInt(3))
-    b = MyRecord(x=extra)
-
-    assert b.x is extra
-    # The new field participates in flattening / width (a=8, b=4, x=3 -> 15).
-    assert b.width == 8 + 4 + 3
-
-
-def test_compositerecord_clone_preserves_kind():
-    # Templates may carry any direction/kind (not wire-only); clones preserve it and take the
-    # field-key as the port name.
-    reset_shared_cache()
-
-    class Bundle(TemplateRecord):
-        i = Input(UInt(8))
-        o = Output(UInt(4))
-        r = Register(UInt(2))
+def test_mixed_directions_belong_to_io_records():
+    class Bundle(IORecord):
+        def __init__(self):
+            super().__init__(i=Input(UInt(8)), o=Output(UInt(4)), r=Register(UInt(2)))
 
     b0 = Bundle()
     b1 = Bundle()
@@ -132,14 +93,14 @@ def test_compositerecord_clone_preserves_kind():
     assert b0.i.kind == "input"
     assert b0.o.kind == "output"
     assert b0.r.kind == "reg"
-    assert b0.i is not b1.i              # cloned per instance
+    assert b0.i is not b1.i              # allocated per instance
     assert b0.i.name == "i" and b0.o.name == "o" and b0.r.name == "r"
 
 
 def test_compositerecord_to_bits_and_width():
     reset_shared_cache()
 
-    b = MyRecord()
+    b = Wire(MyRecord)
     bits = b.to_bits()
 
     # Width = 8 + 4 = 12
@@ -153,7 +114,7 @@ def test_compositerecord_to_bits_and_width():
 def test_compositerecord_assign_from_bits_slices_correctly():
     reset_shared_cache()
 
-    b = MyRecord()
+    b = Wire(MyRecord)
 
     # Total width 12 bits, use a constant with that width
     val = 0xABC  # 0b1010_1011_1100 (just something nontrivial)
@@ -183,8 +144,8 @@ def test_compositerecord_assign_from_bits_slices_correctly():
 def test_compositerecord_elementwise_assign_from_other_record():
     reset_shared_cache()
 
-    src = MyRecord()
-    dst = MyRecord()
+    src = Wire(MyRecord)
+    dst = Wire(MyRecord)
 
     # For clarity, drive src.a/src.b with constants
     src.a <<= Const(0x12, UInt(8))
@@ -201,11 +162,11 @@ def test_compositerecord_elementwise_assign_from_other_record():
     assert dst.b._driver is src.b
 
 
-def test_compositerecord_with_nested_array_clone_and_width():
+def test_compositerecord_with_nested_array_and_width():
     reset_shared_cache()
 
-    b0 = RecordWithArray()
-    b1 = RecordWithArray()
+    b0 = Wire(RecordWithArray)
+    b1 = Wire(RecordWithArray)
 
     # a: 8 bits, vec: 3×2 bits → total width = 8 + 6 = 14
     assert b0.width == 14
@@ -234,7 +195,7 @@ def test_compositerecord_with_nested_array_clone_and_width():
 def test_compositerecord_with_nested_array_assign_from_bits():
     reset_shared_cache()
 
-    b = RecordWithArray()
+    b = Wire(RecordWithArray)
 
     # 8 + 3×2 = 14 bits
     val = 0x2A3F  # any value; lower 14 bits used
@@ -261,7 +222,7 @@ def _eval_expr(e: Expr) -> int:
 
 
 # -------------------------------------------------------------------
-# Signal <-> Composite assignment (BitSerializableLike: a composite is packed to a single
+# Signal <-> Composite assignment (HDLValueLike: a composite is packed to a single
 # bitvector when it drives a signal, and sliced back across leaves in reverse).
 # MyRecord packs as: a = bits[0:8] (LSBs), b = bits[8:12].
 # -------------------------------------------------------------------
@@ -270,7 +231,7 @@ def _eval_expr(e: Expr) -> int:
 def test_signal_assigned_from_composite_packs_bits():
     # signal <<= composite : the composite is packed via to_bits() into the signal's driver.
     reset_shared_cache()
-    rec = MyRecord()
+    rec = Wire(MyRecord)
     rec.a <<= Const(0x5A, UInt(8))
     rec.b <<= Const(0xC, UInt(4))
 
@@ -284,7 +245,7 @@ def test_signal_assigned_from_composite_packs_bits():
 def test_signal_assigned_from_composite_width_fits():
     # A wider target zero-extends: fit_width is applied after to_bits().
     reset_shared_cache()
-    rec = MyRecord()
+    rec = Wire(MyRecord)
     rec.a <<= Const(0x5A, UInt(8))
     rec.b <<= Const(0xC, UInt(4))
 
@@ -301,7 +262,7 @@ def test_composite_assigned_from_signal_unpacks_bits():
     src = Wire(UInt(12))
     src <<= Const(0xC5A, UInt(12))
 
-    dst = MyRecord()
+    dst = Wire(MyRecord)
     dst <<= src
 
     assert _eval_expr(dst.a) == 0x5A          # bits[0:8]
@@ -314,27 +275,9 @@ def test_signal_composite_signal_roundtrip():
     src = Wire(UInt(12))
     src <<= Const(0xABC, UInt(12))
 
-    mid = MyRecord()
+    mid = Wire(MyRecord)
     mid <<= src                               # unpack into the record's leaves
     out = Wire(UInt(12))
     out <<= mid                               # repack the record into a scalar
 
     assert _eval_expr(out) == 0xABC
-
-
-if __name__ == "__main__":
-    test_composite_record_basic()
-    test_compositerecord_instance_clones_wires()
-    test_compositerecord_templates_collected()
-    test_compositerecord_override_field_in_ctor()
-    test_compositerecord_unknown_kwarg_adds_field()
-    test_compositerecord_clone_preserves_kind()
-    test_compositerecord_to_bits_and_width()
-    test_compositerecord_assign_from_bits_slices_correctly()
-    test_compositerecord_elementwise_assign_from_other_record()
-    test_compositerecord_with_nested_array_clone_and_width()
-    test_compositerecord_with_nested_array_assign_from_bits()
-    test_signal_assigned_from_composite_packs_bits()
-    test_signal_assigned_from_composite_width_fits()
-    test_composite_assigned_from_signal_unpacks_bits()
-    test_signal_composite_signal_roundtrip()

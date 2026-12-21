@@ -3,7 +3,7 @@
 Covers declaration, Flipped/connect wiring, on-interface behaviour (`fire`), and end-to-end
 simulation of small designs built from them.
 """
-from spire import Component, IORecord, Input, Output, UInt, Bool, Flipped, connect, Simulator
+from spire import Component, IORecord, Input, Output, UInt, Bool, Flipped, connect, forward, Simulator
 from spire.expr import reset_shared_cache
 from spire.interfaces import Flow, Stream, MemPort
 
@@ -38,16 +38,13 @@ class AddOne(Component):
 
 class StreamTop(Component):
     def __init__(self):
-        self.io = IORecord(y=Output(UInt(8)), y_valid=Output(Bool()),
-                           y_ready=Input(Bool()), fired=Output(Bool()))
+        self.io = IORecord(y=Stream(UInt(8)), fired=Output(Bool()))
         self.elaborate()
 
     def elaborate(self):
         producer, stage = Producer(), AddOne()
         connect(stage.io.inp, producer.io.out)      # one line wires valid/data fwd + ready back
-        self.io.y <<= stage.io.out.data
-        self.io.y_valid <<= stage.io.out.valid
-        stage.io.out.ready <<= self.io.y_ready
+        forward(self.io.y, stage.io.out)
         self.io.fired <<= stage.io.out.fire()        # behaviour lives on the interface: valid & ready
 
 
@@ -57,7 +54,7 @@ def test_stream_pipeline_simulates():
     sim.set("y_ready", 1)
     sim.eval()
     out = sim.peek_outputs()
-    assert out["y"] == 0xA6          # 0xA5 + 1
+    assert out["y_data"] == 0xA6     # 0xA5 + 1
     assert out["y_valid"] == 1
     assert out["fired"] == 1          # valid & ready
 

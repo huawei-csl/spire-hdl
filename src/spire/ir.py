@@ -473,7 +473,7 @@ class _SignalCollector(ExprVisitor[None]):
         # back to inputs).
         owner = getattr(s, "_owning_component", None)
         if owner is not None and getattr(owner, "_is_blackbox", False):
-            for peer in owner.get_ios().to_list():
+            for peer in owner.get_ios().signals():
                 if peer is not s:
                     self.visit(peer)
 

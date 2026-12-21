@@ -1,71 +1,155 @@
 from __future__ import annotations
 
-from dataclasses import fields, is_dataclass, make_dataclass
-from typing import Any, Iterable, List, Tuple, Union
+from abc import ABCMeta
+from dataclasses import dataclass, fields, is_dataclass
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Self, overload
 
 from spire.composite.base import HDLComposite
-from spire.expr import Expr, Signal
-from spire.hdl_traits import BitSerializable
+from spire.expr import Expr
+from spire.hdl_traits import HDLValue
+from spire.shape import HDLCompositeType, HDLShape, Shape
 
 
-class CompositeRecord(HDLComposite):
-    """Record composite: field names become signal names, direction is explicit.
+def layout_of(spec: Shape) -> HDLShape:
+    """Resolve a declared type without allocating hardware."""
+    if isinstance(spec, HDLShape):
+        return spec
+    if isinstance(spec, type) and issubclass(spec, Record) and spec is not Record:
+        return spec.type()
+    raise TypeError(f"Expected an HDLShape (HDLType or composite descriptor) or Record class, got {type(spec).__name__}")
 
-    Fields may be ``Signal`` ports (typically :class:`~spire.expr.Input` /
-    :class:`~spire.expr.Output`) or nested ``HDLComposite`` values (``Array``, fixed/float
-    types, other records); non-``BitSerializable`` instance attributes are ignored, not rejected.
-    ``to_list()`` flattening, ``width``, ``to_bits`` and ``<<=`` / ``@=`` all come from
-    :class:`HDLComposite`.
 
-    Build it whichever way fits::
+def _check_value(name: str, expected: HDLShape, value: object) -> Expr | HDLComposite:
+    if not isinstance(value, (Expr, HDLComposite)) or value.typ != expected:
+        raise TypeError(f"{name} does not match its declared type {expected!r}")
+    return value
 
-        # 1. inline / dynamic — the field set is decided at the call site
-        io = CompositeRecord(addr=Input(UInt(8)), data=Output(SInt(16)))
 
-        # 2. a subclass whose __init__ calls super().__init__(...) — reusable / parameterized
-        class Packet(CompositeRecord):
-            def __init__(self, n=4):
-                super().__init__(addr=Wire(UInt(8)),
-                                 lanes=Array([Wire(UInt(4)) for _ in range(n)]))
+class CompositeRecord(HDLComposite["RecordType[Any]"]):
+    """Group existing hardware without changing its names or directions."""
 
-    Autocomplete / type hints:
+    @property
+    def typ(self) -> RecordType[Self]:
+        return self._layout
 
-        class Packet(CompositeRecord):
-            addr:    Wire          # annotations -> autocomplete on packet.addr / packet.payload
-            payload: Wire
-            def __init__(self):
-                super().__init__(addr=Wire(UInt(8)), payload=Wire(SInt(16)))
-    """
+    def __init__(self, /, **values: object) -> None:
+        for name in values:
+            if name.startswith("_") or hasattr(CompositeRecord, name):
+                raise ValueError(f"Invalid or reserved record field {name!r}")
+        self._infer_layout(values)
+        for key, value in values.items():
+            setattr(self, key, value)
 
-    def __init__(self, **field_values: object) -> None:
-        for field_name, val in field_values.items():
-            # Direct Signal port: named by its field key unless the user chose a name (records also
-            # merely *group* existing signals — an operand bundle must not rename its arguments).
-            if isinstance(val, Signal):
-                val.name = val._given_name or field_name
-            # Nested bundle/array: leaves are named by the full field path (``up`` + ``valid`` ->
-            # ``up_valid``). Names are rebuilt from this record as the root, so an enclosing
-            # record's later walk replaces them wholesale — no duplicated path segments at depth.
-            elif isinstance(val, HDLComposite):
-                val._assign_port_names(field_name)
-            setattr(self, field_name, val)
+    def __post_init__(self) -> None:
+        # Dataclass constructors assign their own fields.
+        assert is_dataclass(self)
+        self._infer_layout({f.name: getattr(self, f.name) for f in fields(self)})
 
-    def _raw_fields(self) -> list:
-        """Field values without flattening (avoids recursion into to_list)."""
-        if is_dataclass(self):
-            return [getattr(self, f.name) for f in fields(self)]
-        return list(vars(self).values())
+    def _infer_layout(self, values: Mapping[str, object]) -> None:
+        layouts = {k: v.typ for k, v in values.items() if isinstance(v, HDLValue)}
+        super().__init__(RecordType(_value_class=type(self), **layouts))
 
-    def to_list_first_level(self) -> List[BitSerializable]:
-        return [v for v in self._raw_fields() if isinstance(v, BitSerializable)]
+    @classmethod
+    def from_layout(cls, layout: RecordType[Self], port) -> Self:
+        # Subclass constructors may take dimensions or build directed IO. Rebuild
+        # only the declared fields, with the direction requested by the caller.
+        value = cls._allocate(layout)
+        for key, field in layout.fields.items():
+            setattr(value, key, port(field))
+        return value
 
-    def _named_children(self) -> List[Tuple[str, BitSerializable]]:
-        """Field (name, value) pairs — used to build hierarchical port names."""
-        if is_dataclass(self):
-            items = [(f.name, getattr(self, f.name)) for f in fields(self)]
-        else:
-            items = list(vars(self).items())
-        return [(k, v) for k, v in items if isinstance(v, BitSerializable)]
+    def __setattr__(self, name: str, value: object) -> None:
+        layout = vars(self).get("_layout")
+        if layout is not None and name in layout.fields:
+            _check_value(name, layout.fields[name], value)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name in self.typ.fields:
+            raise AttributeError(f"Cannot delete record field {name!r}")
+        super().__delattr__(name)
+
+    def _named_children(self) -> list[tuple[str, HDLValue]]:
+        return [(key, getattr(self, key)) for key in self.typ.fields]
+
+    def to_list_first_level(self) -> list[HDLValue]:
+        return [getattr(self, key) for key in self.typ.fields]
+
+
+@dataclass(frozen=True, init=False, eq=False)
+class RecordType[R: CompositeRecord](HDLCompositeType[R]):
+    """Ordered layout and the class to use when creating a fresh value."""
+
+    fields: Mapping[str, HDLShape]
+    value_class: type[R]
+
+    def __init__(self, *, _value_class: type[R] = CompositeRecord, **fields: Shape):
+        if not fields:
+            raise ValueError("A RecordType needs at least one field")
+        for name in fields:
+            if not name.isidentifier() or name.startswith("_") or hasattr(CompositeRecord, name):
+                raise ValueError(f"Invalid or reserved record field {name!r}")
+        layouts = {name: layout_of(spec) for name, spec in fields.items()}
+        object.__setattr__(self, "fields", MappingProxyType(layouts))
+        object.__setattr__(self, "value_class", _value_class)
+        object.__setattr__(self, "width", sum(field.width for field in layouts.values()))
+
+    def __eq__(self, other: object) -> bool:
+        # Mapping equality alone ignores packing order.
+        return self is other or (
+            isinstance(other, RecordType)
+            and self.value_class is other.value_class
+            and tuple(self.fields.items()) == tuple(other.fields.items())
+        )
+
+
+class _RecordMeta(ABCMeta):
+    if TYPE_CHECKING:
+        # A nested declaration (header = Header) becomes a Header on instances.
+        @overload
+        def __get__[R](cls: type[R], instance: Record, owner: type | None = None) -> R: ...
+        @overload
+        def __get__[R](cls: type[R], instance: object, owner: type | None = None) -> type[R]: ...
+        def __get__(cls: type, instance, owner=None) -> Any: ...
+
+
+class Record(CompositeRecord, metaclass=_RecordMeta):
+    """A named declaration. Each instance shares its class's descriptor."""
+
+    _declaration: RecordType[Self]
+
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        fields = {}
+        for base in cls.__bases__:
+            if issubclass(base, Record) and base is not Record:
+                fields.update(base.type().fields)
+        for name, value in vars(cls).items():
+            if isinstance(value, HDLValue):
+                raise TypeError(f"{cls.__name__}.{name} must be a shape, e.g. UInt(8) instead of Wire(UInt(8))")
+            if isinstance(value, HDLShape) or (isinstance(value, type) and issubclass(value, Record)):
+                if hasattr(Record, name):
+                    raise ValueError(f"Reserved record field {name!r}")
+                fields[name] = value
+            elif name in fields:
+                raise TypeError(f"Cannot replace inherited field {name!r} with a non-shape")
+        cls._declaration = RecordType(_value_class=cls, **fields)
+
+    @classmethod
+    def type(cls) -> RecordType[Self]:
+        """Return the shared layout declared by this record class."""
+        return cls._declaration
+
+    def __init__(self, **values):
+        if not values:
+            raise TypeError(f"Use Wire({type(self).__name__}) to create a record of wires")
+        layout = type(self).type()
+        if values.keys() != layout.fields.keys():
+            raise TypeError(f"{type(self).__name__} requires a hardware value for each declared field")
+        HDLComposite.__init__(self, layout)
+        for name, value in values.items():
+            setattr(self, name, value)
 
 
 # IO normalization — lives here (the composite layer) so the dependency points one way:
@@ -87,87 +171,11 @@ def _to_composite(obj: Any) -> "CompositeRecord":
         pairs = list(obj.items())
     else:  # plain object with __dict__
         pairs = list(vars(obj).items())
-    # init=False so CompositeRecord.__init__ runs (field-key → port naming); eq=False so no dataclass __eq__
-    # is generated (it would compare Signals, i.e. build hardware).
-    DynIO = make_dataclass("DynIO", [(n, type(v)) for n, v in pairs], bases=(CompositeRecord,), init=False, eq=False)
-    return DynIO(**{n: v for n, v in pairs})
+    io = CompositeRecord(**dict(pairs))
+    io._assign_port_names()
+    return io
 
 
 def iter_values(obj: Any) -> Iterable[Any]:
     """Flatten an IO container (dataclass, namedtuple, dict, or HDLComposite) into leaf Signals."""
     return _to_composite(obj).to_list()
-
-
-# ===========================================================================
-# DEPRECATED — class-template record (`TemplateRecord`) and its cloning helper.
-# Kept only for the tests that exercise the cloning behaviour; not used anywhere
-# else. Prefer `CompositeRecord` with an explicit `__init__` (plus field
-# annotations for autocomplete). See the `TemplateRecord` docstring for why.
-# ===========================================================================
-
-def _clone_template(tmpl: BitSerializable, key: str) -> BitSerializable:
-    """Clone a class-level field template so each instance gets its own leaves.
-
-    A ``Signal`` is rebuilt fresh, preserving ``kind`` (wire/input/output/reg) and any reg
-    ``init`` and taking ``key`` as its port name; a nested composite clones its own shape
-    (``Array`` / fixed / float / nested record).
-    """
-    if isinstance(tmpl, Signal):
-        clone = Signal(typ=tmpl.typ, kind=tmpl.kind, name=key)
-        if tmpl.kind == "reg" and tmpl._init is not None:
-            clone._init = tmpl._init
-        clone._no_reset = tmpl._no_reset
-        return clone
-    if isinstance(tmpl, HDLComposite):
-        return tmpl.get_wire_clone()
-    raise TypeError(f"Unsupported record field template for {key!r}: {type(tmpl)}")
-
-
-class TemplateRecord(CompositeRecord):
-    """**Deprecated.** Class-template record: declare fields as class attributes and they are
-    cloned per instance (preserving ``kind`` and taking the field name as the port name)::
-
-        class Bus(TemplateRecord):
-            data  = Wire(UInt(8))
-            valid = Output(UInt(1))
-
-    .. deprecated::
-        Bare class attributes read as state *shared across instances* in normal Python, but this
-        class silently clones them per instance instead — which misleads anyone who hasn't read the
-        implementation. Prefer :class:`CompositeRecord` with an explicit ``__init__`` (plus field
-        annotations for autocomplete). Kept only for the tests that exercise the cloning behaviour;
-        not used anywhere else.
-    """
-
-    # Class-level field templates captured from a subclass body by __init_subclass__.
-    _record_field_templates: "dict[str, BitSerializable]" = {}
-
-    def __init_subclass__(cls, **kwargs: Any) -> None:
-        super().__init_subclass__(**kwargs)
-        templates = {
-            name: value
-            for name, value in cls.__dict__.items()
-            if not name.startswith("_") and isinstance(value, BitSerializable)
-        }
-        if templates:
-            cls._record_field_templates = templates
-
-    def __init__(self, **field_values: object) -> None:
-        templates = self._record_field_templates
-        if templates:
-            # Clone each declared field (an override kwarg wins), preserving declaration order; any
-            # remaining kwargs are appended as extra fields (lenient). The base __init__ then does
-            # the actual port-naming + setattr.
-            merged = {
-                key: field_values.pop(key) if key in field_values else _clone_template(tmpl, key)
-                for key, tmpl in templates.items()
-            }
-            merged.update(field_values)
-            field_values = merged
-        super().__init__(**field_values)
-
-    @classmethod
-    def wire_like(cls, template: "TemplateRecord" = None) -> "TemplateRecord":
-        """Clone factory used when a record is itself a field template: the shape is fixed by the
-        class, so build a fresh default instance (``template`` is ignored)."""
-        return cls()

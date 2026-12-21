@@ -2,7 +2,7 @@ from collections import defaultdict
 from typing import DefaultDict, Dict, List
 
 from spire.helpers import get_yosys_transistor_count, run_vectors
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, MultiplierTestVectorsInt, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic, StageBasedMultiplierIO
+from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, MultiplierTestVectorsInt, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic
 from spire.expr import Bool, Concat, Const, Expr, SInt, Signal, UInt
 from spire.component import Netlist
 
@@ -15,16 +15,12 @@ class BaughWooleyPartialProductGenerator(PartialProductGeneratorBase):
         self.upper_correction = upper_correction
         self.lower_correction = lower_correction
 
-    def generate_columns(
-        self, io: StageBasedMultiplierIO
-    ) -> DefaultDict[int, List[Expr]]:
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
         cols: DefaultDict[int, List[Expr]] = defaultdict(list)
 
-        a = io.a
-        b = io.b
         wa = a.typ.width
         wb = b.typ.width
-        out_bits = io.y.typ.width
+        out_bits = self.config.out_width
 
         # ordinary partial products
         for i in range(wa - 1):

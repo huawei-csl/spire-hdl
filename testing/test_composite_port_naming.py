@@ -56,9 +56,22 @@ def test_explicit_name_replaces_leaf_key_only():
 
 def test_wire_fields_get_field_path_names():
     reset_shared_cache()
-    rec = CompositeRecord(top=Wire(UInt(4)), sub=CompositeRecord(inner=Wire(UInt(4))),
+    rec = IORecord(top=Wire(UInt(4)), sub=CompositeRecord(inner=Wire(UInt(4))),
                           named=Wire(UInt(4), name="kept"))
     assert _leaf_names(rec) == ["top", "sub_inner", "kept"]
+
+def test_grouping_existing_hardware_never_renames_ports():
+    from spire import ArrayType
+    from spire.interfaces import Flow
+    matrix = Input(ArrayType(UInt(4), 2, 2), name="a")
+    bus = Flow(UInt(3))
+    IORecord(source=bus)
+    for leaf in matrix.signals():
+        CompositeRecord(a=leaf)
+    CompositeRecord(other=bus)
+    assert _leaf_names(matrix) == ["a_0_0", "a_0_1", "a_1_0", "a_1_1"]
+    assert _leaf_names(bus) == ["source_valid", "source_data"]
+
 
 def test_wrapping_existing_named_signals_does_not_rename_them():
     reset_shared_cache()

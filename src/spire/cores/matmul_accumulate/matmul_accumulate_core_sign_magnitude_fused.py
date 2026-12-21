@@ -8,10 +8,10 @@ from typing import Callable, DefaultDict, Iterable, List, Literal, Optional
 from spire.composite.array import Array
 from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_lib import FSAOption, PPAOption, PPGOption
 from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding, is_signed
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import StageBasedMultiplierIO, TwoInputAritConfig
+from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import TwoInputAritConfig
 
-from spire.cores.matmul_accumulate.matmul_accumulate_core_sign_magnitude import SignMagnitudeEncoderConfig
-from spire.expr import Bool, Concat, Const, Expr, HDLType, SInt, Signal, UInt
+from spire.cores.matmul_accumulate.matmul_accumulate_core_sign_magnitude import SignMagnitudeEncoderConfig, encode_matrix
+from spire.expr import Bool, Concat, Const, Expr, HDLType, Signal
 from spire.component import Component, Netlist
 from spire.arithmetic.int_arithmetic_config import (
     AdderConfig,
@@ -88,7 +88,7 @@ def fused_inner_product(vec_a: Iterable[Expr], vec_b: Iterable[Expr], c_term: Ex
 
     merged_cols_pos: DefaultDict[int, List[Expr]] = defaultdict(list)
     merged_cols_neg: DefaultDict[int, List[Expr]] = defaultdict(list)
-    for idx, (a_sig, b_sig) in enumerate(zip(a_list, b_list)):
+    for a_sig, b_sig in zip(a_list, b_list):
         # manual sign extension (not efficient)
         # a_sig_1 = cast(fit_width(a_sig, SInt(result_width)), UInt(result_width))
         # b_sig_1 = cast(fit_width(b_sig, SInt(result_width)), UInt(result_width))
@@ -98,12 +98,7 @@ def fused_inner_product(vec_a: Iterable[Expr], vec_b: Iterable[Expr], c_term: Ex
         sign_b = b_sig[-1]
         # compute sign bit of product
         sign_product = sign_a ^ sign_b
-        io = StageBasedMultiplierIO(
-            a=a_sig_1,
-            b=b_sig_1,
-            y=Signal(name=f"pp_{idx}", typ=UInt(result_width), kind="wire") # dummy, is not used
-        )
-        cols_tot = ppg.generate_columns(io)
+        cols_tot = ppg.generate_columns(a_sig_1, b_sig_1)
 
         for weight, bits in cols_tot.items():
             if weight < result_width:
@@ -138,56 +133,18 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
         signed_io_type: bool = False,
     ):
         self.cfg = cfg
-        self.io_hdl_type = SInt if (is_signed(self.cfg.add_cfg.encoding) and signed_io_type) else UInt
-
-        def build_matrix(name: str, width: int, rows: int, cols: int, kind: str = "wire") -> Array:
-            return Array(
-                [
-                    Array(
-                        [
-                            Signal(name=f"{name}_{i}_{j}", typ=self.io_hdl_type(width), kind=kind)
-                            for j in range(cols)
-                        ]
-                    )
-                    for i in range(rows)
-                ]
-            )
-
-        self.A = build_matrix("a", self.cfg.widths.a_width, self.cfg.dims.dim_m, self.cfg.dims.dim_k, kind="input")
-        self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, kind="input")
-        self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, kind="input")
+        self._build_inputs(cfg.dims, cfg.widths, signed_io_type and is_signed(cfg.add_cfg.encoding))
 
         self.elaborate()
 
         self.io = MatmulAccumulateIO(A=self.A, B=self.B, C=self.C, Y=self.Y)
         
     
-    def _encode_matrix(self, matrix: Array) -> Array:
-        enc_cfg = self.cfg.encoding_cfg
-        if enc_cfg is None or enc_cfg.encoder_cls is None:
-            return matrix
-    
-        encoded_rows = []
-        rows = len(matrix)
-        cols = len(matrix[0])
-        for i in range(rows):
-            encoded_row = []
-            for j in range(cols):
-                encoder = enc_cfg.encoder_cls(
-                    width=matrix[i, j].typ.width,
-                    clip_most_negative=enc_cfg.encoder_clip_most_negative,
-                )
-                encoder.io.i <<= matrix[i, j]
-                encoded_row.append(encoder.io.o)
-            encoded_rows.append(Array(encoded_row))
-    
-        return Array(encoded_rows)
-
     def elaborate(self):
         
-        encoded_A = self._encode_matrix(self.A)
-        encoded_B = self._encode_matrix(self.B)
-        encoded_C = self._encode_matrix(self.C)
+        encoded_A = encode_matrix(self.A, self.cfg.encoding_cfg)
+        encoded_B = encode_matrix(self.B, self.cfg.encoding_cfg)
+        encoded_C = encode_matrix(self.C, self.cfg.encoding_cfg)
         
         rows = []
         for i in range(self.cfg.dims.dim_m):

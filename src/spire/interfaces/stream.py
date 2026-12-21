@@ -3,18 +3,27 @@
 Declared in canonical *source* polarity (the producer drives ``valid`` + ``data``; the sink drives
 ``ready``). Use ``Flipped(Stream(payload))`` for the sink side.
 """
+
+from spire.hdl_traits import Assignable
 from spire.io_record import IORecord, Input, Output
-from spire.expr import Bool, HDLType
+from spire.shape import Bool, Shape
 
 
-class Stream(IORecord):
+class Stream[T: Assignable](IORecord):
     """Ready/valid handshake. Canonical = **source**: drives ``valid`` + ``data``; sink drives ``ready``.
 
     A transfer happens on the cycle where ``valid & ready``. The sink side is
     ``Flipped(Stream(payload))``.
+
+    Pass a descriptor or a Record class. Each channel
+    gets fresh ports with the same shape. All data travels from source to sink.
     """
 
-    def __init__(self, payload: HDLType):
+    valid: Output
+    ready: Input
+    data: T
+
+    def __init__(self, payload: Shape[T]):
         super().__init__(valid=Output(Bool()), ready=Input(Bool()), data=Output(payload))
 
     def fire(self):

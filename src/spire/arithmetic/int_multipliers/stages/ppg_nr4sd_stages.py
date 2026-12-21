@@ -11,7 +11,7 @@ from typing import DefaultDict, List
 
 from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import (
     CompressorTreeAccumulator, PartialProductGeneratorBase, RippleCarryFinalAdder,
-    StageBasedMultiplierBasic, StageBasedMultiplierIO,
+    StageBasedMultiplierBasic,
 )
 from spire.expr import Bool, Const, Expr
 
@@ -61,11 +61,10 @@ class NR4SDPartialProductGenerator(PartialProductGeneratorBase):
             return [zero] + [cur[j][0] for j in range(m)]
         raise ValueError(f"unknown carry_mode {self.carry_mode!r}")
 
-    def generate_columns(self, io: StageBasedMultiplierIO) -> DefaultDict[int, List[Expr]]:
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
         cols: DefaultDict[int, List[Expr]] = defaultdict(list)
-        a, b = io.a, io.b
         wa, wb = a.typ.width, b.typ.width
-        out_bits = io.y.typ.width
+        out_bits = self.config.out_width
         a_signed = a.typ.signed
         if wb % 2 != 0:
             raise ValueError("NR4SD multiplier width must be even")

@@ -1,6 +1,5 @@
 import abc
 import warnings
-from dataclasses import make_dataclass
 
 from spire.expr import HDLType, Signal, UInt
 from spire.memory import _MemoryArray
@@ -62,7 +61,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         Contract: ``_ComponentMeta`` calls this the moment ``__init__`` returns, so every subclass must
         have ``self.io`` set — or ``get_ios()`` overridden — by then, else construction fails fast here.
         """
-        for sig in self.get_ios().to_list():
+        for sig in self.get_ios().signals():
             sig._owning_component = self
 
     # define attribute name
@@ -123,9 +122,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         # collection, once the auto mode can see the registers.
         module = Netlist(name or self.name, with_clock=False, with_reset=False)
 
-        for sig in self.get_ios().to_list():
-            sig: Signal
-
+        for sig in self.get_ios().signals():
             # Clock and reset are framework-provided, never IO leaves: added automatically for registered designs,
             # or requested via with_clock/with_reset.
             if sig.name in ("clk", "rst"):
@@ -224,22 +221,18 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             return s
 
         used: Dict[str, int] = {}
-        io_fields: List[tuple[str, type]] = []
         values: Dict[str, Signal] = {}
         for sig in port_signals:
             base = sanitize(sig.name)
             idx = used.get(base, 0)
             used[base] = idx + 1
             field_name = base if idx == 0 else f"{base}_{idx}"
-            io_fields.append((field_name, Signal))
             values[field_name] = sig
 
-        # init=False: CompositeRecord.__init__ names leaves by field key; eq=False: no Signal-comparing __eq__.
-        IO = make_dataclass("IO", io_fields, bases=(CompositeRecord,), init=False, eq=False)
-        return ImportedComponent(IO(**values))
+        return ImportedComponent(CompositeRecord(**values))
 
     def get_spec(self) -> Dict[str, HDLType]:
-        return {s.name: s.typ for s in self.get_ios().to_list()}
+        return {s.name: s.typ for s in self.get_ios().signals()}
 
     # Renamed for clarity; aliases kept for one release.
     to_module = to_netlist       # deprecated
@@ -290,9 +283,10 @@ class CustomVerilogComponent(Component):
         - for blackboxes, sets ``self._is_blackbox`` when no output had an elaborate driver — the cue the
           collector uses to peer-seed the inputs.
         """
-        io_ids = {id(s) for s in self.get_ios().to_list()}
+        ports = list(self.get_ios().signals())
+        io_ids = {id(s) for s in ports}
         stack: List = []
-        for sig in self.get_ios().to_list():
+        for sig in ports:
             if sig.kind == "output":
                 sig._no_emit_drive = True
                 if sig._driver is not None:
