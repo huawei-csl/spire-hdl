@@ -1,10 +1,9 @@
 from dataclasses import dataclass
 from enum import Enum
-from typing import List, Optional
+from typing import Optional
 
-from spire.composite.base import HDLComposite
-from spire.expr import Const, Expr, ExprLike, HDLType, Resize, SInt, Wire, as_expr, fit_type, fit_width, reinterpret
-from spire.hdl_traits import BitSerializable
+from spire.composite.base import Numeric
+from spire.expr import Const, Expr, HDLType, Resize, SInt, fit_type, reinterpret
 from spire.shape import HDLCompositeType
 
 
@@ -56,7 +55,7 @@ class ARITHQuant(Enum):
     SatRnd = "SatRnd"
 
 
-class FixedPoint(HDLComposite[FixedPointType]):
+class FixedPoint(Numeric[FixedPointType]):
     """
     Fixed-point composite backed by a single Expr/Signal, with an explicit
     FixedPointType describing width/frac/sign.
@@ -76,33 +75,6 @@ class FixedPoint(HDLComposite[FixedPointType]):
 
     """
 
-    def __init__(
-        self,
-        ftype: FixedPointType,
-        name: Optional[str] = None,
-        bits: Optional[ExprLike] = None,
-    ):
-        self._layout = ftype
-        packed = ftype.to_hdl_type()
-        self._bits: Expr = Wire(packed, name=name) if bits is None else fit_width(as_expr(bits), packed)
-
-    # ---- Introspection ----
-
-    @property
-    def bits(self) -> Expr:
-        """Underlying HDL Expr for the raw fixed-point bits."""
-        return self._bits
-
-    @property
-    def typ(self) -> FixedPointType:
-        assert self._layout is not None
-        return self._layout
-
-    @property
-    def ftype(self) -> FixedPointType:
-        """Alias for the numeric format."""
-        return self.typ
-
     @property
     def width_frac(self) -> int:
         return self.typ.width_frac
@@ -114,11 +86,6 @@ class FixedPoint(HDLComposite[FixedPointType]):
     @property
     def signed(self) -> bool:
         return self.typ.signed
-
-    # ---- HDLComposite API ----
-
-    def to_list_first_level(self) -> List[BitSerializable]:
-        return [self._bits]
 
     # ---------------------------------
     # Internal helpers for arithmetic

@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, List, Optional, Tuple
 
 from spire.expr import Const, Expr, ExprLike, Signal, as_expr, mux
-from spire.hdl_traits import BitSerializable
+from spire.hdl_traits import HDLValue
 from spire.selection_analysis import DisjointnessTracker
 
 
@@ -407,7 +407,7 @@ def _patch_signal_assignments() -> None:
     original_assign = Signal.assign
 
     def conditional_assign(self: Signal, rhs):
-        if isinstance(rhs, BitSerializable) and not isinstance(rhs, Expr):
+        if isinstance(rhs, HDLValue) and not isinstance(rhs, Expr):
             rhs = rhs.to_bits()  # pack composites before gating, as the unconditional path does
         wrapped_rhs = _apply_active_conditions_to_expr(self, rhs)
         result = original_assign(self, wrapped_rhs)

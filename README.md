@@ -260,9 +260,9 @@ The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_mul
 Spire includes structured, bit-packable composites for cleaner interfaces and bulk assignments ([`composite/`](src/spire/composite)). See [`README_composite_types.md`](docs/README_composite_types.md) for the full reference with an example for every type:
 
 - `HDLShape` describes a layout. Declare a `Record` with fields such as `tag = UInt(4)` and `samples = ArrayType(SInt(8), 2)`. For a record called `Packet`, `Packet.type()` gives its descriptor, `Wire(Packet)` builds wires and `Stream(Packet)` carries a complete packet with its methods.
-- `HDLComposite` defines the base "pack to bits" API that powers all composites ([`base.py`](src/spire/composite/base.py)).
-- `Array` offers N-dimensional indexing, packed assignment (`<<=`), and element-wise assignment (`@=`) for nested vectors or composites ([`array.py`](src/spire/composite/array.py)).
-- `CompositeRecord` is the bundle of named fields that stays packable to a flat bitvector — build it inline (`CompositeRecord(a=Input(...), ...)`), via a subclass `__init__` calling `super().__init__(...)`, or as a `@dataclass`; declare fields as annotations for IDE autocomplete ([`record.py`](src/spire/composite/record.py)).
+- Every composite stores a [layout descriptor](docs/README_type_system.md) in `.typ`. Both `Wire(value.typ)` and `Register(value.typ).value` preserve named records and their methods.
+- `Array` groups values of one type in a rectangular shape and offers N-dimensional indexing, packed assignment (`<<=`), and element-wise assignment (`@=`) for nested vectors or composites ([`array.py`](src/spire/composite/array.py)).
+- [`CompositeRecord`](src/spire/composite/record.py) groups existing hardware without renaming it. Use `IORecord` to give ports hierarchical names.
 - `FixedPoint` wraps a `Wire` or view with explicit total/frac widths and quantization helpers, keeping arithmetic readable while staying hardware-friendly ([`fixed_point.py`](src/spire/composite/fixed_point.py)).
 - `FloatingPoint` provides an IEEE-style view with `add`/`mul` helpers parameterized by exponent / fraction widths ([`floating_point.py`](src/spire/composite/floating_point.py)).
 - `CompositeRegister` stores any composite in a single register while preserving a structured view via `.value` ([`register.py`](src/spire/composite/register.py)).

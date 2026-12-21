@@ -6,7 +6,6 @@ from typing import DefaultDict, List
 
 from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import (
     PartialProductGeneratorBase,
-    StageBasedMultiplierIO,
     TwoInputAritConfig,
 )
 from spire.expr import Bool, Const, Expr
@@ -86,11 +85,9 @@ class BoothPrecomputedBPartialProductGenerator(PartialProductGeneratorBase):
         (True, True),
     )
 
-    def generate_columns(
-        self, io: StageBasedMultiplierIO
-    ) -> DefaultDict[int, List[Expr]]:
-        decode = precompute_booth_b_decode(io.b)
-        return self.generate_columns_precomputed(io.a, decode)
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
+        decode = precompute_booth_b_decode(b)
+        return self.generate_columns_precomputed(a, decode)
 
     def generate_columns_precomputed(
         self,

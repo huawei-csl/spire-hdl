@@ -1,7 +1,7 @@
 """Dimensions, indexing, replacement and hardware assignment for nested arrays."""
 import pytest
 
-from spire import ArrayType, Bool, Component, IORecord, Input, Output, Record, Register, Simulator, UInt, Wire
+from spire import ArrayType, Bool, Component, IORecord, Input, Output, Record, Register, SInt, Simulator, UInt, Wire
 from spire.composite.array import Array
 from spire.expr import Const, reset_shared_cache
 from spire.interfaces import Stream
@@ -101,16 +101,42 @@ def test_slice_errors_do_not_partially_modify_the_array():
     assert all(a is b for a, b in zip(before, matrix.signals(), strict=True))
 
 
-def test_manual_arrays_report_current_dimensions_and_detect_ragged_rows():
-    rows = Array([Array([1, 2]), Array([3, 4])])
+def test_manual_arrays_reject_ragged_rows_and_mismatched_replacements():
+    def row(n):
+        return Array([Wire(UInt(2)) for _ in range(n)])
+
+    rows = Array([row(2), row(2)])
     assert rows.shape == (2, 2)
-    rows[1] = Array([3])
-    with pytest.raises(ValueError, match="ragged"):
-        _ = rows.shape
-    with pytest.raises(ValueError, match="ragged"):
-        _ = rows.ndim
-    cell = rows[1, 0]
-    assert isinstance(cell, Const) and cell.value == 3
+    with pytest.raises(TypeError, match="declared type"):
+        rows[1] = row(1)
+    with pytest.raises(TypeError, match="declared type"):
+        Array([row(2), row(1)])
+    with pytest.raises(TypeError, match="declared type"):
+        rows[0, 0] = Wire(SInt(2))
+    assert rows.typ == ArrayType(UInt(2), 2, 2)
+    assert rows.width == rows.to_bits().width == 8
+
+
+@pytest.mark.parametrize("literal", [True, 0, -1, 7])
+def test_array_constructor_requires_typed_elements(literal):
+    x = Wire(UInt(4))
+    for values in ([literal], [literal, x], [x, literal]):
+        with pytest.raises(TypeError):
+            Array(values)
+
+
+def test_array_literals_need_a_destination_type():
+    x = Wire(UInt(4))
+    array = Array([x, Const(1, x.typ)])
+    assert array.typ == ArrayType(UInt(4), 2)
+    array[0] <<= 3
+    assert array[0] is x and x._driver is not None
+    array[1] = 7
+    assert array[1].typ == x.typ
+    with pytest.raises(ValueError, match="representable"):
+        array[1] = 16
+    with pytest.raises(TypeError, match="declared type"):
+        Array([x, Wire(SInt(4))])
 
 
 def test_indexed_drives_keep_signal_identity_and_pack_last_axis_first():

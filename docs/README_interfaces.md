@@ -109,7 +109,10 @@ Each operation builds fresh signals. `tx.data` and `rx.data` are independent `Pa
 values with the same methods and element types. A top-level array works too, for example
 `Stream(ArrayType(UInt(8), 4))`.
 
-Passing `Packet.type()` instead gives you the same layout as a generic `CompositeRecord`.
+`Stream(Packet)` and `Stream(Packet.type())` both give `.data` the type `Packet`.
+Use the class directly when you know it. Generic code can pass `value.typ` to
+build a stream from an existing value's descriptor.
+
 Use the same [type declaration](README_type_system.md#ports-channels-and-storage) for
 ports and channels. `Stream(ArrayType(Packet, 4))` keeps the methods on each packet.
 Channels reject live values, including undriven wires. For an interface that already

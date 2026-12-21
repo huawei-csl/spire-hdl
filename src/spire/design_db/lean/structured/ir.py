@@ -110,7 +110,7 @@ class IRComposite(Concat):
 
     def __init__(self, parts: Sequence):
         self.parts: List[Expr] = [_node(p) for p in parts]
-        self.typ = HDLType(sum(p.typ.width for p in self.parts))
+        Expr.__init__(self, HDLType(sum(p.typ.width for p in self.parts)))
         ws = set().union(*(_leaf_widths(p) for p in self.parts)) if self.parts else set()   # parts only: a
         if len(ws) > 1:                                                         # subclass may not be ready yet
             raise ValueError(f"IRComposite: leaves of different widths {sorted(ws)}; a Lean list needs one "

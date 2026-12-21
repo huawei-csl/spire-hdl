@@ -3,7 +3,7 @@ from typing import DefaultDict, List
 
 from spire.arithmetic.int_multipliers.eval.testvector_generation import to_encoding, MultiplierTestVectors
 from spire.helpers import get_yosys_transistor_count, run_vectors
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic, StageBasedMultiplierIO
+from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic
 from spire.expr import Bool, Const, Expr
 from spire.component import Netlist
 
@@ -13,16 +13,12 @@ class BoothOptimizedPartialProductGenerator(PartialProductGeneratorBase):
         (True, True),
     )
 
-    def generate_columns(
-        self, io: StageBasedMultiplierIO
-    ) -> DefaultDict[int, List[Expr]]:
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
         cols: DefaultDict[int, List[Expr]] = defaultdict(list)
 
-        a = io.a
-        b = io.b
         wa = a.typ.width
         wb = b.typ.width
-        out_bits = io.y.typ.width
+        out_bits = self.config.out_width
         a_signed = a.typ.signed
         b_signed = b.typ.signed
 

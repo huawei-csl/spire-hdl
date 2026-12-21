@@ -178,10 +178,7 @@ def test_name_overrides_the_inferred_base():
 # ---------------------------------------------------------------------------
 
 class _Packet(CompositeRecord):
-    """Record with a constructor argument and a non-HDL attribute."""
-
     def __init__(self, width: int = 8):
-        self.width_arg = width
         super().__init__(flag=Wire(Bool()), data=Wire(UInt(width)))
 
 
@@ -220,7 +217,7 @@ def test_array_pipeline_keeps_structure_and_delays():
     assert sim.peek("y") == 0x4433
 
 
-def test_record_pipeline_exposes_fields_and_extra_attrs():
+def test_record_pipeline_preserves_the_field_layout():
     reset_shared_cache()
 
     class Dut(Component):
@@ -234,7 +231,7 @@ def test_record_pipeline_exposes_fields_and_extra_attrs():
             pkt.data <<= self.io.d
             pkt_d = pipeline(pkt, name="pkt")
             assert isinstance(pkt_d, _Packet)
-            assert pkt_d.width_arg == 8          # non-HDL attributes survive the clone
+            assert pkt_d.typ is pkt.typ and pkt_d.data.typ == UInt(8)
             assert pkt_d.data is not pkt.data    # fresh leaves
             self.io.y <<= cat(pkt_d.data, pkt_d.flag)
 
@@ -287,7 +284,7 @@ def test_fixed_point_pipeline_round_trips_value():
         def elaborate(self):
             fp = FixedPoint(Q8_8, bits=self.io.x)
             fp_d = pipeline(fp, 2, name="fp")
-            assert isinstance(fp_d, FixedPoint) and fp_d.ftype == Q8_8
+            assert isinstance(fp_d, FixedPoint) and fp_d.typ == Q8_8
             self.io.y <<= fp_d.bits
 
     m = Dut().to_netlist("fp", with_clock=True)
@@ -369,7 +366,7 @@ def test_composite_register_is_delayed_as_its_value_type():
             acc <<= self.io.x
             acc_d = pipeline(acc, 2)              # the register, not its .value
             assert isinstance(acc_d, FixedPoint)  # comes back as what the register holds
-            assert acc_d.ftype == Q8_8
+            assert acc_d.typ == Q8_8
             self.io.y <<= acc_d.bits
 
     m = Dut().to_netlist("creg", with_clock=True, with_reset=True)

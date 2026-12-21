@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import TYPE_CHECKING, List, Optional
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Optional
 
-from spire.composite.base import HDLComposite
-from spire.expr import Expr, ExprLike, Wire, as_expr, fit_width
-from spire.hdl_traits import BitSerializable
+from spire.composite.base import Numeric
+from spire.expr import Expr, ExprLike
 from spire.shape import HDLCompositeType
 
 if TYPE_CHECKING:
@@ -24,6 +23,8 @@ class FloatingPointType(HDLCompositeType["FloatingPoint"]):
     fraction_width: int
     subnormal_support: bool = False
     always_subnormal_rounding: bool = False
+    adder_cfg: AdderConfig | None = field(default=None, kw_only=True, hash=False)
+    mult_cfg: MultiplierConfig | None = field(default=None, kw_only=True, hash=False)
 
     def __post_init__(self) -> None:
         if self.exponent_width < 1:
@@ -36,8 +37,22 @@ class FloatingPointType(HDLCompositeType["FloatingPoint"]):
     def width_total(self) -> int:
         return 1 + self.exponent_width + self.fraction_width
 
+    def same_format(self, other: FloatingPointType) -> bool:
+        """Arithmetic may combine values built with different implementations."""
+        return (
+            self.exponent_width == other.exponent_width
+            and self.fraction_width == other.fraction_width
+            and self.subnormal_support == other.subnormal_support
+            and self.always_subnormal_rounding == other.always_subnormal_rounding
+        )
 
-class FloatingPoint(HDLComposite[FloatingPointType]):
+    def with_config(self, adder_cfg: AdderConfig | None, mult_cfg: MultiplierConfig | None) -> FloatingPointType:
+        if adder_cfg is None and mult_cfg is None:
+            return self
+        return replace(self, adder_cfg=adder_cfg or self.adder_cfg, mult_cfg=mult_cfg or self.mult_cfg)
+
+
+class FloatingPoint(Numeric[FloatingPointType]):
     """Flat floating-point composite backed by a single Expr/Signal."""
 
     def __init__(
@@ -48,26 +63,15 @@ class FloatingPoint(HDLComposite[FloatingPointType]):
         adder_cfg: Optional[AdderConfig] = None,
         mult_cfg: Optional[MultiplierConfig] = None,
     ):
-        self._layout = ftype
-        self.adder_cfg = adder_cfg
-        self.mult_cfg = mult_cfg
-        packed = ftype.to_hdl_type()
-        self._bits: Expr = Wire(packed, name=name) if bits is None else fit_width(as_expr(bits), packed)
-
-    # ---- Introspection ----
-    @property
-    def bits(self) -> Expr:
-        return self._bits
+        super().__init__(ftype.with_config(adder_cfg, mult_cfg), name, bits)
 
     @property
-    def typ(self) -> FloatingPointType:
-        assert self._layout is not None
-        return self._layout
+    def adder_cfg(self) -> AdderConfig | None:
+        return self.typ.adder_cfg
 
     @property
-    def ftype(self) -> FloatingPointType:
-        """Alias for the numeric format."""
-        return self.typ
+    def mult_cfg(self) -> MultiplierConfig | None:
+        return self.typ.mult_cfg
 
     @property
     def exponent(self) -> Expr:
@@ -83,17 +87,13 @@ class FloatingPoint(HDLComposite[FloatingPointType]):
     def sign(self) -> Expr:
         return self._bits[self.width - 1]
 
-    # ---- HDLComposite API ----
-    def to_list_first_level(self) -> List[BitSerializable]:
-        return [self._bits]
-
     # ---------------------------------
     # Floating-point add helper
     # ---------------------------------
     def add(self, other: "FloatingPoint") -> "FloatingPoint":
         if not isinstance(other, FloatingPoint):
             raise TypeError(f"Expected FloatingPoint, got {type(other)}")
-        if self.typ != other.typ:
+        if not self.typ.same_format(other.typ):
             raise ValueError("FloatingPoint add requires matching types")
 
         from spire.arithmetic.floating_point.float_add import FpAdd
@@ -103,7 +103,7 @@ class FloatingPoint(HDLComposite[FloatingPointType]):
         core.io.a <<= self.bits
         core.io.b <<= other.bits
 
-        return FloatingPoint(self.typ, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
+        return FloatingPoint(self.typ, bits=core.io.y)
 
     def __add__(self, other: "FloatingPoint") -> "FloatingPoint":
         return self.add(other)
@@ -114,7 +114,7 @@ class FloatingPoint(HDLComposite[FloatingPointType]):
     def mul(self, other: "FloatingPoint") -> "FloatingPoint":
         if not isinstance(other, FloatingPoint):
             raise TypeError(f"Expected FloatingPoint, got {type(other)}")
-        if self.typ != other.typ:
+        if not self.typ.same_format(other.typ):
             raise ValueError("FloatingPoint multiply requires matching types")
 
         EW = self.typ.exponent_width
@@ -135,7 +135,7 @@ class FloatingPoint(HDLComposite[FloatingPointType]):
         core.io.a <<= self.bits
         core.io.b <<= other.bits
 
-        return FloatingPoint(self.typ, bits=core.io.y, adder_cfg=self.adder_cfg, mult_cfg=self.mult_cfg)
+        return FloatingPoint(self.typ, bits=core.io.y)
 
     def __mul__(self, other: "FloatingPoint") -> "FloatingPoint":
         return self.mul(other)

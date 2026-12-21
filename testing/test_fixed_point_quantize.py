@@ -132,7 +132,7 @@ def test_dunder_neg_full_precision():
     m = Netlist("fx_negfp", with_clock=False, with_reset=False)
     fa = FixedPoint(ta, bits=_sig(m, "a", ta))
     r = -fa
-    assert r.signed and r.ftype.width_total == 5
+    assert r.signed and r.typ.width_total == 5
     y = m.output(UInt(5), "y")
     y <<= r.bits
     sim = Simulator(m)

@@ -2,7 +2,7 @@ from collections import defaultdict
 from typing import DefaultDict, List
 
 from spire.helpers import get_yosys_transistor_count, run_vectors
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, MultiplierTestVectorsInt, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic, StageBasedMultiplierIO
+from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, MultiplierTestVectorsInt, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic
 from spire.expr import Concat, Expr
 from spire.component import Netlist
 
@@ -17,17 +17,13 @@ class AndPartialProductGenerator(PartialProductGeneratorBase):
         (False, True),
     )
 
-    def generate_columns(
-        self, io: StageBasedMultiplierIO
-    ) -> DefaultDict[int, List[Expr]]:
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
         cols: DefaultDict[int, List[Expr]] = defaultdict(list)
 
-        a = io.a
-        b = io.b
         a_vec: Expr = a
         b_vec: Expr = b
 
-        out_bits = self.config.out_width #likley the same as io.y.typ.width
+        out_bits = self.config.out_width
 
         # Signed operands are realised by sign-extending each operand and doing
         # an unsigned schoolbook multiply: the low ``out_bits`` of the product

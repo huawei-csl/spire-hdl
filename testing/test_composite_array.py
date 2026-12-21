@@ -1,14 +1,15 @@
-from spire.composite.base import HDLComposite
+import pytest
+
+from spire.composite.record import CompositeRecord
 from spire.expr import (
     UInt,
     Wire,
     Expr,
     Signal,
-    as_expr,
+    Const,
     reset_shared_cache,
 )
 from spire.composite.array import Array
-from spire.expr import UInt
 from spire.component import Netlist
 from spire.simulator import Simulator
 from testing.test_composite_register_and_array import DummyAgg
@@ -122,7 +123,7 @@ def test_array_clone_shape():
 
     d0 = Wire(UInt(8))
     d1 = Wire(UInt(8))
-    d2_const = as_expr(5)  # Expr, not a Signal
+    d2_const = Const(5, UInt(8))  # Expr, not a Signal
 
     template = Array([d0, d1, d2_const])
     clone = template.get_wire_clone()
@@ -163,49 +164,19 @@ def test_array_elementwise_assign():
     assert d1._driver is s1
 
 
-def test_array_with_dummy_composite_and_wires():
-    """
-    Mixed Array: [Wire, DummyAgg, Wire] + packed assign + get_wire_clone.
-    """
-    reset_shared_cache()
-
-    w0 = Wire(UInt(8))
+def test_mixed_fields_are_a_record_and_keep_their_packing_order():
+    w0 = Wire(UInt(8), name="w0")
     agg = DummyAgg(width=5, name="agg")
-    w1 = Wire(UInt(4))
-
-    arr = Array([w0, agg, w1])
-
-    # Width = 8 + 5 + 4 = 17
-    assert arr.width == 17
-    bits = arr.to_bits()
-    assert isinstance(bits, Expr)
-    assert bits.typ.width == 17
-
-    # Clone shape with get_wire_clone
-    clone = arr.get_wire_clone()
-    assert len(clone) == len(arr)
-    assert isinstance(clone._elems[0], Signal)
-    assert isinstance(clone._elems[1], DummyAgg)
-    assert isinstance(clone._elems[2], Signal)
-
-    # Packed assign from arr to clone
-    clone <<= arr
-
-    # w0 / w1 clones should now have drivers
-    c_w0 = clone._elems[0]
-    c_agg = clone._elems[1]
-    c_w1 = clone._elems[2]
-
-    assert isinstance(c_w0, Signal)
-    assert c_w0._driver is not None
-
-    # DummyAgg inside clone should have its internal wire driven
-    assert isinstance(c_agg, DummyAgg)
-    assert isinstance(c_agg.sig, Signal)
-    assert c_agg.sig._driver is not None
-
-    assert isinstance(c_w1, Signal)
-    assert c_w1._driver is not None
+    w1 = Wire(UInt(4), name="w1")
+    with pytest.raises(TypeError, match="declared type"):
+        Array([w0, agg, w1])
+    group = CompositeRecord(first=w0, middle=agg, last=w1)
+    assert group.width == group.to_bits().width == 17
+    clone = group.get_wire_clone()
+    assert isinstance(clone.middle, DummyAgg)
+    assert [x.width for x in clone.signals()] == [8, 5, 4]
+    clone <<= group
+    assert all(x._driver is not None for x in clone.signals())
 
 
 def sim_test_composite_array():

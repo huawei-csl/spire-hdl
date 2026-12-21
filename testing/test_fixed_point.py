@@ -121,10 +121,10 @@ def test_fixedpoint_add_full_precision_unsigned():
     c = a + b   # full precision (out_type=None, WrpTrc)
 
     # Type checks
-    assert c.ftype.signed == ft.signed
-    assert c.ftype.width_frac == ft.width_frac
+    assert c.typ.signed == ft.signed
+    assert c.typ.width_frac == ft.width_frac
     # add_result_type: result width = max(width) + 1
-    assert c.ftype.width_total == ft.width_total + 1
+    assert c.typ.width_total == ft.width_total + 1
 
     # Numeric check: 5 + 7 = 12
     val = _eval_expr(c.bits)
@@ -148,7 +148,7 @@ def test_fixedpoint_add_quantized_back_to_same_type():
     # Full-precision raw sum would be 16; we quantize back to ft with WrpTrc
     c = a.add(b, out_type=ft, q=ARITHQuant.WrpTrc)
 
-    assert c.ftype == ft
+    assert c.typ == ft
     val = _eval_expr(c.bits)
     # 10 + 6 = 16 fits into 8 bits without overflow, so still 16
     assert val == 16
@@ -207,9 +207,9 @@ def test_fixedpoint_mul_full_precision_and_quantized():
 
     # Type checks
     # raw width = 6 + 6 = 12, frac = 2 + 2 = 4
-    assert c_full.ftype.width_total == 12
-    assert c_full.ftype.width_frac == 4
-    assert c_full.ftype.signed == ft.signed
+    assert c_full.typ.width_total == 12
+    assert c_full.typ.width_frac == 4
+    assert c_full.typ.signed == ft.signed
 
     v_full = _eval_expr(c_full.bits)
     # 6 * 4 = 24
@@ -220,7 +220,7 @@ def test_fixedpoint_mul_full_precision_and_quantized():
     # Now quantize back to the original format ft (Q4.2) with truncation:
     c_q = a.mul(b, out_type=ft, q=ARITHQuant.WrpTrc)
 
-    assert c_q.ftype == ft
+    assert c_q.typ == ft
     v_q = _eval_expr(c_q.bits)
 
     # Quantization:
@@ -247,8 +247,8 @@ def test_fixedpoint_add_full_precision_signed():
 
     c = a + b  # full precision
 
-    assert c.ftype.width_frac == ft.width_frac
-    assert c.ftype.signed is True
+    assert c.typ.width_frac == ft.width_frac
+    assert c.typ.signed is True
 
     v = _eval_expr(c.bits)
     # In integer domain: (-10) + 4 = -6
@@ -312,7 +312,7 @@ def test_fixedpoint_resize_truncate_to_smaller_total_width():
 
     a_resized = a.add(zero, out_type=ft_out, q=ARITHQuant.WrpTrc)
 
-    assert a_resized.ftype == ft_out
+    assert a_resized.typ == ft_out
     v = _eval_expr(a_resized.bits)
     # Since 5 fits in 7 bits, value should be unchanged
     assert v == raw

@@ -222,7 +222,7 @@ def _eval_expr(e: Expr) -> int:
 
 
 # -------------------------------------------------------------------
-# Signal <-> Composite assignment (BitSerializableLike: a composite is packed to a single
+# Signal <-> Composite assignment (HDLValueLike: a composite is packed to a single
 # bitvector when it drives a signal, and sliced back across leaves in reverse).
 # MyRecord packs as: a = bits[0:8] (LSBs), b = bits[8:12].
 # -------------------------------------------------------------------

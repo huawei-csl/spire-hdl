@@ -1,18 +1,11 @@
-"""``CompositeRegister.like(value)`` and register-named ``.value`` views.
-
-``like`` builds a register from a value you already hold (no constructor arguments to restate);
-``.value`` names its leaves after the register so the Verilog stays readable. Together they make
-a one-stage pipeline by hand the same thing ``pipeline(value)`` builds.
-"""
+"""Register views preserve structured types and derive leaf names from storage."""
 import pytest
 
 from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
-from spire.composite.register import CompositeRegister
 from spire.expr import Bool, SInt, UInt, cat, reset_shared_cache
-from spire.ir import Netlist
 from spire.simulator import Simulator
 
 Q8_8 = FixedPointType(width_total=16, width_frac=8, signed=True)
@@ -23,10 +16,10 @@ class _Packet(CompositeRecord):
         super().__init__(valid=Wire(Bool()), data=Wire(UInt(width)))
 
 
-def test_like_from_a_record_value():
+def test_register_from_a_record_value():
     reset_shared_cache()
     a = _Packet(12)
-    r = CompositeRegister.like(a, name="pk")
+    r = Register(a.typ, name="pk")
 
     assert r.width == a.width == 13
     assert r.bits.kind == "reg" and r.bits.name == "pk"
@@ -38,45 +31,38 @@ def test_like_from_a_record_value():
 
 
 def test_register_view_replaces_explicit_names_without_renaming_the_template():
-    packet = CompositeRecord(header=CompositeRecord(tag=Wire(UInt(4), name="id")), data=Wire(UInt(8)))
-    view = CompositeRegister.like(packet, name="stage").value
+    packet = IORecord(header=CompositeRecord(tag=Wire(UInt(4), name="id")), data=Wire(UInt(8)))
+    view = Register(packet.typ, name="stage").value
     assert [leaf.name for leaf in view.signals()] == ["stage_header_tag", "stage_data"]
     assert packet.header.tag.name == "header_id"
 
 
-def test_like_from_an_array_value():
+def test_register_from_an_array_value():
     reset_shared_cache()
-    a = Array([Wire(UInt(4)), Wire(SInt(6))])
-    v = CompositeRegister.like(a, name="vec").value
+    a = Array([Wire(SInt(6)), Wire(SInt(6))])
+    v = Register(a.typ, name="vec").value
     assert isinstance(v, Array) and len(v) == 2
     assert [leaf.name for leaf in v.to_list()] == ["vec_0", "vec_1"]
     assert v[1].typ.signed
 
 
-def test_like_from_a_fixed_point_view():
+def test_register_from_a_fixed_point_view():
     reset_shared_cache()
     a = FixedPoint(Q8_8, bits=Wire(SInt(16)) + 1)  # a view, not an owning wire
-    r = CompositeRegister.like(a, name="acc", init=0)
+    r = Register(a.typ, name="acc", init=0)
     assert r.bits.typ.signed and r.bits._init.value == 0
     v = r.value
-    assert isinstance(v, FixedPoint) and v.ftype is a.ftype
+    assert isinstance(v, FixedPoint) and v.typ is a.typ
     assert v.bits.name == "acc_q"  # single leaf: <name>_q
 
 
-def test_constructor_path_names_its_view_the_same_way():
-    reset_shared_cache()
-    assert Register(Q8_8, name="acc").value.bits.name == "acc_q"
-    v = CompositeRegister.like(_Packet(8), name="pk").value
-    assert [leaf.name for leaf in v.to_list()] == ["pk_valid", "pk_data"]
-
-
-def test_like_rejects_composite_init_and_registers():
+def test_register_rejects_composite_init_and_live_storage():
     reset_shared_cache()
     a = _Packet()
     with pytest.raises(ValueError, match="constant packed value"):
-        CompositeRegister.like(a, init=a)
-    with pytest.raises(TypeError, match="is storage, not a shape"):
-        CompositeRegister.like(CompositeRegister.like(a))
+        Register(a.typ, init=a)
+    with pytest.raises(TypeError, match="HDLShape"):
+        Register(Register(a.typ))
 
 
 def test_one_stage_by_hand_simulates():
@@ -91,7 +77,7 @@ def test_one_stage_by_hand_simulates():
             a = _Packet(8)
             a.valid <<= self.io.v
             a.data <<= self.io.d
-            pipr = CompositeRegister.like(a, name="a_reg")  # the by-hand pipeline stage
+            pipr = Register(a.typ, name="a_reg")  # the by-hand pipeline stage
             pipr <<= a
             b = pipr.value  # bind once; every read builds a new view
             self.io.y <<= cat(b.data, b.valid)
@@ -114,7 +100,7 @@ def test_one_stage_by_hand_simulates():
 def test_pipeline_one_cycle_matches_the_by_hand_stage():
     reset_shared_cache()
     a = _Packet(8)
-    by_hand = CompositeRegister.like(a, name="a_d1")
+    by_hand = Register(a.typ, name="a_d1")
     by_hand <<= a
     lhs = by_hand.value
     rhs = pipeline(a, name="a")

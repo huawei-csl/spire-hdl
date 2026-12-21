@@ -58,10 +58,8 @@ def forward(parent: HDLComposite, child: HDLComposite) -> None:
 
 
 class IORecord(CompositeRecord):
-    """A Component's IO bundle — a :class:`CompositeRecord` used at the module boundary.
+    """Declare a port hierarchy. Plain CompositeRecord only groups existing values."""
 
-    Field names become signal names and direction is explicit via :class:`Input` /
-    :class:`Output`. Fields may be ``Signal`` ports or nested ``HDLComposite`` values
-    (e.g. ``Array``). Construction, field-key autonaming, and ``to_list`` flattening are
-    inherited from ``CompositeRecord``; ``IORecord`` exists to mark intent ("this is IO").
-    """
+    def __init__(self, **ports: object) -> None:
+        super().__init__(**ports)
+        self._assign_port_names()

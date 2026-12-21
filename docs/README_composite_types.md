@@ -30,11 +30,12 @@ Every composite exposes:
 - `signals()` — iterate over `Signal` leaves in packing order. A constant or computed expression
   raises `TypeError` when reached.
 - `to_bits()` — single `Expr` bitvector (concat of all leaves).
-- `width` — total bit width.
+- `typ` holds the layout descriptor. `width` reads its packed bit width.
 - `assign(rhs)` / `<<= rhs` — *packed* assignment: pack rhs to bits, slice across leaves.
 - `@= rhs` — *element-wise* assignment: drive each leaf from the matching rhs leaf.
-- `get_wire_clone()` creates fresh wires for an existing value. Nested composites clone
-  recursively and retain metadata such as numeric formats and arithmetic settings.
+- `get_wire_clone()` creates fresh wires from the descriptor and preserves hardware
+  names. Numeric formats and arithmetic settings travel with the descriptor.
+  [Instance attributes stay local](README_type_system.md#metadata-on-custom-composites).
   For a register, clone its structured `.value` view.
 - `pipeline(value, cycles)` — see [Delaying a composite](#delaying-a-composite).
 
@@ -72,17 +73,15 @@ replaces the three elements in column zero. Each slice needs an `Array`, list or
 tuple with the selected length. A mismatched length raises `ValueError` before
 any elements change.
 
-For arrays built from a descriptor, replacements must match the declared element
-type. Integer literals use that element's width and signedness. Replacing a row
-requires an array with a matching declared layout. Use `<<=` to drive an existing
-row from packed bits.
+Each array is nonempty and has a single element type. Nested arrays must agree
+on their shape and element type. Construction and replacement reject mismatched
+types, including differences in signedness. Spire validates the entire slice
+before changing any entry. Use `<<=` to drive an existing row from packed bits.
 
-You can also build an `Array` from existing expressions and composites. A record
-counts as one element regardless of its fields. If rows differ in length or
-nesting depth, the array still supports indexing, but `.shape` and `.ndim` raise
-`ValueError`. A manually assembled array infers `.typ` from its current elements.
-For mixed types or ragged rows, `.typ` returns `None` and `.width` still reports
-the total packed width.
+Build an array from typed values. Use `Const(n, UInt(8))` for a byte constant.
+When assigning to an existing scalar element, the destination supplies the type.
+For example, `matrix[0, 1] <<= 7` drives the existing signal, while
+`matrix[0, 1] = 7` replaces that element with a typed constant.
 
 ```python
 from spire.composite.array import Array
@@ -112,13 +111,9 @@ dst @= src
 
 ## `CompositeRecord`
 
-A bundle of named fields. Field names become signal names and direction is explicit
-(`Input` / `Output`); fields may be `Signal` ports or nested composites (`Array`, fixed/float,
-other records). `width`, `to_bits`, `<<=` (packed) and `@=` (element-wise) come from `HDLComposite`.
-
-Use `CompositeRecord` to group existing signals and expressions. For a reusable type,
-declare a `Record` with descriptors. This gives editors field names and keeps hardware
-allocation at the call site.
+A `CompositeRecord` groups existing signals, expressions or nested composites
+without changing names or directions. The field order determines packing.
+Use `IORecord` to name ports and `Record` to declare a reusable layout.
 
 ```python
 from spire import ArrayType, IORecord, Input, Output, Record, SInt, UInt, Wire
@@ -141,11 +136,11 @@ operands = CompositeRecord(addr=scratch.addr, payload=scratch.payload)
 assert operands.width == 24
 ```
 
-The enclosing field names supply prefixes such as `rx_addr` and `tx_lanes_0`.
+The enclosing `IORecord` supplies prefixes such as `rx_addr` and `tx_lanes_0`.
 Declared fields check their types at construction and on replacement. A field
 declared as a named record requires an instance of that class so its methods
-remain available. A field declared as an array requires an array built from
-the matching descriptor. A manually assembled array can change shape later.
+remain available. A field declared as an array accepts any array with
+the matching descriptor, including a manually assembled one.
 
 For a parameterized payload, use a [layout or class factory](README_type_system.md#parameterized-layouts).
 For a mixed-direction interface, give an `IORecord` subclass an explicit constructor.
@@ -203,7 +198,7 @@ sign     = fp.sign        # 1-bit Expr
 exponent = fp.exponent    # 5-bit Expr
 fraction = fp.fraction    # 10-bit Expr
 
-# Arithmetic produces another FloatingPoint of the same ftype
+# Arithmetic preserves the floating-point format
 a = FloatingPoint(ft, name="a")
 b = FloatingPoint(ft, name="b")
 y_mul = a * b
@@ -214,20 +209,16 @@ y_add = a + b
 
 ## `CompositeRegister`
 
-Wraps any composite type in a single register: one packed `Signal(kind="reg")` underneath, a
-structured `.value` view on top.  Use it when you want a register whose contents you read and
-write as a structured composite, not raw bits.
-
-For a descriptor, use `Register(shape, name="held")` or `CompositeRegister(shape, name="held")`.
-Both compute storage width directly and build a structured view when you read `.value`.
-For an existing value, use `CompositeRegister.like(value)`.
+Use `Register(shape)` to store a composite in one packed register. Read
+`.value` for a structured view and `.bits` for the storage signal. For an
+existing value, pass its descriptor directly.
 
 ```python
-from spire.composite.register import CompositeRegister
+from spire import Register
 
-pipr = CompositeRegister.like(a, name="a_reg")   # same shape as `a`, whatever its type
-pipr <<= a                                        # one pipeline stage, by hand
-b = pipr.value                                    # a's type, one cycle later
+pipr = Register(a.typ, name="a_reg")
+pipr <<= a
+b = pipr.value  # a's type, one cycle later
 ```
 
 The register is named `name`; the view's leaves are named after it — `a_reg_valid`, `a_reg_data`
@@ -273,10 +264,9 @@ acc_d  = pipeline(acc, 2)                   # CompositeRegister -> its .value ty
 fp_d   = pipeline(fp, 2, enable=fire)       # stalls while `enable` is low
 ```
 
-Each stage is a `CompositeRegister.like(value)` named `<name>_d1`, `<name>_d2`, …, and the result
-is the last stage's `.value` (leaves `pkt_d2_valid`, `vec_d2_0`, or `fp_d2_q` for one leaf) — so
-`pipeline(a)` is exactly the by-hand stage shown above. Any composite works, custom ones included.
-A `CompositeRegister` input is delayed via its `.value`.
+Each stage uses `Register(value.typ)`. Stage names end in `_d1`, `_d2` and so on.
+The result is the last stage's `.value`, with leaf names such as `pkt_d2_valid`,
+`vec_d2_0` or `fp_d2_q`. Passing a `CompositeRegister` delays its contents.
 See [`testing/test_pipeline.py`](../testing/test_pipeline.py).
 
 ---

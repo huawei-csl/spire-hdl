@@ -9,6 +9,15 @@ The `spire/arithmetic` package collects reusable datapath blocks:
 
 Each module ships with small vector generators or evaluators so you can integrate them into regression tests quickly.
 
+### Custom partial product generators
+
+Implement `generate_columns(self, a, b)` on `PartialProductGeneratorBase`. The
+two arguments are operand expressions. Read the result width from
+`self.config.out_width`. A fused accumulation can require additional columns
+beyond the sum of the operand widths. Existing generators that accepted an IO
+bundle can use `a` and `b` directly and replace `io.y.typ.width` with the
+configured width. See the [multiplier tests](../testing/low_level_arithmetic/test_partial_product_generators.py).
+
 ### Unified adder/multiplier/mac/matmul generator
 
 For integer adders, multipliers, and MACs (`y = a*b + c`), as well as matmul-accumulate there is a unified generator with both Python API and CLI frontend:

@@ -1,9 +1,7 @@
 from __future__ import annotations
 
-from typing import List
 from spire import Register
-from spire.composite.register import CompositeRegister
-from spire.composite.base import HDLComposite
+from spire.composite.record import CompositeRecord
 from spire.expr import (
     UInt,
     Wire,
@@ -20,28 +18,11 @@ from spire.simulator import Simulator  # your HDLComposite fixed-point type
 # -------------------------------------------------------------------
 # Simple HDLComposite implementation for testing
 # -------------------------------------------------------------------
-class DummyAgg(HDLComposite):
-    """
-    Tiny composite for tests: wraps a single Expr (usually a Wire).
-    """
+class DummyAgg(CompositeRecord):
+    """Parameterized single-field record, reconstructed without invoking __init__."""
 
     def __init__(self, width: int, bits: Expr | None = None, name: str = "dummy"):
-        self._width = width
-        self._typ = UInt(width)
-        if bits is None:
-            # Owning case: create a fresh wire
-            self.sig = Wire(self._typ, name=name)
-        else:
-            # View case: reinterpret existing bits
-            self.sig = as_expr(bits)
-
-    # ---- HDLComposite API ----
-
-    def to_list_first_level(self) -> List[Expr]:
-        return [self.sig]
-
-    def __repr__(self) -> str:
-        return f"DummyAgg(width={self.width}, sig={self.sig})"
+        super().__init__(sig=Wire(UInt(width), name=name) if bits is None else as_expr(bits))
 
 
 # -------------------------------------------------------------------
@@ -53,7 +34,7 @@ def test_composite_register_with_dummyagg_basic():
     reset_shared_cache()
 
     # Register that stores a DummyAgg(width=5)
-    reg = CompositeRegister.like(DummyAgg(5), name="dummy_reg")
+    reg = Register(DummyAgg(5).typ, name="dummy_reg")
 
     # Under-the-hood: one reg Signal with width 5
     bits = reg.bits
@@ -76,7 +57,7 @@ def test_composite_register_with_dummyagg_basic():
 def test_composite_register_dummyagg_assign_from_int():
     reset_shared_cache()
 
-    reg = CompositeRegister.like(DummyAgg(5), name="dummy_reg")
+    reg = Register(DummyAgg(5).typ, name="dummy_reg")
 
     # No next-state yet
     assert reg.bits._driver is None
@@ -97,7 +78,7 @@ def test_composite_register_dummyagg_assign_from_agg():
     src.sig <<= 7  # combinational driver, just to make it non-constant
 
     # reg that holds a DummyAgg(5)
-    reg = CompositeRegister.like(DummyAgg(5), name="dummy_reg")
+    reg = Register(DummyAgg(5).typ, name="dummy_reg")
 
     # Assign packed from composite
     reg <<= src
@@ -111,7 +92,7 @@ def test_composite_register_dummyagg_assign_from_agg():
 def test_composite_register_dummyagg_init_from_int():
     reset_shared_cache()
 
-    reg = CompositeRegister.like(DummyAgg(5), name="dummy_reg_init", init=6)
+    reg = Register(DummyAgg(5).typ, name="dummy_reg_init", init=6)
 
     bits = reg.bits
     assert isinstance(bits, Signal)
@@ -133,7 +114,7 @@ def test_composite_register_init_from_agg_rejected():
 
     import pytest
     with pytest.raises(ValueError, match="constant packed value"):
-        CompositeRegister.like(DummyAgg(5), name="dummy_reg_init", init=src)
+        Register(DummyAgg(5).typ, name="dummy_reg_init", init=src)
 
 
 def test_composite_register_with_fixedpoint_basic():
@@ -154,11 +135,11 @@ def test_composite_register_with_fixedpoint_basic():
     # Structured view
     val = acc.value
     assert isinstance(val, FixedPoint)
-    assert val.ftype.width_total == 16
-    assert val.ftype.width_frac == 8
-    assert val.ftype.signed is True
+    assert val.typ.width_total == 16
+    assert val.typ.width_frac == 8
+    assert val.typ.signed is True
     # The view's bits should be the reg itself (from_bits view semantics)
-    assert val.bits._driver._driver.a is bits
+    assert val.bits._driver is bits
 
 
 def test_composite_register_fixedpoint_assign():

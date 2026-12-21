@@ -14,7 +14,7 @@ from spire.arithmetic.int_arithmetic_config import (
     build_multiplier,
 )
 from spire.arithmetic.int_multipliers.eval.testvector_generation import is_signed
-from spire.expr import Expr, HDLType, SInt, Signal, UInt, fit_type
+from spire.expr import Expr, HDLType, SInt, Signal, fit_type
 from spire.component import Component, Netlist
 
 
@@ -88,24 +88,7 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
             # The Winograd alpha/beta/pairing loops iterate range(dim_k // 2), silently dropping
             # the last K-term for odd dim_k and computing wrong results.
             raise ValueError(f"MatmulAccumulateComponent (Winograd): dim_k must be even, got {cfg.dims.dim_k}")
-        self.io_hdl_type = SInt if (is_signed(self.cfg.add_cfg.encoding) and signed_io_type) else UInt
-
-        def build_matrix(name: str, width: int, rows: int, cols: int, kind: str = "wire") -> Array:
-            return Array(
-                [
-                    Array(
-                        [
-                            Signal(name=f"{name}_{i}_{j}", typ=self.io_hdl_type(width), kind=kind)
-                            for j in range(cols)
-                        ]
-                    )
-                    for i in range(rows)
-                ]
-            )
-
-        self.A = build_matrix("a", self.cfg.widths.a_width, self.cfg.dims.dim_m, self.cfg.dims.dim_k, "input")
-        self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, "input")
-        self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, "input")
+        self._build_inputs(cfg.dims, cfg.widths, signed_io_type and is_signed(cfg.add_cfg.encoding))
 
         self.elaborate()
 

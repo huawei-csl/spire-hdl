@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from abc import ABCMeta
-from dataclasses import dataclass, fields, is_dataclass, make_dataclass
+from dataclasses import dataclass, fields, is_dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Iterable, List, Mapping, Tuple, overload
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Self, overload
 
 from spire.composite.base import HDLComposite
 from spire.expr import Expr
-from spire.hdl_traits import BitSerializable
+from spire.hdl_traits import HDLValue
 from spire.shape import HDLCompositeType, HDLShape, Shape
 
 
@@ -17,124 +17,116 @@ def layout_of(spec: Shape) -> HDLShape:
         return spec
     if isinstance(spec, type) and issubclass(spec, Record) and spec is not Record:
         return spec.type()
-    raise TypeError(f"Expected an HDLShape or Record class, got {type(spec).__name__}")
+    raise TypeError(f"Expected an HDLShape (HDLType or composite descriptor) or Record class, got {type(spec).__name__}")
 
 
-def _check_field(name: str) -> None:
-    if not name.isidentifier() or name.startswith("_") or hasattr(CompositeRecord, name):
-        raise ValueError(f"Invalid or reserved record field {name!r}")
+def _check_value(name: str, expected: HDLShape, value: object) -> Expr | HDLComposite:
+    if not isinstance(value, (Expr, HDLComposite)) or value.typ != expected:
+        raise TypeError(f"{name} does not match its declared type {expected!r}")
+    return value
 
 
-def _check_value(name: str, spec: Shape, value: object) -> None:
-    """A child of a declared layout must keep that layout after construction."""
-    if isinstance(spec, type) and not isinstance(value, spec):
-        raise TypeError(f"{name} requires a {spec.__name__} value")
-    if isinstance(value, HDLComposite) and value._layout is None:
-        raise TypeError(f"{name} requires a declared layout, use Wire() with the field's type")
-    if not isinstance(value, (Expr, HDLComposite)) or value.typ != layout_of(spec):
-        raise TypeError(f"{name} does not match its declared type {spec!r}")
+class CompositeRecord(HDLComposite["RecordType[Any]"]):
+    """Group existing hardware without changing its names or directions."""
+
+    @property
+    def typ(self) -> RecordType[Self]:
+        return self._layout
+
+    def __init__(self, /, **values: object) -> None:
+        for name in values:
+            if name.startswith("_") or hasattr(CompositeRecord, name):
+                raise ValueError(f"Invalid or reserved record field {name!r}")
+        self._infer_layout(values)
+        for key, value in values.items():
+            setattr(self, key, value)
+
+    def __post_init__(self) -> None:
+        # Dataclass constructors assign their own fields.
+        assert is_dataclass(self)
+        self._infer_layout({f.name: getattr(self, f.name) for f in fields(self)})
+
+    def _infer_layout(self, values: Mapping[str, object]) -> None:
+        layouts = {k: v.typ for k, v in values.items() if isinstance(v, (Expr, HDLComposite))}
+        super().__init__(RecordType(_value_class=type(self), **layouts))
+
+    @classmethod
+    def from_layout(cls, layout: RecordType[Self], port) -> Self:
+        # Subclass constructors may take dimensions or build directed IO. Rebuild
+        # only the declared fields, with the direction requested by the caller.
+        value = cls._allocate(layout)
+        for key, field in layout.fields.items():
+            setattr(value, key, port(field))
+        return value
+
+    def __setattr__(self, name: str, value: object) -> None:
+        layout = vars(self).get("_layout")
+        if layout is not None and name in layout.fields:
+            _check_value(name, layout.fields[name], value)
+        super().__setattr__(name, value)
+
+    def __delattr__(self, name: str) -> None:
+        if name in self.typ.fields:
+            raise AttributeError(f"Cannot delete record field {name!r}")
+        super().__delattr__(name)
+
+    def _named_children(self) -> list[tuple[str, HDLValue]]:
+        return [(key, getattr(self, key)) for key in self.typ.fields]
+
+    def to_list_first_level(self) -> list[HDLValue]:
+        return [getattr(self, key) for key in self.typ.fields]
 
 
 @dataclass(frozen=True, init=False, eq=False)
-class RecordType(HDLCompositeType["CompositeRecord"]):
-    """An ordered layout. The first field occupies the low bits."""
+class RecordType[R: CompositeRecord](HDLCompositeType[R]):
+    """Ordered layout and the class to use when creating a fresh value."""
 
-    fields: Mapping[str, Shape]
+    fields: Mapping[str, HDLShape]
+    value_class: type[R]
 
-    def __init__(self, **fields: Shape):
+    def __init__(self, *, _value_class: type[R] = CompositeRecord, **fields: Shape):
         if not fields:
             raise ValueError("A RecordType needs at least one field")
         for name in fields:
-            _check_field(name)
-        object.__setattr__(self, "fields", MappingProxyType(fields))
-        object.__setattr__(self, "width", sum(layout_of(field).width for field in fields.values()))
+            if not name.isidentifier() or name.startswith("_") or hasattr(CompositeRecord, name):
+                raise ValueError(f"Invalid or reserved record field {name!r}")
+        layouts = {name: layout_of(spec) for name, spec in fields.items()}
+        object.__setattr__(self, "fields", MappingProxyType(layouts))
+        object.__setattr__(self, "value_class", _value_class)
+        object.__setattr__(self, "width", sum(field.width for field in layouts.values()))
 
     def __eq__(self, other: object) -> bool:
-        # Mapping equality ignores order, but swapping fields changes the packed word.
-        if self is other:
-            return True
-        return isinstance(other, RecordType) and tuple(self.fields.items()) == tuple(other.fields.items())
-
-
-class CompositeRecord(HDLComposite[RecordType]):
-    """Group hardware by field name. Only constructor fields participate in packing.
-
-    A value made from a RecordType retains that descriptor. A dynamic group such
-    as IORecord(a=Input(UInt(4)), b=Output(Bool())) derives its layout on demand.
-    """
-
-    # Named records share declarations on the class. Anonymous records use
-    # the descriptor's own fields. Dynamic groups only need the ordered names.
-    _fields: Mapping[str, Shape] = MappingProxyType({})
-    _field_names: tuple[str, ...]
-
-    def __init__(self, layout: RecordType | None = None, /, **field_values: object) -> None:
-        if layout is not None:
-            self._layout = layout
-            self._fields = layout.fields
-        if not self._fields:
-            for name in field_values:
-                _check_field(name)
-            self._field_names = tuple(k for k, v in field_values.items() if isinstance(v, BitSerializable))
-        elif field_values.keys() != self._fields.keys():
-            raise TypeError(f"{type(self).__name__} requires a hardware value for each declared field")
-        for name, value in field_values.items():
-            setattr(self, name, value)
-        self._assign_port_names()
-
-    def __setattr__(self, name: str, value: object) -> None:
-        if name in self._fields:
-            _check_value(name, self._fields[name], value)
-        super().__setattr__(name, value)
-
-    def __post_init__(self) -> None:
-        # A dataclass-generated constructor bypasses CompositeRecord.__init__.
-        assert is_dataclass(self)
-        self._field_names = tuple(f.name for f in fields(self) if isinstance(getattr(self, f.name), BitSerializable))
-
-    @property
-    def typ(self) -> RecordType | None:
-        if self._layout is not None:
-            return self._layout
-        shapes = {}
-        for name, value in self._named_children():
-            if not isinstance(value, (Expr, HDLComposite)) or (shape := value.typ) is None:
-                return None
-            shapes[name] = shape
-        return RecordType(**shapes) if shapes else None
-
-    def _named_children(self) -> List[Tuple[str, BitSerializable]]:
-        names = self._fields or self._field_names
-        return [(name, getattr(self, name)) for name in names]
-
-    def to_list_first_level(self) -> List[BitSerializable]:
-        return [value for _, value in self._named_children()]
-
-    def _clone_attrs(self):
-        return self._named_children()
+        # Mapping equality alone ignores packing order.
+        return self is other or (
+            isinstance(other, RecordType)
+            and self.value_class is other.value_class
+            and tuple(self.fields.items()) == tuple(other.fields.items())
+        )
 
 
 class _RecordMeta(ABCMeta):
     if TYPE_CHECKING:
         # A nested declaration (header = Header) becomes a Header on instances.
         @overload
-        def __get__[R](cls: type[R], instance: None, owner: type) -> type[R]: ...
-        @overload
         def __get__[R](cls: type[R], instance: Record, owner: type | None = None) -> R: ...
+        @overload
+        def __get__[R](cls: type[R], instance: object, owner: type | None = None) -> type[R]: ...
         def __get__(cls: type, instance, owner=None) -> Any: ...
 
 
 class Record(CompositeRecord, metaclass=_RecordMeta):
-    """Declare layouts and methods together. Packet.type() returns only the layout."""
+    """A named declaration. Each instance shares its class's descriptor."""
+
+    _declaration: RecordType[Self]
 
     def __init_subclass__(cls, **kwargs):
         super().__init_subclass__(**kwargs)
         fields = {}
         for base in cls.__bases__:
             if issubclass(base, Record) and base is not Record:
-                fields.update(base._fields)
+                fields.update(base.type().fields)
         for name, value in vars(cls).items():
-            if isinstance(value, BitSerializable):
+            if isinstance(value, HDLValue):
                 raise TypeError(f"{cls.__name__}.{name} must be a shape, e.g. UInt(8) instead of Wire(UInt(8))")
             if isinstance(value, HDLShape) or (isinstance(value, type) and issubclass(value, Record)):
                 if hasattr(Record, name):
@@ -142,32 +134,22 @@ class Record(CompositeRecord, metaclass=_RecordMeta):
                 fields[name] = value
             elif name in fields:
                 raise TypeError(f"Cannot replace inherited field {name!r} with a non-shape")
-        # The class retains nested record methods. Layouts contain only descriptors.
-        cls._fields = MappingProxyType(fields)
-        cls._layout = RecordType(**{
-            name: layout_of(field) for name, field in fields.items()
-        })
+        cls._declaration = RecordType(_value_class=cls, **fields)
 
     @classmethod
-    def type(cls, **overrides: Shape) -> RecordType:
-        """Return the structural layout, optionally specializing existing fields."""
-        assert cls._layout is not None
-        if not overrides:
-            return cls._layout
-        fields = cls._layout.fields
-        unknown = overrides.keys() - fields.keys()
-        if unknown:
-            raise TypeError(f"Unknown fields for {cls.__name__}: {sorted(unknown)}")
-        return RecordType(**{**fields, **overrides})
+    def type(cls) -> RecordType[Self]:
+        """Return the shared layout declared by this record class."""
+        return cls._declaration
 
     def __init__(self, **values):
         if not values:
             raise TypeError(f"Use Wire({type(self).__name__}) to create a record of wires")
-        super().__init__(**values)
-
-    @property
-    def typ(self) -> RecordType:
-        return type(self).type()
+        layout = type(self).type()
+        if values.keys() != layout.fields.keys():
+            raise TypeError(f"{type(self).__name__} requires a hardware value for each declared field")
+        HDLComposite.__init__(self, layout)
+        for name, value in values.items():
+            setattr(self, name, value)
 
 
 # IO normalization — lives here (the composite layer) so the dependency points one way:
@@ -189,10 +171,9 @@ def _to_composite(obj: Any) -> "CompositeRecord":
         pairs = list(obj.items())
     else:  # plain object with __dict__
         pairs = list(vars(obj).items())
-    # init=False so CompositeRecord.__init__ runs (field-key → port naming); eq=False so no dataclass __eq__
-    # is generated (it would compare Signals, i.e. build hardware).
-    DynIO = make_dataclass("DynIO", [(n, type(v)) for n, v in pairs], bases=(CompositeRecord,), init=False, eq=False)
-    return DynIO(**{n: v for n, v in pairs})
+    io = CompositeRecord(**dict(pairs))
+    io._assign_port_names()
+    return io
 
 
 def iter_values(obj: Any) -> Iterable[Any]:

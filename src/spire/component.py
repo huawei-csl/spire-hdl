@@ -1,6 +1,5 @@
 import abc
 import warnings
-from dataclasses import make_dataclass
 
 from spire.expr import HDLType, Signal, UInt
 from spire.memory import _MemoryArray
@@ -222,19 +221,15 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             return s
 
         used: Dict[str, int] = {}
-        io_fields: List[tuple[str, type]] = []
         values: Dict[str, Signal] = {}
         for sig in port_signals:
             base = sanitize(sig.name)
             idx = used.get(base, 0)
             used[base] = idx + 1
             field_name = base if idx == 0 else f"{base}_{idx}"
-            io_fields.append((field_name, Signal))
             values[field_name] = sig
 
-        # init=False: CompositeRecord.__init__ names leaves by field key; eq=False: no Signal-comparing __eq__.
-        IO = make_dataclass("IO", io_fields, bases=(CompositeRecord,), init=False, eq=False)
-        return ImportedComponent(IO(**values))
+        return ImportedComponent(CompositeRecord(**values))
 
     def get_spec(self) -> Dict[str, HDLType]:
         return {s.name: s.typ for s in self.get_ios().signals()}

@@ -27,7 +27,6 @@ from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import (
     PartialProductAccumulatorBase,
     SelectionMode,
     StageBasedMultiplierBasic,
-    StageBasedMultiplierIO,
     StageMultiplierConfig,
 )
 from spire.arithmetic.int_multipliers.stages.ppa_stages import (
@@ -98,10 +97,8 @@ def fingerprint_columns(columns: Dict[int, List[Expr]]) -> Dict[str, List[str]]:
 def make_ppg_columns(config: StageMultiplierConfig):
     a = Signal(typ=UInt(config.a_width), kind="input")
     b = Signal(typ=UInt(config.b_width), kind="input")
-    y = Signal(typ=UInt(config.out_width), kind="output")
-    io = StageBasedMultiplierIO(a=a, b=b, y=y)
     ppg = AndPartialProductGenerator(config)
-    return ppg.generate_columns(io)
+    return ppg.generate_columns(a, b)
 
 
 # ---------------------------------------------------------------------------

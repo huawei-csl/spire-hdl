@@ -4,7 +4,7 @@ from collections import namedtuple
 from dataclasses import dataclass
 from typing import Callable, Iterable, List, Literal, NamedTuple, Sequence
 
-from spire.composite.array import Array
+from spire.composite.array import Array, ArrayType
 from spire.composite.record import CompositeRecord
 from spire.arithmetic.int_arithmetic_config import (
     AdderConfig,
@@ -14,7 +14,7 @@ from spire.arithmetic.int_arithmetic_config import (
     build_multiplier,
 )
 from spire.arithmetic.int_multipliers.eval.testvector_generation import is_signed
-from spire.expr import Expr, SInt, Signal, UInt
+from spire.expr import Expr, Input, SInt, Signal, UInt
 from spire.component import Component, Netlist
 
 
@@ -72,6 +72,13 @@ class MMAcCfg:
 class MatmulAccumulateCore(Component):
     io: MatmulAccumulateIO
 
+    def _build_inputs(self, dims: MMAcDims, widths: MMAcWidths, signed: bool) -> None:
+        self.io_hdl_type = SInt if signed else UInt
+        self.A = Input(ArrayType(self.io_hdl_type(widths.a_width), dims.dim_m, dims.dim_k), name="a")
+        self.B = Input(ArrayType(self.io_hdl_type(widths.b_width), dims.dim_k, dims.dim_n), name="b")
+        self.C = Input(ArrayType(self.io_hdl_type(widths.c_width), dims.dim_m, dims.dim_n), name="c")
+
+
 class MatmulAccumulateComponent(MatmulAccumulateCore):
     """Reusable component for matrix multiply-accumulate."""
 
@@ -84,24 +91,7 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
         _check_operator_mode_encodings(cfg.mult_cfg, cfg.add_cfg.encoding,
                                        carriers_signed=bool(signed_io_type))
         self.cfg = cfg
-        self.io_hdl_type = SInt if (is_signed(self.cfg.add_cfg.encoding) and signed_io_type) else UInt
-
-        def build_matrix(name: str, width: int, rows: int, cols: int, kind: str = "wire") -> Array:
-            return Array(
-                [
-                    Array(
-                        [
-                            Signal(name=f"{name}_{i}_{j}", typ=self.io_hdl_type(width), kind=kind)
-                            for j in range(cols)
-                        ]
-                    )
-                    for i in range(rows)
-                ]
-            )
-
-        self.A = build_matrix("a", self.cfg.widths.a_width, self.cfg.dims.dim_m, self.cfg.dims.dim_k, "input")
-        self.B = build_matrix("b", self.cfg.widths.b_width, self.cfg.dims.dim_k, self.cfg.dims.dim_n, "input")
-        self.C = build_matrix("c", self.cfg.widths.c_width, self.cfg.dims.dim_m, self.cfg.dims.dim_n, "input")
+        self._build_inputs(cfg.dims, cfg.widths, signed_io_type and is_signed(cfg.add_cfg.encoding))
 
         self.build()
 

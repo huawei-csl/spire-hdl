@@ -112,7 +112,7 @@ class PartialProductGeneratorBase(StageBase, abc.ABC):
     supported_signatures: ClassVar[Optional[Tuple[Tuple[bool, bool], ...]]] = None
 
     @abc.abstractmethod
-    def generate_columns(self, io: "StageBasedMultiplierIO") -> DefaultDict[int, List[Expr]]:
+    def generate_columns(self, a: Expr, b: Expr) -> DefaultDict[int, List[Expr]]:
         raise NotImplementedError
 
 
@@ -439,6 +439,10 @@ class RippleCarryFinalAdder(FinalStageAdderBase):
 class StageBasedMultiplierIO(IORecord):
     """IO for stage-based multipliers: operands ``a``, ``b`` and product ``y``."""
 
+    a: Input
+    b: Input
+    y: Output
+
 
 class StageBasedMultiplierBasic(Component):
 
@@ -482,7 +486,7 @@ class StageBasedMultiplierBasic(Component):
         self.elaborate()
 
     def elaborate(self) -> None:
-        columns = self.ppg.generate_columns(self.io)
+        columns = self.ppg.generate_columns(self.io.a, self.io.b)
         reduced_columns = self.ppa.accumulate(columns)
         if max(reduced_columns.keys()) >= self.config.out_width:
             reduced_columns = {k: v for k, v in reduced_columns.items() if k < self.config.out_width}

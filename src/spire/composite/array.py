@@ -5,27 +5,28 @@ from dataclasses import dataclass
 
 from spire.composite.base import HDLComposite
 from spire.composite.record import _check_value, layout_of
-from spire.expr import Const, Expr, ExprLike, as_expr
-from spire.hdl_traits import BitSerializable
-from spire.shape import HDLCompositeType, HDLType, Shape
+from spire.expr import Const, Expr
+from spire.hdl_traits import HDLValue
+from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape
 
 
 @dataclass(frozen=True, init=False)
 class ArrayType(HDLCompositeType["Array"]):
     """Dimensions run from outermost to innermost. Index zero packs first."""
 
-    element: Shape
+    element: HDLShape
     length: int
+    value_class: type[Array]
 
-    def __init__(self, element: Shape, length: int, *dimensions: int):
+    def __init__(self, element: Shape, length: int, *dimensions: int, _value_class: type[Array] | None = None):
         if type(length) is not int or length < 1:
             raise ValueError("Each ArrayType dimension must be a positive integer")
         # Keep one representation: ArrayType(T, m, n) is ArrayType(ArrayType(T, n), m).
-        if dimensions:
-            element = ArrayType(element, *dimensions)
-        object.__setattr__(self, "element", element)
+        layout = ArrayType(element, *dimensions) if dimensions else layout_of(element)
+        object.__setattr__(self, "value_class", _value_class or Array)
+        object.__setattr__(self, "element", layout)
         object.__setattr__(self, "length", length)
-        object.__setattr__(self, "width", length * layout_of(element).width)
+        object.__setattr__(self, "width", length * layout.width)
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -38,32 +39,26 @@ class ArrayType(HDLCompositeType["Array"]):
 
 
 ArrayElem = Expr | HDLComposite
-InputElem = ExprLike | HDLComposite
-
-
-def _element(value: InputElem) -> ArrayElem:
-    return value if isinstance(value, HDLComposite) else as_expr(value)
 
 
 class Array(HDLComposite[ArrayType]):
-    """An ordered collection of expressions or composites, including nested arrays."""
+    """A nonempty, rectangular array of values with a common element type."""
 
-    def __init__(self, values: Sequence[InputElem], *, _layout: ArrayType | None = None):
+    def __init__(self, values: Sequence[ArrayElem]):
         if not values:
             raise ValueError("Array requires at least one element")
-        if _layout is not None:
-            self._layout = _layout
-        self._elems = [_element(value) for value in values]
+        first = values[0]
+        if not isinstance(first, (Expr, HDLComposite)):
+            raise TypeError("Array requires typed HDL values. Use Const(value, typ) for literals.")
+        element = first.typ
+        super().__init__(ArrayType(element, len(values), _value_class=type(self)))
+        self._elems = [_check_value(f"Array[{i}]", element, v) for i, v in enumerate(values)]
 
-    @property
-    def typ(self) -> ArrayType | None:
-        """Manual arrays can change shape or contain different element types."""
-        if self._layout is not None:
-            return self._layout
-        element = self._elems[0].typ
-        if element is None or any(item.typ != element for item in self._elems[1:]):
-            return None
-        return ArrayType(element, len(self))
+    @classmethod
+    def from_layout(cls, layout: ArrayType, port) -> Array:
+        value = cls._allocate(layout)
+        value._elems = [port(layout.element) for _ in range(layout.length)]
+        return value
 
     def __len__(self) -> int:
         return len(self._elems)
@@ -73,17 +68,11 @@ class Array(HDLComposite[ArrayType]):
 
     @property
     def shape(self) -> tuple[int, ...]:
-        """Return the current dimensions. Manually assembled arrays may be ragged."""
-        if self._layout is not None:
-            return self._layout.shape
-        shapes = {item.shape if isinstance(item, Array) else () for item in self}
-        if len(shapes) != 1:
-            raise ValueError("A ragged Array has no rectangular shape")
-        return (len(self), *shapes.pop())
+        return self.typ.shape
 
     @property
     def ndim(self) -> int:
-        return len(self.shape)
+        return self.typ.ndim
 
     def _subarray(self, index: int) -> Array:
         child = self._elems[index]
@@ -129,14 +118,12 @@ class Array(HDLComposite[ArrayType]):
         elif self._elems[index] is not value:
             # Python writes the result of <<= and @= back to the index. Those
             # operations already drove the original hardware in place.
-            if self._layout is not None:
-                spec = self._layout.element
-                if isinstance(spec, HDLType) and isinstance(value, int):
-                    value = Const(value, spec)
-                _check_value(f"Array[{index}]", spec, value)
-            yield self, index, _element(value)
+            element = self.typ.element
+            if isinstance(value, int) and isinstance(element, HDLType):
+                value = Const(value, element)
+            yield self, index, _check_value(f"Array[{index}]", element, value)
 
-    def to_list_first_level(self) -> list[BitSerializable]:
+    def to_list_first_level(self) -> list[HDLValue]:
         return list(self._elems)
 
     def to_nested_list(self) -> list:
