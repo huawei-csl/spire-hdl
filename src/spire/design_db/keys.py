@@ -20,27 +20,25 @@ import hashlib
 import json
 from typing import Any, Dict, List, Optional, Tuple
 
-# Fixed top name used when lowering a Component: ``Component.to_netlist()``'s default name is
-# randomized (``comp_<hash>``), which would leak into the Verilog and break content addressing.
+# Use a fixed top name so the component class name cannot affect the emitted Verilog.
 CANONICAL_TOP = "design_db_top"
 
 _PORT_KINDS = ("input", "output")
 
 
-def normalize(module_or_component: Any, name: str = CANONICAL_TOP) -> Any:
-    """Return a ``Netlist`` for a Component or Netlist input (Component → ``to_netlist(name)``)."""
-    obj = module_or_component
-    if hasattr(obj, "_ports"):                     # already a Netlist
-        return obj
-    if hasattr(obj, "to_netlist"):                 # Component — lower with a *fixed* top name
-        return obj.to_netlist(name)
-    raise TypeError(f"expected a spire Netlist or Component, got {type(obj).__name__}")
+def normalize(ir_or_component: Any, name: str = CANONICAL_TOP) -> Any:
+    """Lower a component with a fixed top name or reuse a supplied SpireIR object."""
+    if hasattr(ir_or_component, "_ports"):
+        return ir_or_component
+    if hasattr(ir_or_component, "to_ir"):
+        return ir_or_component.to_ir(name)
+    raise TypeError(f"expected a SpireIR or Component, got {type(ir_or_component).__name__}")
 
 
-def port_spec(module: Any) -> List[Dict[str, Any]]:
+def port_spec(ir: Any) -> List[Dict[str, Any]]:
     """Stable port description ``[{name, width, signed, dir}]`` in declaration order."""
     ports: List[Dict[str, Any]] = []
-    for s in module._ports:
+    for s in ir._ports:
         if s.kind not in _PORT_KINDS:
             continue
         ports.append({
@@ -82,9 +80,9 @@ def spec_key(aag_lines: List[str], ports: List[Dict[str, Any]], params: Optional
     return h.hexdigest()
 
 
-def golden_and_key(module: Any, params: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, Any]], str]:
-    """Emit the golden Verilog and compute ``(verilog, ports, spec_key)`` for a Netlist (and the slot's parameters)."""
+def golden_and_key(ir: Any, params: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, Any]], str]:
+    """Emit the golden Verilog and compute ``(verilog, ports, spec_key)`` for a SpireIR (and the slot's parameters)."""
     from spire.aiger import AigerExporter   # deferred: keeps `import spire.design_db` light
-    verilog = module.to_verilog()
-    ports = port_spec(module)
-    return verilog, ports, spec_key(AigerExporter(module).get_aag(), ports, params)
+    verilog = ir.to_verilog()
+    ports = port_spec(ir)
+    return verilog, ports, spec_key(AigerExporter(ir).get_aag(), ports, params)

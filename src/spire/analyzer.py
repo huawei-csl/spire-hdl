@@ -116,7 +116,7 @@ class _Analyzer:
         return d
 
     # ---- public entry ----
-    def run(self, m: "Netlist") -> GraphReport:
+    def run(self, m: "SpireIR") -> GraphReport:
         # Roots: all outputs with drivers; optionally register driver cones
         out_depth: Dict[str, int] = {}
         for s in m._ports_of("output"):

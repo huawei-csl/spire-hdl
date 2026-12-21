@@ -7,14 +7,14 @@ from spire import Component, Input, IORecord, Output, UInt, Bool
 from spire.aiger import AigerExporter
 from spire.component import ImportedComponent
 from spire.expr import Wire, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.primitives import MemoryPrimitive
 from spire.simulator import Simulator
 
 
 def _adder():
     reset_shared_cache()
-    m = Netlist("add2", with_clock=False, with_reset=False)
+    m = SpireIR("add2", with_clock=False, with_reset=False)
     a = m.input(UInt(2), "a")
     b = m.input(UInt(2), "b")
     y = m.output(UInt(3), "y")
@@ -32,7 +32,7 @@ def test_get_aag_idempotent():
 
 def test_failed_build_is_retryable():
     reset_shared_cache()
-    m = Netlist("halfbuilt", with_clock=False, with_reset=False)
+    m = SpireIR("halfbuilt", with_clock=False, with_reset=False)
     a = m.input(UInt(2), "a")
     y = m.output(UInt(2), "y")
     exp = AigerExporter(m)
@@ -66,7 +66,7 @@ def test_memory_in_cone_gets_actionable_error():
 
 def test_loop_guard_survives_a_raising_evaluation():
     reset_shared_cache()
-    m = Netlist("guard", with_clock=False, with_reset=False)
+    m = SpireIR("guard", with_clock=False, with_reset=False)
     a = m.input(UInt(2), "a")
     y = m.output(UInt(2), "y")
     inner = Wire(UInt(2), name="inner")

@@ -368,7 +368,7 @@ def _simplify_ternary(e: Ternary, key_of: Callable[[Expr], tuple]) -> Expr:
 _MAX_ITERS = 8
 
 
-def apply_simplify(module) -> int:
+def apply_simplify(ir) -> int:
     """Run the peephole pass until fixpoint. Returns the total number of nodes rewritten across all iterations
     (useful for callers that want to skip downstream work when nothing changed).
 
@@ -378,17 +378,17 @@ def apply_simplify(module) -> int:
     """
     total = 0
     for _ in range(_MAX_ITERS):
-        n = _apply_simplify_once(module)
+        n = _apply_simplify_once(ir)
         total += n
         if n == 0:
             break
     return total
 
 
-def _apply_simplify_once(module) -> int:
+def _apply_simplify_once(ir) -> int:
     """One pass of the peephole rewriter — bottom-up DAG walk with in-place rewrites."""
     roots: List[Expr] = []
-    for s in module._signals:
+    for s in ir._signals:
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr):
             roots.append(drv)
@@ -448,7 +448,7 @@ def _apply_simplify_once(module) -> int:
         return new_e
 
     # Rewrite each Signal's driver.
-    for s in module._signals:
+    for s in ir._signals:
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr):
             new_drv = simp(drv)
@@ -590,7 +590,7 @@ def _try_balance_cascade(root: Expr, key_of: Callable[[Expr], tuple],
     return root
 
 
-def apply_mux_tree_balance(module, min_n: int = 16) -> int:
+def apply_mux_tree_balance(ir, min_n: int = 16) -> int:
     """Detect and rewrite linear `mux(sel == Const(i), v_i, ...)` cascades of
     length >= min_n with full power-of-2 coverage into balanced bit-tree muxes.
 
@@ -642,7 +642,7 @@ def apply_mux_tree_balance(module, min_n: int = 16) -> int:
                     e._driver = new_drv
         return e
 
-    for s in module._signals:
+    for s in ir._signals:
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr):
             new_drv = walk(drv)

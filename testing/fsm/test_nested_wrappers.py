@@ -16,7 +16,7 @@ import pytest
 from spire.optimize.fsm._emit import restore_encoding
 from spire.expr import Bool, UInt
 from spire.control_structures import case_, default, if_, else_, switch_
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.state import (
     Encoding, State, optimized_encoding, optimized_fsm, state,
 )
@@ -73,7 +73,7 @@ def test_nested_wrappers_minimize_then_search_synthetic():
     layout, the nested wrappers must (a) reduce to 4 classes, then (b)
     rewrite the representatives onto the preferred values.
     """
-    m = Netlist("case10", with_clock=True, with_reset=False)
+    m = SpireIR("case10", with_clock=True, with_reset=False)
     x = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Case10.typ, "state_reg", init=Case10.S0)
@@ -93,8 +93,8 @@ def test_nested_wrappers_minimize_then_search_synthetic():
         reps = (assignment["S0"], assignment["S1"], assignment["S2"], assignment["S5"])
         return float(sum(abs(a - b) for a, b in zip(reps, preferred_class_values)))
 
-    with optimized_encoding(Case10, module=m, search="exhaustive", cost_fn=cost_fn):
-        with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+    with optimized_encoding(Case10, ir=m, search="exhaustive", cost_fn=cost_fn):
+        with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
             _build_case10_body(reg, out, x)
 
     v = Case10._values
@@ -116,7 +116,7 @@ def test_nested_wrappers_case10_real_synth():
     from spire.optimize.fsm._cost_oracle import _measure
 
     # Baseline: build without wrappers, synth, record cells.
-    m_base = Netlist("case10_base", with_clock=True, with_reset=False)
+    m_base = SpireIR("case10_base", with_clock=True, with_reset=False)
     x_b = m_base.input(Bool(), "x")
     out_b = m_base.output(UInt(1), "out")
     reg_b = m_base.reg(Case10.typ, "state_reg", init=Case10.S0)
@@ -128,12 +128,12 @@ def test_nested_wrappers_case10_real_synth():
                               "S4": 4, "S5": 5, "S6": 6})
 
     # Optimised: nested wrappers around a fresh build.
-    m_opt = Netlist("case10_opt", with_clock=True, with_reset=False)
+    m_opt = SpireIR("case10_opt", with_clock=True, with_reset=False)
     x_o = m_opt.input(Bool(), "x")
     out_o = m_opt.output(UInt(1), "out")
     reg_o = m_opt.reg(Case10.typ, "state_reg", init=Case10.S0)
-    with optimized_encoding(Case10, module=m_opt, search="exhaustive"):
-        with optimized_fsm(reg_o, module=m_opt, minimize=True, outputs=[out_o]):
+    with optimized_encoding(Case10, ir=m_opt, search="exhaustive"):
+        with optimized_fsm(reg_o, ir=m_opt, minimize=True, outputs=[out_o]):
             _build_case10_body(reg_o, out_o, x_o)
     cells_opt = _measure(m_opt, "cells")
 

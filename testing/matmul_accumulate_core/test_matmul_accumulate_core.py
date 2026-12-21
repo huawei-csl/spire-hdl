@@ -49,19 +49,19 @@ def test_mmac_core_basic_simulation():
     )
 
     core = MatmulAccumulateComponent(core_config)
-    module = core.to_module("matmul_accumulate_core")
+    ir = core.to_ir("matmul_accumulate_core")
 
     print(f"Output matrix Y has shape: ({dim_m}, {dim_n}) with element width {core.io.Y[0, 0].typ.width} bits")
 
     vectors = generate_matmul_vectors(core, encoding=encoding, num_vectors=16)
 
     print("Starting simulation...")
-    sim = Simulator(module)
+    sim = Simulator(ir)
     failures = run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
     print(f"Simulation complete: {failures} failures")
 
     print("Getting Yosys metrics...")
-    yosys_metrics = get_yosys_metrics(module, n_iter_optimizations=n_iter_optimizations)
+    yosys_metrics = get_yosys_metrics(ir, n_iter_optimizations=n_iter_optimizations)
     print(f"Yosys metrics: {yosys_metrics}")
     
     # just to show how to export verilog:

@@ -18,7 +18,7 @@ from spire.arithmetic.prefix_adders.adders import StageBasedPrefixAdder
 from spire.cores.matmul_accumulate.matmul_accumulate_core_winograd import AdderConfig, MMAcCfg, MMAcDims, MMAcWidths, MatmulAccumulateComponent, MultiplierConfig, build_matmul_accumulate, max_y_width_unsigned
 from spire.helpers import get_yosys_metrics
 from spire.expr import Expr, SInt, Signal, UInt
-from spire.component import Component, Netlist
+from spire.component import Component
 from spire.simulator import Simulator
 
 
@@ -62,10 +62,10 @@ def test_mmac_core_basic_simulation():
     )
 
     # For simulation, operate on the module built directly from the reusable component.
-    module = core.to_module("matmul_accumulate_core")
+    ir = core.to_ir("matmul_accumulate_core")
 
     print("Starting simulation...")
-    sim = Simulator(module)
+    sim = Simulator(ir)
 
     # either use this
     # a_min, a_max = EncodingModel(encoding).value_range(a_width)
@@ -101,7 +101,7 @@ def test_mmac_core_basic_simulation():
         assert np.array_equal(y_hw, y_np_encoded), "Simulation mismatch for matmul accumulate core"
 
     # get yosys transistor count
-    yosys_metrics = get_yosys_metrics(module, n_iter_optimizations=n_iter_optimizations)
+    yosys_metrics = get_yosys_metrics(ir, n_iter_optimizations=n_iter_optimizations)
     print(f"Yosys metrics: {yosys_metrics}")
 
 
@@ -156,9 +156,9 @@ def test_mmac_winograd_unsigned_encoding_correct():
                   widths=MMAcWidths(a_width=4, b_width=4, c_width=12),
                   mult_cfg=mult_cfg, add_cfg=add_cfg)
     core = MatmulAccumulateComponent(cfg, signed_io_type=False)
-    module = core.to_module("winograd_unsigned")
+    ir = core.to_ir("winograd_unsigned")
     vectors = generate_matmul_vectors(core, encoding=encoding, num_vectors=30)
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
 
 

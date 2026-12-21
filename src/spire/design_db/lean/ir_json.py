@@ -16,13 +16,13 @@ from spire.design_db.lean.structured.ir import Fold, IRComposite, Iter, NDSlice,
 from spire.design_db.lean.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
 from spire.expr import Concat, Const, Expr, HDLType, Op1, Op2, Resize, Signal, Slice, Ternary, flat_emit
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
 
-def encode(net: Netlist, constants: dict) -> str:
+def encode(ir: SpireIR, constants: dict) -> str:
     """Index shared nodes once. Reserve the index before following feedback edges."""
-    net.collect_signals()
-    _reject_custom_verilog(net)
+    ir.collect_signals()
+    _reject_custom_verilog(ir)
     nodes, indices, names = [], {}, []
 
     def ref(e):
@@ -71,10 +71,10 @@ def encode(net: Netlist, constants: dict) -> str:
             return ["ndslice", ref(e.base), [[s.start, s.stop] if isinstance(s, slice) else s for s in e.spec]]
         if isinstance(e, Concat):
             return ["array" if isinstance(e, IRComposite) else "concat", *map(ref, e.parts)]
-        raise DesignDBError(f"unsupported Lean netlist node: {type(e).__name__}")
+        raise DesignDBError(f"unsupported Lean IR node: {type(e).__name__}")
 
-    return json.dumps(dict(name=net.name, clk=ref(net.clk), rst=ref(net.rst), ports=list(map(ref, net._ports)),
-                           signals=list(map(ref, net._signals)), nodes=nodes, names=names, constants=constants), separators=(",", ":"))
+    return json.dumps(dict(name=ir.name, clk=ref(ir.clk), rst=ref(ir.rst), ports=list(map(ref, ir._ports)),
+                           signals=list(map(ref, ir._signals)), nodes=nodes, names=names, constants=constants), separators=(",", ":"))
 
 
 def _nat(x):
@@ -90,7 +90,7 @@ def _type(t):
     return HDLType(_nat(w), signed, bit)
 
 
-def _decode(data: dict) -> tuple[Netlist, dict]:
+def _decode(data: dict) -> tuple[SpireIR, dict]:
     nodes = data["nodes"]
     built = {}
 
@@ -171,40 +171,40 @@ def _decode(data: dict) -> tuple[Netlist, dict]:
                 return it
         raise ValueError("unknown or malformed node")
 
-    net = Netlist(data["name"], False, False)
+    ir = SpireIR(data["name"], False, False)
     # The graph already contains its shared wires. Only iteration unrolling needs fresh ones.
     with flat_emit():
-        net._ports = list(map(get, data["ports"]))
-        net._signals = list(map(get, data["signals"]))
-        net.clk, net.rst = get(data["clk"]), get(data["rst"])
+        ir._ports = list(map(get, data["ports"]))
+        ir._signals = list(map(get, data["signals"]))
+        ir.clk, ir.rst = get(data["clk"]), get(data["rst"])
     for index, name in data.get("names", []):
         expr = built[_nat(index)]
         if not isinstance(expr, Expr) or not isinstance(name, str):
             raise ValueError("invalid expression name")
         expr._suggested_name = name
-    net.with_clock, net.with_reset = net.clk is not None, net.rst is not None
-    if any(not isinstance(s, Signal) for s in net._signals + net._ports):
+    ir.with_clock, ir.with_reset = ir.clk is not None, ir.rst is not None
+    if any(not isinstance(s, Signal) for s in ir._signals + ir._ports):
         raise ValueError("invalid signal list")
-    if len({p.name for p in net._ports}) != len(net._ports):
+    if len({p.name for p in ir._ports}) != len(ir._ports):
         raise ValueError("duplicate port")
-    for p in net._ports:
+    for p in ir._ports:
         if p.kind not in ("input", "output") or (p.kind == "input" and p._driver is not None):
             raise ValueError("invalid port")
-    for name, port in (("clk", net.clk), ("rst", net.rst)):
-        if port is not None and not (net.is_global_io(port, "input") and port.name == name and port.typ.width == 1):
+    for name, port in (("clk", ir.clk), ("rst", ir.rst)):
+        if port is not None and not (ir.is_global_io(port, "input") and port.name == name and port.typ.width == 1):
             raise ValueError("invalid framework port")
     constants = data["constants"]
     if any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in constants):
         raise ValueError("invalid constant name")
-    return net, {k: _nat(v) for k, v in constants.items()}
+    return ir, {k: _nat(v) for k, v in constants.items()}
 
 
-def decode(text: str) -> tuple[Netlist, dict]:
+def decode(text: str) -> tuple[SpireIR, dict]:
     """Accept only the expression vocabulary supported by the Lean bridge."""
     try:
         return _decode(json.loads(text))
     except (TypeError, ValueError, AttributeError, IndexError, KeyError, RecursionError) as exc:
-        raise DesignDBError(f"invalid elaborated netlist: {exc}") from None
+        raise DesignDBError(f"invalid elaborated IR: {exc}") from None
 
 
 if __name__ == "__main__":
@@ -212,6 +212,6 @@ if __name__ == "__main__":
     from contextlib import redirect_stdout
     from spire.design_db.insert import _build_python
     with redirect_stdout(sys.stderr):
-        netlist, declared = _build_python(Path(sys.argv[1]))
-        payload = encode(netlist, declared)
+        ir, declared = _build_python(Path(sys.argv[1]))
+        payload = encode(ir, declared)
     print(payload)

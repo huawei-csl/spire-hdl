@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("pyosys", reason="the no-binary path needs the pyosys wheel")
 
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (VerificationFailed, insert_design, register_slot, seed_original,
                              pick_design)
 from spire.design_db.store import DB_ENV
@@ -35,7 +35,7 @@ def no_binaries(monkeypatch):
 
 
 def _adder_slot():
-    m = Netlist("adder", with_clock=False, with_reset=False)
+    m = SpireIR("adder", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")

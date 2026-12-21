@@ -26,7 +26,8 @@ from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
 from spire._eda_tools import find_yosys_abc
 from spire.expr import Expr, HDLType, Signal
-from spire.component import Component, ImportedComponent, Netlist
+from spire.component import Component, ImportedComponent
+from spire.ir import SpireIR
 from spire.io_record import IORecord, Input, Output
 
 
@@ -229,7 +230,7 @@ def _read_cache_entry(
 # flowy_optimize  (moved from synthesise_fp2.py)
 # ---------------------------------------------------------------------------
 
-def flowy_optimize(m: Netlist | Component,
+def flowy_optimize(m: SpireIR | Component,
                    nb_runs: int = 1,
                    nb_workers: int = 10,
                    iterations: int = 1,
@@ -240,8 +241,8 @@ def flowy_optimize(m: Netlist | Component,
                    verbose: bool = False,
                    direct: bool = False,
                    visualize: bool = False,
-                   pareto_point: int | None = None) -> Netlist | Component:
-    """Run Flowy optimization on a Netlist or Component and return the optimized design.
+                   pareto_point: int | None = None) -> SpireIR | Component:
+    """Run Flowy optimization on a SpireIR or Component and return the optimized design.
 
     Parameters
     ----------
@@ -263,7 +264,7 @@ def flowy_optimize(m: Netlist | Component,
         selection_metric = SelectionMetric(selection_metric)
 
     if isinstance(m, Component):
-        m = m.to_netlist("mydesign_comb")
+        m = m.to_ir("mydesign_comb")
     name_initial: str = m.name
     m.name = "mydesign_comb"
     verilog_code: str = m.to_verilog()
@@ -403,13 +404,13 @@ def flowy_optimize(m: Netlist | Component,
         aig_file_path = best_design_item.get("aiger_filepath").path
         aiger_map_file_path = best_design_item.get("aiger_map_filepath").path
 
-    c_out: Component = Component.from_netlist(m).from_aig_file(
+    c_out: Component = Component.from_ir(m).from_aig_file(
         aig_file_path, aiger_map_file_path
     )
-    module: Netlist = c_out.to_netlist("optimized_design")
+    ir: SpireIR = c_out.to_ir("optimized_design")
 
-    if isinstance(m, Netlist):
-        return module
+    if isinstance(m, SpireIR):
+        return ir
     else:
         return c_out
 
@@ -630,7 +631,7 @@ def _optimize_and_cache(
     from spire.aiger import AigerExporter
 
     comp, output_names = _build_component(fn, logic_args, other_args)
-    module: Netlist = comp.to_netlist("mydesign_comb")
+    ir: SpireIR = comp.to_ir("mydesign_comb")
 
     merged_kwargs = {**_DEFAULT_OPTIMIZE_KWARGS, **optimize_kwargs}
     # nb_workers is pure parallelism — doesn't affect the result, exclude from cache key
@@ -647,7 +648,7 @@ def _optimize_and_cache(
     )
 
     # Compute cache key from verilog content
-    verilog_content: str = module.to_verilog()
+    verilog_content: str = ir.to_verilog()
     base_cache_key: str = _compute_disk_cache_key(verilog_content, other_args, merged_kwargs)
     cache_key_hex: str = base_cache_key
     # Append pareto_point suffix so each point gets its own cache entry
@@ -662,20 +663,20 @@ def _optimize_and_cache(
     # Cache miss — run optimization
     # Pop nb_runs before passing merged_kwargs since it's passed explicitly
     merged_kwargs.pop("nb_runs", None)
-    optimized: Netlist | Component = flowy_optimize(
-        module, nb_runs=nb_runs, nb_workers=nb_workers,
+    optimized: SpireIR | Component = flowy_optimize(
+        ir, nb_runs=nb_runs, nb_workers=nb_workers,
         pareto_point=pareto_point, **merged_kwargs,
     )
 
     # Get AAG from the optimized module
-    optimized_module: Netlist
+    optimized_ir: SpireIR
     if isinstance(optimized, Component):
-        optimized_module = optimized.to_netlist("optimized_comb")
+        optimized_ir = optimized.to_ir("optimized_comb")
     else:
-        optimized_module = optimized
+        optimized_ir = optimized
 
-    aag_lines: List[str] = AigerExporter(optimized_module).get_aag()
-    spec: Dict[str, HDLType] = optimized_module.get_spec()
+    aag_lines: List[str] = AigerExporter(optimized_ir).get_aag()
+    spec: Dict[str, HDLType] = optimized_ir.get_spec()
 
     cache_metadata = {"base_cache_key": base_cache_key}
     _store_cache(cache_key_hex, aag_lines, spec, output_names,
@@ -881,7 +882,7 @@ def _find_abc_binary() -> str:
 
 
 def abc_optimize(
-    m: Netlist | Component,
+    m: SpireIR | Component,
     abc_script: str = _DEFAULT_ABC_SCRIPT,
     prep_script: str = _DEFAULT_PREP_SCRIPT,
     suppress_stderr: bool = True,
@@ -902,7 +903,7 @@ def abc_optimize(
 
     Parameters
     ----------
-    m : Netlist or Component
+    m : SpireIR or Component
         The design to optimize.
     abc_script : str
         ABC commands run on the gate-level AIG. Pass a raw string, or reference a
@@ -929,7 +930,7 @@ def abc_optimize(
     from spire.helpers import _suppress_output
 
     if isinstance(m, Component):
-        m = m.to_netlist("mydesign_comb")
+        m = m.to_ir("mydesign_comb")
 
     verilog_content: str = m.to_verilog()
 
@@ -1063,8 +1064,8 @@ def abc_optimized(
 
             # Build component and module
             comp, output_names = _build_component(fn, logic_args, other_args)
-            module: Netlist = comp.to_netlist("mydesign_comb")
-            original_spec: Dict[str, HDLType] = module.get_spec()
+            ir: SpireIR = comp.to_ir("mydesign_comb")
+            original_spec: Dict[str, HDLType] = ir.get_spec()
 
             read_mem, read_disk, write_mem, write_disk = _resolve_rw_flags(
                 cache_read, cache_write,
@@ -1075,7 +1076,7 @@ def abc_optimized(
             resolved_cache_dir: Path | None = (
                 _resolve_cache_dir(fn, cache_dir) if (read_disk or write_disk) else None
             )
-            verilog_content: str = module.to_verilog()
+            verilog_content: str = ir.to_verilog()
             cache_key_hex: str = _compute_disk_cache_key(
                 verilog_content, other_args, optimize_kwargs,
             )
@@ -1090,15 +1091,15 @@ def abc_optimized(
 
             # Cache miss — optimize
             raw_aag: List[str] = abc_optimize(
-                module, abc_script=abc_script, prep_script=prep_script,
+                ir, abc_script=abc_script, prep_script=prep_script,
                 timeout=timeout,
             )
 
             # Regroup bit-blasted ports to match original widths
-            opt_module: Netlist = AigerImporter(raw_aag).get_spire_netlist()
-            IOCollector().group(opt_module, original_spec)
-            aag_lines: List[str] = AigerExporter(opt_module).get_aag()
-            spec: Dict[str, HDLType] = opt_module.get_spec()
+            opt_ir: SpireIR = AigerImporter(raw_aag).get_spire_ir()
+            IOCollector().group(opt_ir, original_spec)
+            aag_lines: List[str] = AigerExporter(opt_ir).get_aag()
+            spec: Dict[str, HDLType] = opt_ir.get_spec()
 
             _store_cache(
                 cache_key_hex, aag_lines, spec, output_names,

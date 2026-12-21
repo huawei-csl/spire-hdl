@@ -78,15 +78,15 @@ def test_replace_add():
 
     # Before replacement: graph contains Op2<+>
     comp_before = _AdderOp(N_BITS)
-    report_before = comp_before.to_module("BeforeAdder").module_analyze()
+    report_before = comp_before.to_ir("BeforeAdder").analyze()
     assert report_before.by_class_incl_typ.get("Op2<+>", 0) > 0
 
     # After replacement: Op2<+> is gone, replaced by bitwise ops
     comp = _AdderOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    module = comp.to_module("ReplacedAdder", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedAdder", with_clock=True, with_reset=True)
 
-    report_after = module.module_analyze()
+    report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<+>", 0) == 0
     assert report_after.op_nodes > report_before.op_nodes
 
@@ -96,7 +96,7 @@ def test_replace_add():
         b_encoding=Encoding.unsigned, y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vecs, use_signed=False, with_clk=False)
 
 
@@ -105,15 +105,15 @@ def test_replace_sub():
 
     # Before replacement: graph contains Op2<->
     comp_before = _SubtractorOp(N_BITS)
-    report_before = comp_before.to_module("BeforeSub").module_analyze()
+    report_before = comp_before.to_ir("BeforeSub").analyze()
     assert report_before.by_class_incl_typ.get("Op2<->", 0) > 0
 
     # After replacement: Op2<-> is gone
     comp = _SubtractorOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    module = comp.to_module("ReplacedSubtractor", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedSubtractor", with_clock=True, with_reset=True)
 
-    report_after = module.module_analyze()
+    report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<->", 0) == 0
     assert report_after.op_nodes > report_before.op_nodes
 
@@ -123,7 +123,7 @@ def test_replace_sub():
         b_encoding=Encoding.unsigned, y_encoding=Encoding.twos_complement,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vecs, use_signed=False, with_clk=False)
 
 
@@ -132,15 +132,15 @@ def test_replace_mul():
 
     # Before replacement: graph contains Op2<*>
     comp_before = _MultiplierOp(N_BITS)
-    report_before = comp_before.to_module("BeforeMul").module_analyze()
+    report_before = comp_before.to_ir("BeforeMul").analyze()
     assert report_before.by_class_incl_typ.get("Op2<*>", 0) > 0
 
     # After replacement: Op2<*> is gone
     comp = _MultiplierOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    module = comp.to_module("ReplacedMultiplier", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedMultiplier", with_clock=True, with_reset=True)
 
-    report_after = module.module_analyze()
+    report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<*>", 0) == 0
     assert report_after.op_nodes > report_before.op_nodes
 
@@ -150,7 +150,7 @@ def test_replace_mul():
         b_encoding=Encoding.unsigned, y_encoding=Encoding.unsigned,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vecs, use_signed=False, with_clk=False)
 
 
@@ -172,15 +172,15 @@ def test_replace_different_width():
 
     comp = _DiffWidthAdder()
 
-    report_before = comp.to_module("DiffWidthBefore").module_analyze()
+    report_before = comp.to_ir("DiffWidthBefore").analyze()
     assert report_before.by_class_incl_typ.get("Op2<+>", 0) > 0
 
-    # Re-create since to_module consumed the graph state
+    # Re-create since to_ir consumed the graph state
     comp = _DiffWidthAdder()
     replace_arithmetic_ops(comp, CONFIG)
-    module = comp.to_module("DiffWidthAfter")
+    ir = comp.to_ir("DiffWidthAfter")
 
-    report_after = module.module_analyze()
+    report_after = ir.analyze()
     # Op2<+> should be gone — asymmetric widths are now replaced
     assert report_after.by_class_incl_typ.get("Op2<+>", 0) == 0
 

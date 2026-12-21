@@ -362,7 +362,7 @@ def evaluate(n, env, ctx_w=None, ctx_signed=None):
     raise AssertionError(k)
 
 
-# ------------------------- Netlist-level simulation -------------------------
+# ------------------------- SpireIR-level simulation -------------------------
 
 class VlogModule:
     """Parses the exact text format spire emits and evaluates combinational nets."""

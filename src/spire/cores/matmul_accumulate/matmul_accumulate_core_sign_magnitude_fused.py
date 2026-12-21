@@ -12,7 +12,7 @@ from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import T
 
 from spire.cores.matmul_accumulate.matmul_accumulate_core_sign_magnitude import SignMagnitudeEncoderConfig, encode_matrix
 from spire.expr import Bool, Concat, Const, Expr, HDLType, Signal
-from spire.component import Component, Netlist
+from spire.component import Component
 from spire.arithmetic.int_arithmetic_config import (
     AdderConfig,
     MultiplierConfig as BaseMultiplierConfig,

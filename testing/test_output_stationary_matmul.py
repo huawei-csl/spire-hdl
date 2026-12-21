@@ -176,7 +176,7 @@ def test_build_64x64():
     assert dut.out_elem_w == 4 * 4 * cfg.acc_width
     assert dut.in_depth == 16 * 16 + 16 * 16    # A region + B region
     assert dut.out_depth == 16 * 16
-    nl = dut.to_netlist("tiled_matmul_64")      # lowers/elaborates the whole accelerator
+    nl = dut.to_ir("tiled_matmul_64")      # lowers/elaborates the whole accelerator
     names = {p.name for p in nl._ports}
     assert {"mode", "start", "busy", "in_addr", "in_wdata", "in_wen", "in_rdata",
             "out_addr", "out_rdata"} <= names

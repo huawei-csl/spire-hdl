@@ -20,7 +20,7 @@ def _vectors(width):
 
 def _check(width, *, deep, compressor=False):
     m = KaratsubaMultiplier(a_w=width, b_w=width, karatsuba_only_at_first_level=not deep, use_compressor=compressor)
-    sim = Simulator(m.to_netlist(name=f"kara_{width}_{'deep' if deep else 'single'}_{int(compressor)}"))
+    sim = Simulator(m.to_ir(name=f"kara_{width}_{'deep' if deep else 'single'}_{int(compressor)}"))
     for a, b in _vectors(width):
         sim.set(m.io.a, a)
         sim.set(m.io.b, b)

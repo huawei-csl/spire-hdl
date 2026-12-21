@@ -66,7 +66,7 @@ from spire.arithmetic.prefix_adders.adders import StageBasedPrefixAdder
 from spire.helpers import get_aig_stats, get_yosys_metrics, run_vectors_on_simulator
 from spire.verilog_testbench import TestbenchGenSimulator
 from spire.aiger import AigerExporter
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -222,7 +222,7 @@ class GenerationActions:
 
 @dataclass
 class GenerationResult:
-    module: Netlist
+    ir: SpireIR
     component: Any
     input_encoding: Encoding | None = None
     output_encoding: Encoding | None = None
@@ -315,7 +315,7 @@ def _validate_clock_reset(with_clock: bool, with_reset: bool) -> None:
 
 
 def _apply_actions(
-    module: Netlist,
+    ir: SpireIR,
     vectors: list[tuple[str, dict[str, int], dict[str, int]]] | None,
     *,
     actions: GenerationActions,
@@ -332,7 +332,7 @@ def _apply_actions(
     if actions.simulate or actions.testbench_out is not None:
         if vectors is None:
             raise ValueError("Simulation/testbench generation was requested but no vectors were generated")
-        sim = TestbenchGenSimulator(module) if actions.testbench_out is not None else Simulator(module)
+        sim = TestbenchGenSimulator(ir) if actions.testbench_out is not None else Simulator(ir)
         sim_failures = run_vectors_on_simulator(
             sim,
             vectors,
@@ -356,16 +356,16 @@ def _apply_actions(
     if actions.verilog_out is not None:
         verilog_out = _resolve_path(actions.verilog_out)
         _ensure_parent(verilog_out)
-        module.to_verilog_file(str(verilog_out))
+        ir.to_verilog_file(str(verilog_out))
 
     if actions.aag_out is not None:
         aag_out = _resolve_path(actions.aag_out)
         _ensure_parent(aag_out)
-        AigerExporter(module).write_aag(str(aag_out))
+        AigerExporter(ir).write_aag(str(aag_out))
 
     if actions.yosys_stats:
         yosys_stats = get_yosys_metrics(
-            module,
+            ir,
             n_iter_optimizations=actions.yosys_opt_iterations,
             deepsyn=actions.yosys_deepsyn,
             via_aig=actions.yosys_via_aig,
@@ -373,7 +373,7 @@ def _apply_actions(
 
     if actions.aig_stats:
         aig_stats = get_aig_stats(
-            module,
+            ir,
             n_iter_optimizations=actions.aig_opt_iterations,
             simple=actions.aig_simple,
         )
@@ -382,7 +382,7 @@ def _apply_actions(
 
 
 def _finalize(
-    module: Netlist,
+    ir: SpireIR,
     component: Any,
     vectors: list[tuple[str, dict[str, int], dict[str, int]]] | None,
     actions: GenerationActions,
@@ -391,10 +391,10 @@ def _finalize(
     output_encoding: Encoding | None = None,
 ) -> GenerationResult:
     sim_failures, verilog_out, aag_out, testbench_out, testbench_data_out, yosys_stats, aig_stats = _apply_actions(
-        module, vectors, actions=actions, with_clock=with_clock,
+        ir, vectors, actions=actions, with_clock=with_clock,
     )
     return GenerationResult(
-        module=module,
+        ir=ir,
         component=component,
         input_encoding=input_encoding,
         output_encoding=output_encoding,
@@ -443,7 +443,7 @@ def generate_multiplier(
         raise TypeError(f"Expected StageBasedMultiplierBase, got {type(component)}")
 
     module_name = cfg.module_name or f"mul_{cfg.n_bits}_{cfg.multiplier_opt.name.lower()}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = MultiplierTestVectors(
         a_w=cfg.n_bits,
@@ -456,7 +456,7 @@ def generate_multiplier(
         y_encoding=encodings.y,
     ).generate()
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions, cfg.with_clock,
                      input_encoding=encodings.a, output_encoding=encodings.y)
 
 
@@ -490,7 +490,7 @@ def generate_adder(
     )
 
     module_name = cfg.module_name or f"add_{cfg.n_bits}_{cfg.fsa_opt.name.lower()}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = AdderTestVectors(
         a_w=cfg.n_bits,
@@ -503,7 +503,7 @@ def generate_adder(
         y_encoding=adder_output_encoding,
     ).generate()
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions, cfg.with_clock,
                      input_encoding=cfg.input_encoding, output_encoding=adder_output_encoding)
 
 
@@ -542,7 +542,7 @@ def generate_mac(
     )
 
     module_name = cfg.module_name or f"mac_{cfg.n_bits}_{resolved_c_bits}_{cfg.ppg_opt.name.lower()}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = MacTestVectors(
         a_w=cfg.n_bits,
@@ -555,7 +555,7 @@ def generate_mac(
         output_encoding=mac_output_encoding,
     ).generate()
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions, cfg.with_clock,
                      input_encoding=cfg.input_encoding, output_encoding=mac_output_encoding)
 
 
@@ -612,13 +612,13 @@ def generate_matmul_accumulate(
     signed_io_type = True if cfg.use_operator else False
     component = MatmulAccumulateComponent(core_cfg, signed_io_type=signed_io_type)
     module_name = cfg.module_name or f"matmul_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_{cfg.a_width}b"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = generate_matmul_vectors(
         component, encoding=cfg.input_encoding, num_vectors=actions.num_vectors, sigma=actions.tb_sigma,
     )
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions, cfg.with_clock,
                      input_encoding=cfg.input_encoding, output_encoding=output_encoding)
 
 
@@ -659,13 +659,13 @@ def generate_matmul_accumulate_fused(
 
     component = MatmulAccumulateFusedComponent(core_cfg)
     module_name = cfg.module_name or f"matmul_fused_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_{cfg.a_width}b"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = generate_matmul_vectors(
         component, encoding=cfg.input_encoding, num_vectors=actions.num_vectors, sigma=actions.tb_sigma,
     )
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions, cfg.with_clock,
                      input_encoding=cfg.input_encoding, output_encoding=output_encoding)
 
 
@@ -691,7 +691,7 @@ def generate_fp_multiplier(
         mult_cfg=cfg.mult_cfg,
     )
     module_name = cfg.module_name or f"fp_mul_e{cfg.exponent_width}f{cfg.fraction_width}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
@@ -713,7 +713,7 @@ def generate_fp_multiplier(
                 always_subnormal_rounding=cfg.always_subnormal_rounding,
             ).generate()
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions, cfg.with_clock)
 
 
 def generate_fp_adder(
@@ -729,7 +729,7 @@ def generate_fp_adder(
         subnormals=cfg.subnormals,
     )
     module_name = cfg.module_name or f"fp_add_e{cfg.exponent_width}f{cfg.fraction_width}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
@@ -749,7 +749,7 @@ def generate_fp_adder(
                 subnormals=cfg.subnormals,
             ).generate()
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions, cfg.with_clock)
 
 
 def generate_fp_matmul_accumulate(
@@ -806,13 +806,13 @@ def generate_fp_matmul_accumulate(
 
     component = FpMatmulAccumulateComponent(core_cfg)
     module_name = cfg.module_name or f"fp_matmul_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_e{cfg.exponent_width}f{cfg.fraction_width}"
-    module = component.to_netlist(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
         vectors = generate_fp_matmul_vectors(component, actions.num_vectors)
 
-    return _finalize(module, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions, cfg.with_clock)
 
 
 # CLI: Argument parsing and entry point ##############################################################################
@@ -1033,7 +1033,7 @@ def _actions_from_args(args: argparse.Namespace) -> GenerationActions:
 
 def _result_to_dict(result: GenerationResult) -> dict[str, Any]:
     data: dict[str, Any] = {
-        "module_name": result.module.name,
+        "module_name": result.ir.name,
         "input_encoding": result.input_encoding.name if result.input_encoding is not None else None,
         "output_encoding": result.output_encoding.name if result.output_encoding is not None else None,
         "vector_count": len(result.vectors) if result.vectors is not None else 0,

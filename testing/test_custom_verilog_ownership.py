@@ -35,7 +35,7 @@ class _Parent(Component):
 
 def test_parent_wire_survives_custom_child_tagging():
     reset_shared_cache()
-    m = _Parent().to_netlist()
+    m = _Parent().to_ir()
     text = m.to_verilog()
     assert "wire [7:0] w;" in text, text          # declaration intact
     assert "assign w = " in text, text            # parent driver intact
@@ -76,7 +76,7 @@ def test_standalone_child_after_embedding_excludes_parent_cone():
             self.io.z <<= self.sub.io.s
 
     parent = _Embedder()
-    child_text = parent.sub.to_netlist().to_verilog()
+    child_text = parent.sub.to_ir().to_verilog()
     assert "parent_wire" not in child_text, child_text  # no parent cone in the standalone child
     assert "* " not in child_text, child_text           # the parent's multiply must not leak in
 
@@ -111,11 +111,11 @@ def test_plain_subcomponent_inside_model_is_absorbed():
     # simulation model: none of its logic (nor the IO glue) may emit next to the custom block.
     reset_shared_cache()
     comp = _CustomWithModelSub()
-    text = comp.to_netlist().to_verilog()
+    text = comp.to_ir().to_verilog()
     assert "assign y = a + 8'd1;" in text, text
     assert "assign o =" not in text and "assign i =" not in text, text
 
-    sim = Simulator(comp.to_netlist("model_sub_sim"))
+    sim = Simulator(comp.to_ir("model_sub_sim"))
     sim.set("a", 41)
     sim.eval()
     assert sim.get("y") == 42

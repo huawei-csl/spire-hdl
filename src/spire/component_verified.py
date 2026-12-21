@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from spire.component import Component
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
 
 # --- build policy for verified components ------------------------------------------------------------------------
@@ -101,12 +101,12 @@ class VerifiedComponent(Component):
         if policy is not None and policy.uses_db and self.has_model():
             from spire.design_db.build import NO_PROOF, admit          # the DB registers, chooses the oracle, gates
             self.design_db = admit(
-                self._netlist("model"), self._netlist("impl"), name=self.slot_name, name_prefix=self.name,
+                self._ir("model"), self._ir("impl"), name=self.slot_name, name_prefix=self.name,
                 proof=self.lean_proof() if self.has_lean_proof() else NO_PROOF, tier=policy.tier,
                 verify=policy.verify, source=policy.source, budget_s=policy.budget_s, workspace=policy.workspace,
                 provenance={"component": f"{type(self).__module__}.{type(self).__qualname__}"}, db=policy.db)
 
-    def _netlist(self, variant: str) -> Netlist:
+    def _ir(self, variant: str) -> SpireIR:
         """This instance's graph when it was built as ``variant``, else a throwaway twin built as ``variant`` from
         the same constructor arguments — under no DB policy, so it never re-enters the DB."""
         from spire.design_db import CANONICAL_TOP, DesignDBError
@@ -116,7 +116,7 @@ class VerifiedComponent(Component):
             with build_context(variant):
                 comp = type(self)(*args, **kwargs)
         try:
-            return comp.to_netlist(CANONICAL_TOP)
+            return comp.to_ir(CANONICAL_TOP)
         except AttributeError as exc:
             raise DesignDBError(f"{self.name}: build() with a design DB needs self.io before self.build() ({exc})")
 
@@ -125,8 +125,8 @@ class VerifiedComponent(Component):
             raise TypeError(f"{self.name} defines model(): __init__ must call self.build(), not self.elaborate()")
         super()._finalize()
 
-    def to_netlist(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None) -> Netlist:
-        module = super().to_netlist(name, with_clock, with_reset)
-        module.variant = self._variant   # "impl" or "model": which implementation this netlist lowers
-        return module
+    def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
+              with_reset: Optional[bool] = None) -> SpireIR:
+        ir = super().to_ir(name, with_clock, with_reset)
+        ir.variant = self._variant   # "impl" or "model": which implementation this IR represents
+        return ir

@@ -23,7 +23,8 @@ from spire.expr import (
     fit_width,
     mux,
 )
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 from spire.io_record import IORecord, Input, Output
 
 from spire.arithmetic.floating_point.float_mult import build_fp_mul
@@ -330,7 +331,7 @@ class HiF8MulViaFP8(Component):
         enc_a = _hif8_to_fp8_expr(self.io.a)
         enc_b = _hif8_to_fp8_expr(self.io.b)
 
-        core = Component.from_netlist(build_fp_mul("HiF8Fp8Core", EW=_FP_EW, FW=_FP_FW))
+        core = Component.from_ir(build_fp_mul("HiF8Fp8Core", EW=_FP_EW, FW=_FP_FW))
         core.io.a <<= enc_a
         core.io.b <<= enc_b
 
@@ -338,11 +339,11 @@ class HiF8MulViaFP8(Component):
         self.io.y <<= dec_y
 
 
-def build_hif8_mul_via_fp8_module(name: str = "HiF8MulViaFP8") -> Netlist:
-    """Return a Netlist wrapper around :class:`HiF8MulViaFP8`."""
+def build_hif8_mul_via_fp8_module(name: str = "HiF8MulViaFP8") -> SpireIR:
+    """Return a SpireIR wrapper around :class:`HiF8MulViaFP8`."""
 
     comp = HiF8MulViaFP8()
-    return comp.to_netlist(name)
+    return comp.to_ir(name)
 
 
 def build_hif8_mul_via_fp8_component() -> HiF8MulViaFP8:

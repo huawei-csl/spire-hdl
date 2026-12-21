@@ -60,20 +60,20 @@ class BlackboxAdder(CustomVerilogComponent):
 def test_top_level_blackbox_emits_custom_verilog():
     reset_shared_cache()
     bb = BlackboxAdder()
-    m = bb.to_module(name="BlackboxAdder", with_clock=False, with_reset=False)
+    m = bb.to_ir(name="BlackboxAdder", with_clock=False, with_reset=False)
     v = m.to_verilog()
 
     # Custom block is the entire body — no auto-emit logic from elaborate.
     assert "// --- blackbox adder ---" in v
     assert "assign sum = a + b;" in v
-    # Netlist has its ports declared but no internal wires/regs.
+    # SpireIR has its ports declared but no internal wires/regs.
     assert "wire" not in re.sub(r"//.*", "", v)  # no wire decls (strip comments first)
 
 
 def test_top_level_blackbox_simulator_returns_zero():
     reset_shared_cache()
     bb = BlackboxAdder()
-    m = bb.to_module(name="BlackboxAdder", with_clock=False, with_reset=False)
+    m = bb.to_ir(name="BlackboxAdder", with_clock=False, with_reset=False)
     sim = Simulator(m)
     # Sim reads the output as 0 (stub) regardless of inputs — no Python model.
     sim.set("a", 5).set("b", 7).eval()
@@ -120,7 +120,7 @@ class ParentWithBlackboxAndExtraLogic(Component):
 def test_embedded_blackbox_parent_helper_is_reachable():
     reset_shared_cache()
     top = ParentWithBlackboxAndExtraLogic()
-    m = top.to_module(name="TopWithBlackbox", with_clock=False, with_reset=False)
+    m = top.to_ir(name="TopWithBlackbox", with_clock=False, with_reset=False)
     v = m.to_verilog()
 
     # The parent's helper Wire was reachable from the blackbox input — declared and driven.
@@ -142,7 +142,7 @@ def test_embedded_blackbox_parent_helper_is_reachable():
 def test_embedded_blackbox_simulation_outputs_zero():
     reset_shared_cache()
     top = ParentWithBlackboxAndExtraLogic()
-    m = top.to_module(name="TopWithBlackbox", with_clock=False, with_reset=False)
+    m = top.to_ir(name="TopWithBlackbox", with_clock=False, with_reset=False)
     sim = Simulator(m)
     # Result reads as 0 because the blackbox has no Python model — even though the parent's helper logic
     # computes a real value, the blackbox stops the eval chain and returns 0.
@@ -183,7 +183,7 @@ def test_multiple_blackboxes_each_emit_and_stub():
             right.io.b <<= self.io.d
             self.io.right_sum <<= right.io.sum
 
-    m = TwoBlackboxes().to_module(name="TwoBlackboxes", with_clock=False, with_reset=False)
+    m = TwoBlackboxes().to_ir(name="TwoBlackboxes", with_clock=False, with_reset=False)
     v = m.to_verilog()
     # Two custom blocks emitted.
     assert v.count("// --- blackbox adder ---") == 2

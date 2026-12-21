@@ -180,7 +180,7 @@ def bits_components():
 # --- sequential: a MAC accumulator and three rewrites -------------------------------------------------
 
 def mac_components():
-    """Golden accumulator and candidates. Returns dict name -> constructor of a *Netlist* (with clock+reset).
+    """Golden accumulator and candidates. Returns dict name -> constructor of a *SpireIR* (with clock+reset).
 
     golden : acc' = clear ? 0 : (en ? acc + a*b : acc);  y = acc                (SInt24 state)
     swap   : same state; acc' = clear ? 0 : acc + (en ? b*a : 0)                 — restructured logic
@@ -223,7 +223,7 @@ def mac_components():
             acc <<= mux(self.io.clear, 0, mux(self.io.en, acc + prod, acc))
             self.io.y <<= acc
 
-    mk = lambda cls: (lambda: cls().to_netlist(cls.__name__, with_clock=True, with_reset=True))
+    mk = lambda cls: (lambda: cls().to_ir(cls.__name__, with_clock=True, with_reset=True))
     return {'golden': mk(Golden), 'swap': mk(Swap), 'split': mk(Split), 'retimed': mk(Retimed)}
 
 

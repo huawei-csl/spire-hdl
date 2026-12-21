@@ -1,9 +1,9 @@
 from spire.expr import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 # 4-bit accumulator: acc <<= acc + din
-m = Netlist("Accu", with_clock=True, with_reset=True)
+m = SpireIR("Accu", with_clock=True, with_reset=True)
 din = m.input(UInt(4), "din")
 acc = m.reg(UInt(4), "acc", init=0)
 y = m.output(UInt(4), "y")

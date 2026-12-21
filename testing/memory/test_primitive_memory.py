@@ -19,7 +19,8 @@ from spire.expr import (
     Wire,
     reset_shared_cache,
 )
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.primitives import MemoryPrimitive
 from spire.composite.record import Record
@@ -32,7 +33,7 @@ from spire.composite.record import Record
 def _build_fifo16(*, registered_read: bool = False, with_reset_arm: bool = True, init=None):
     """Reset-armed, async-read RAM, depth=16, width=9.
 
-    Returns the constructed ``Netlist`` and the inner ``MemoryPrimitive`` instance
+    Returns the constructed ``SpireIR`` and the inner ``MemoryPrimitive`` instance
     name (always ``"fifo"``).
     """
 
@@ -73,7 +74,7 @@ def _build_fifo16(*, registered_read: bool = False, with_reset_arm: bool = True,
             self.io.dout     <<= mem.io.read_data
 
     reset_shared_cache()
-    return TopRam().to_module(name="fifo16", with_clock=True, with_reset=True)
+    return TopRam().to_ir(name="fifo16", with_clock=True, with_reset=True)
 
 
 def _build_rom8(init):
@@ -109,7 +110,7 @@ def _build_rom8(init):
             self.io.dout <<= rom.io.read_data
 
     reset_shared_cache()
-    return TopRom().to_module(name="rom8", with_clock=True, with_reset=True)
+    return TopRom().to_ir(name="rom8", with_clock=True, with_reset=True)
 
 
 # ---------------------------------------------------------------------------
@@ -272,7 +273,7 @@ def test_sim_composite_elem_type():
             self.io.dout_valid <<= out_bus.valid
 
     reset_shared_cache()
-    m = TopAgg().to_module(name="aggmem", with_clock=True, with_reset=True)
+    m = TopAgg().to_ir(name="aggmem", with_clock=True, with_reset=True)
     # Sanity: width is what we expect.
     assert bus_width == 9
     # Storage array width matches the packed composite.

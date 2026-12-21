@@ -8,7 +8,7 @@ import pytest
 
 from spire import Component, Input, IORecord, Output, UInt, Bool
 from spire.expr import Register, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.primitives import FIFOPrimitive, RomPrimitive
 
 
@@ -74,7 +74,7 @@ def test_registered_rom_requires_clock():
 
 def test_plain_register_still_guarded():
     reset_shared_cache()
-    m = Netlist("plain", with_clock=False, with_reset=False)
+    m = SpireIR("plain", with_clock=False, with_reset=False)
     d = m.input(UInt(4), "d")
     q = m.output(UInt(4), "q")
     r = Register(UInt(4), init=0, name="r")

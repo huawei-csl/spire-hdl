@@ -9,7 +9,7 @@ import random
 import pytest
 
 from spire import Simulator, SelectionEmissionConfig, selection_topology
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.control_structures import case_, default, elif_, else_, if_, switch_
 from spire.expr import Const, Ternary, UInt, mux
 from spire.selection_analysis import collect_chain
@@ -31,7 +31,7 @@ def _region(mode):
     return selection_topology(mode) if mode else contextlib.nullcontext()
 
 
-def _equiv(m_ref: Netlist, m_new: Netlist, input_gen, n=300, outs=("y",)):
+def _equiv(m_ref: SpireIR, m_new: SpireIR, input_gen, n=300, outs=("y",)):
     sr, sn = Simulator(m_ref), Simulator(m_new)
     rng = random.Random(1234)
     for _ in range(n):
@@ -57,7 +57,7 @@ def _ff1_chain(x, n):
 
 
 def _build_ff1(mode, via="region"):
-    m = Netlist("FF1", with_clock=False, with_reset=False)
+    m = SpireIR("FF1", with_clock=False, with_reset=False)
     x = m.input(UInt(16), "x")
     y = m.output(UInt(5), "y")
     if mode is None:
@@ -99,7 +99,7 @@ def test_tournament_exhaustive_small():
 
 
 def _build_if_chain(mode, conds="bits"):
-    m = Netlist("IfC", with_clock=False, with_reset=False)
+    m = SpireIR("IfC", with_clock=False, with_reset=False)
     y = m.output(UInt(8), "y")
     if conds == "bits":
         c = [m.input(UInt(1), f"c{i}") for i in range(18)]
@@ -143,7 +143,7 @@ def test_if_chain_eq_const_has_no_gating():
     # the unified DisjointnessTracker: eq-const if_/elif_ arms skip the
     # `& ~covered` gating exactly like disjoint switch cases (no else_ here,
     # so `covered` is never consumed and must vanish entirely)
-    m = Netlist("IfClean", with_clock=False, with_reset=False)
+    m = SpireIR("IfClean", with_clock=False, with_reset=False)
     s = m.input(UInt(4), "s")
     y = m.output(UInt(8), "y")
     y <<= 0
@@ -160,7 +160,7 @@ def test_if_chain_eq_const_has_no_gating():
 def test_if_chain_duplicate_condition_keeps_priority():
     # colliding eq-const arm gets gated (first match wins); later fresh arm
     # is provable again — mirrored from the switch behavior
-    m = Netlist("IfDup", with_clock=False, with_reset=False)
+    m = SpireIR("IfDup", with_clock=False, with_reset=False)
     s = m.input(UInt(4), "s")
     y = m.output(UInt(8), "y")
     y <<= 0
@@ -178,7 +178,7 @@ def test_if_chain_duplicate_condition_keeps_priority():
 
 
 def test_if_chain_onehot_opaque_raises():
-    m = Netlist("Bad", with_clock=False, with_reset=False)
+    m = SpireIR("Bad", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     y = m.output(UInt(4), "y")
     y <<= 0
@@ -195,7 +195,7 @@ def test_if_chain_onehot_opaque_raises():
 # ---------------------------------------------------------------------------
 
 def _build_switch(mode, with_default=True, sparse=False, n_cases=16, selw=4):
-    m = Netlist("Sw", with_clock=False, with_reset=False)
+    m = SpireIR("Sw", with_clock=False, with_reset=False)
     s = m.input(UInt(selw), "s")
     vs = [m.input(UInt(8), f"v{i}") for i in range(n_cases)]
     y = m.output(UInt(8), "y")
@@ -246,7 +246,7 @@ def test_disjoint_switch_has_no_gating_even_unhinted():
 
 def test_overlapping_switch_keeps_priority():
     def build(mode):
-        m = Netlist("Ov", with_clock=False, with_reset=False)
+        m = SpireIR("Ov", with_clock=False, with_reset=False)
         s = m.input(UInt(2), "s")
         y = m.output(UInt(4), "y")
         y <<= 0
@@ -268,7 +268,7 @@ def test_overlapping_switch_keeps_priority():
 
 
 def test_switch_register_hold_with_onehot():
-    m = Netlist("RegSw", with_clock=True, with_reset=False)
+    m = SpireIR("RegSw", with_clock=True, with_reset=False)
     s = m.input(UInt(4), "s")
     v = m.input(UInt(8), "v")
     reg = m.reg(UInt(8), "r")
@@ -293,7 +293,7 @@ def test_switch_register_hold_with_onehot():
 
 def test_nested_regions_inner_wins():
     def build(nested):
-        m = Netlist("Nest", with_clock=False, with_reset=False)
+        m = SpireIR("Nest", with_clock=False, with_reset=False)
         s = m.input(UInt(4), "s")
         vs = [m.input(UInt(8), f"v{i}") for i in range(16)]
         y = m.output(UInt(8), "y")
@@ -316,7 +316,7 @@ def test_nested_regions_inner_wins():
 
 
 def test_chain_may_not_straddle_region_boundary():
-    m = Netlist("Straddle", with_clock=False, with_reset=False)
+    m = SpireIR("Straddle", with_clock=False, with_reset=False)
     c0 = m.input(UInt(1), "c0")
     c1 = m.input(UInt(1), "c1")
     y = m.output(UInt(4), "y")
@@ -334,7 +334,7 @@ def test_chain_may_not_straddle_region_boundary():
 # ---------------------------------------------------------------------------
 
 def test_onehot_duplicate_label_raises():
-    m = Netlist("Dup", with_clock=False, with_reset=False)
+    m = SpireIR("Dup", with_clock=False, with_reset=False)
     s = m.input(UInt(2), "s")
     y = m.output(UInt(4), "y")
     y <<= 0
@@ -348,7 +348,7 @@ def test_onehot_duplicate_label_raises():
 
 
 def test_onehot_nonconst_label_raises():
-    m = Netlist("NC", with_clock=False, with_reset=False)
+    m = SpireIR("NC", with_clock=False, with_reset=False)
     s = m.input(UInt(2), "s")
     t = m.input(UInt(2), "t")
     y = m.output(UInt(4), "y")
@@ -366,7 +366,7 @@ def test_bittree_partial_coverage_fills_from_fallback():
     # missing labels are legal: build_bittree fills absent leaves from the
     # signal's fallback driver (a partial switch has defined semantics)
     def build(mode):
-        m = Netlist("BT", with_clock=False, with_reset=False)
+        m = SpireIR("BT", with_clock=False, with_reset=False)
         s = m.input(UInt(3), "s")
         y = m.output(UInt(4), "y")
         y <<= 9
@@ -393,7 +393,7 @@ def test_unknown_mode_raises():
 
 def test_region_skips_plain_assignments():
     # signals without a cascade are silently skipped, even under explicit modes
-    m = Netlist("Plain", with_clock=False, with_reset=False)
+    m = SpireIR("Plain", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     y = m.output(UInt(8), "y")
     with selection_topology("onehot"):
@@ -411,7 +411,7 @@ def test_region_skips_plain_assignments():
 def _build_max_chain(mode=None, n=20):
     """Running max — shape-wise a mux cascade, semantically a reduction:
     every arm's select references the chain below it."""
-    m = Netlist("MaxChain", with_clock=False, with_reset=False)
+    m = SpireIR("MaxChain", with_clock=False, with_reset=False)
     xs = [m.input(UInt(8), f"x{i}") for i in range(n)]
     y = m.output(UInt(8), "y")
     acc = xs[0]
@@ -461,7 +461,7 @@ def test_tail_reference_is_not_a_reduction():
     # arms referencing the chain TAIL (register hold/modify) are normal
     # selections — the reduction guard must not block them
     def build(mode):
-        m = Netlist("Cnt", with_clock=True, with_reset=False)
+        m = SpireIR("Cnt", with_clock=True, with_reset=False)
         s = m.input(UInt(4), "s")
         reg = m.reg(UInt(8), "r")
         reg.set_init(0)
@@ -494,7 +494,7 @@ def test_tail_reference_is_not_a_reduction():
 # ---------------------------------------------------------------------------
 
 def _hand_eq_chain_module():
-    m = Netlist("Hand", with_clock=False, with_reset=False)
+    m = SpireIR("Hand", with_clock=False, with_reset=False)
     s = m.input(UInt(4), "s")
     vs = [m.input(UInt(8), f"v{i}") for i in range(16)]
     y = m.output(UInt(8), "y")
@@ -521,7 +521,7 @@ def test_pass_auto_detects_hand_chain():
 def _nested_bare_ternary_module():
     """Outer cascade on `s` whose arm 2 is itself a cascade on `t`, both built
     from bare Ternary nodes (no _maybe_share wrappers)."""
-    m = Netlist("Nested", with_clock=False, with_reset=False)
+    m = SpireIR("Nested", with_clock=False, with_reset=False)
     s = m.input(UInt(4), "s")
     t = m.input(UInt(4), "t")
     xs = [m.input(UInt(8), f"x{i}") for i in range(5)]

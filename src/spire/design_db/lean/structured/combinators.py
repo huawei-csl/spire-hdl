@@ -183,7 +183,7 @@ def zip_with(f: Callable, xs, ys):
 @contextmanager
 def _no_shared_wires():
     """Spire wraps shared subexpressions and truncations in named wires as expressions are built. Those built while
-    tracing drive symbolic leaves: they must neither reach the netlist nor consume wire names, so the sharing cache
+    tracing drive symbolic leaves: they must neither reach the IR nor consume wire names, so the sharing cache
     is restored after the trace. The hardware is built per entry and gets its own wires."""
     c = _SharedCache
     n, index, sigs, counts = len(c.wires), c.index, set(c.expr2sig), set(c.counts)

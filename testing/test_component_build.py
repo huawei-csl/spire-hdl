@@ -1,7 +1,7 @@
 """``build_context`` + ``Component.build()``: one graph per instance, chosen while the component is constructed.
 
 ``build()`` runs ``elaborate()`` by default and ``model()`` under ``build_context(variant="model")`` when the class
-defines one. ``to_netlist()`` and ``Simulator`` lower and run whatever was built — no mode switch anywhere else.
+defines one. ``to_ir()`` and ``Simulator`` lower and run whatever was built — no mode switch anywhere else.
 """
 from __future__ import annotations
 
@@ -68,13 +68,13 @@ def test_model_variant_builds_only_the_model_graph():
     impl = ShiftAddMul()
     with build_context(variant="model"):
         model = ShiftAddMul()
-    assert impl.to_netlist().variant == "impl" and model.to_netlist().variant == "model"
+    assert impl.to_ir().variant == "impl" and model.to_ir().variant == "model"
     ex_vals, ex_sigs = _products(impl)
     mo_vals, mo_sigs = _products(model)
     assert ex_vals == mo_vals == [a * b for a, b in VECTORS]
     assert "impl_acc4" in ex_sigs and "model_prod" not in ex_sigs
     assert "model_prod" in mo_sigs and "impl_acc4" not in mo_sigs
-    assert " * " in model.to_verilog("mul")      # a model-variant netlist emits: the design DB stores it as golden.v
+    assert " * " in model.to_verilog("mul")      # a model-variant IR object emits: the design DB stores it as golden.v
 
 
 class Accum(VerifiedComponent):
@@ -184,4 +184,4 @@ def test_components_without_model_are_their_own_model():
     with build_context(variant="model"):
         plain, bare = ShiftAdd(), Bare()
     assert "impl_acc4" in Simulator(plain).list_signals() and not hasattr(plain, "_variant")
-    assert bare._variant == "impl" and bare.to_netlist().variant == "impl"
+    assert bare._variant == "impl" and bare.to_ir().variant == "impl"

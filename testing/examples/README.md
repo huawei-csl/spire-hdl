@@ -11,7 +11,7 @@ A comprehensive guide showing how to:
 - Instantiate components
 - Connect IO ports between components  
 - Create hierarchical designs by instantiating sub-components
-- Lower components to a netlist and generate Verilog
+- Lower components to Spire IR and generate Verilog
 - Simulate component behavior
 
 Run the example:
@@ -24,7 +24,7 @@ PYTHONPATH=src python testing/examples/component_example.py
 A minimal example showing the essential steps for creating and using a component:
 - Defining a component with IO ports
 - Implementing the elaborate() method
-- Lowering to a netlist
+- Lowering to Spire IR
 - Generating Verilog
 
 Run the example:

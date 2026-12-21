@@ -6,7 +6,7 @@ import pytest
 
 from spire import UInt
 from spire.aiger import AigerExporter
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, cec_check, constrained, from_design_db, insert_design,
                              lexicographic, metric_value, pareto_front, register_slot,
                              pick_design, weighted)
@@ -120,7 +120,7 @@ def add8_area(a, b):
 
 
 def _build_top(fn):
-    m = Netlist("Top", with_clock=False, with_reset=False)
+    m = SpireIR("Top", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
@@ -180,12 +180,12 @@ def test_decorator_fill_hook_fires_once(db):
     def add4(a, b):
         return a + b
 
-    m = Netlist("T4", with_clock=False, with_reset=False)
+    m = SpireIR("T4", with_clock=False, with_reset=False)
     a, b = m.input(UInt(4), "a"), m.input(UInt(4), "b")
     y = m.output(UInt(5), "y")
     y <<= add4(a, b)
     assert len(calls) == 1
-    m2 = Netlist("T4b", with_clock=False, with_reset=False)
+    m2 = SpireIR("T4b", with_clock=False, with_reset=False)
     a2, b2 = m2.input(UInt(4), "a"), m2.input(UInt(4), "b")
     y2 = m2.output(UInt(5), "y")
     y2 <<= add4(a2, b2)
@@ -223,7 +223,7 @@ def test_decorator_broken_pin_raises(db):
     def add8_pinned(a, b):
         return a + b
 
-    m = Netlist("TP", with_clock=False, with_reset=False)
+    m = SpireIR("TP", with_clock=False, with_reset=False)
     a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
     with pytest.raises(DesignDBError):

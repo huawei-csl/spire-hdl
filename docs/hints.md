@@ -56,7 +56,7 @@ Mult8().to_verilog_file("design.v", name="mult8")
 
 ## Sequential logic (clock / reset)
 
-Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_verilog_file`, `to_netlist`,
+Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_verilog_file`, `to_ir`,
 ...) adds the `clk`/`rst` inputs by itself whenever the design contains registers or clocked memories.
 Override with `with_clock=`/`with_reset=` only when needed, e.g. `with_reset=False` for no async reset:
 

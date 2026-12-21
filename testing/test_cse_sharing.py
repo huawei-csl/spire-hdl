@@ -3,7 +3,7 @@ import gc
 import weakref
 
 from spire.expr import Op2, Signal, UInt, flat_emit, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.visitor import ExprVisitor
 
@@ -22,7 +22,7 @@ def test_visitor_cache_pins_nodes():
     # The base-class cache must pin visited nodes: a freed node's id could otherwise be recycled by a new
     # node, which would inherit the stale cached key and cause false merges downstream.
     reset_shared_cache()
-    m = Netlist("pin", with_clock=False, with_reset=False)
+    m = SpireIR("pin", with_clock=False, with_reset=False)
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     e = a & b
@@ -37,7 +37,7 @@ def test_visitor_cache_pins_nodes():
 def test_structural_duplicates_emit_once():
     # Two structurally identical trees built as distinct instances must emit the shared logic exactly once.
     reset_shared_cache()
-    m = Netlist("cse_once", with_clock=False, with_reset=False)
+    m = SpireIR("cse_once", with_clock=False, with_reset=False)
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     c = m.input(UInt(4), "c")
@@ -62,7 +62,7 @@ def test_structural_duplicates_emit_once():
 def test_force_share_after_prior_references():
     # A bit-select on an already-referenced compound must still get its named base wire.
     reset_shared_cache()
-    m = Netlist("fs", with_clock=False, with_reset=False)
+    m = SpireIR("fs", with_clock=False, with_reset=False)
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     y0 = m.output(UInt(4), "y0")
@@ -105,7 +105,7 @@ def test_suppressed_drivers_mint_no_wires():
     v = comp.to_verilog("dup")
     assert "sig_" not in v, "suppressed simulation model leaked CSE share-wires into the output"
     # and the model still simulates (tags are emission-only)
-    sim = Simulator(comp.to_netlist("dup_sim", with_clock=False, with_reset=False))
+    sim = Simulator(comp.to_ir("dup_sim", with_clock=False, with_reset=False))
     sim.set("a", 12).set("b", 10)
     sim.eval()
     assert sim.get("y") == 12 & 10

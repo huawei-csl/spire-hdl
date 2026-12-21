@@ -15,7 +15,8 @@ from spire.arithmetic.int_arithmetic_config import (
 )
 from spire.arithmetic.int_multipliers.eval.testvector_generation import is_signed
 from spire.expr import Expr, HDLType, SInt, Signal, fit_type
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 
 
 def inner_product(
@@ -140,7 +141,7 @@ class MatmulAccumulateComponent(MatmulAccumulateCore):
 @dataclass
 class MatmulAccumulateBuildOut:
     component: MatmulAccumulateComponent
-    module: Netlist
+    ir: SpireIR
     A: Array
     B: Array
     C: Array
@@ -153,12 +154,12 @@ def build_matmul_accumulate(
 ) -> MatmulAccumulateBuildOut:
         
     component = MatmulAccumulateComponent(cfg, signed_io_type=signed_io_type)
-    component_module = component.to_netlist("matmul_accumulate_core")
+    ir = component.to_ir("matmul_accumulate_core")
     A, B, C, Y = component.io.A, component.io.B, component.io.C, component.io.Y
 
     return MatmulAccumulateBuildOut(
         component=component,
-        module=component_module,
+        ir=ir,
         A=A,
         B=B,
         C=C,

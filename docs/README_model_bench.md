@@ -15,7 +15,7 @@ PYTHONPATH=src python tools/bench_model_sim.py --dim 8 --vectors 5
 ```
 
 Columns: `construct` = Python graph construction (`Cls(cfg)` inside the context), `lower` = `Simulator()` incl.
-`to_netlist()`, `run` = all vectors, `speedup` = impl run / model run, `incl. build` = the same ratio over
+`to_ir()`, `run` = all vectors, `speedup` = impl run / model run, `incl. build` = the same ratio over
 construct + lower + run.
 
 ## 4x4x4, 20 vectors

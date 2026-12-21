@@ -107,13 +107,13 @@ def _replace_child(e: Expr, old: Expr, new: Expr) -> None:
         e.parts = [new if p is old else p for p in e.parts]
 
 
-def apply_width_isolation(module) -> int:
+def apply_width_isolation(ir) -> int:
     """Wire every inline compound operand that IEEE context rules could re-size (see module docstring).
 
     Returns the number of wires created. Idempotent: a second run finds only Signal-backed operands.
     """
     roots: List[Expr] = []
-    for s in module._signals:
+    for s in ir._signals:
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr) and not _is_leaf(drv):
             roots.append(drv)

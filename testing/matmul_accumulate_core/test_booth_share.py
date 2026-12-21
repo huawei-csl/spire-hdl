@@ -31,10 +31,10 @@ def run_test(dim: int, share: bool, seed: int = 42):
 
     core = MatmulAccumulateComponent(cfg)
     module_name = f"mmac_booth_{'share' if share else 'no_share'}_{dim}x{dim}"
-    module = core.to_module(module_name)
+    ir = core.to_ir(module_name)
 
     # Analyzer (fast, no external tools)
-    report = _Analyzer(include_wiring=False, include_consts=False, include_reg_cones=False).run(module)
+    report = _Analyzer(include_wiring=False, include_consts=False, include_reg_cones=False).run(ir)
 
     # Simulation
     rng = np.random.default_rng(seed=seed)
@@ -43,7 +43,7 @@ def run_test(dim: int, share: bool, seed: int = 42):
     b_vals = rng.integers(0, 2**b_width, size=(dim, dim), dtype=np.int64)
     c_vals = rng.integers(0, 2**c_width, size=(dim, dim), dtype=np.int64)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     for i in range(dim):
         for j in range(dim):
             sim.set(core.io.A[i, j], int(a_vals[i, j]))
@@ -62,7 +62,7 @@ def run_test(dim: int, share: bool, seed: int = 42):
     sim_ok = bool(np.array_equal(y_hw, y_np_encoded))
 
     # Yosys
-    metrics = get_yosys_metrics(module)
+    metrics = get_yosys_metrics(ir)
     transistors = metrics['estimated_num_transistors']
 
     return sim_ok, transistors, report

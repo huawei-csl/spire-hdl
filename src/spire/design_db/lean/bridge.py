@@ -1,8 +1,8 @@
-"""Netlist -> Lean 4 circuit model, Lake project scaffolding, `lake build` and the proof checker.
+"""SpireIR -> Lean 4 circuit model, Lake project scaffolding, `lake build` and the proof checker.
 
 Roles in a slot's Lean project (only SpireSemantics.lean is handwritten; it ships with this package):
     Interface.lean          Inputs / Outputs, generated from the port list
-    GoldenCircuit.lean      the golden's `eval`, generated from its netlist at registration
+    GoldenCircuit.lean      the golden's `eval`, generated from its IR at registration
     Spec.lean               canonical target `Correct e := ∀ i, e i = GoldenCircuit.eval i`; never changes
     specs/<Name>.lean       optional authored spec layers, each admitted with `<Name>.equiv : ∀ e, <Name>.Correct e ↔ Spec.Correct e`
     D<hash>_Circuit.lean    a design's `eval` (or `State`/`init`/`next`/`out`/`machine` when it has registers)
@@ -46,21 +46,21 @@ def lean_type_comment(width: int, signed: bool) -> str:
 
 
 class InterfaceMismatch(ValueError):
-    """The netlist's ports do not match the interface it is checked against."""
+    """The IR's ports do not match the interface it is checked against."""
 
 
 Port = Dict[str, object]          # {"name", "width", "signed", "dir"} — the design_db port_spec format
 
 
-def _clock_ports(netlist) -> set:
-    return {id(x) for x in (getattr(netlist, 'clk', None), getattr(netlist, 'rst', None)) if x is not None}
+def _clock_ports(ir) -> set:
+    return {id(x) for x in (getattr(ir, 'clk', None), getattr(ir, 'rst', None)) if x is not None}
 
 
-def netlist_ports(netlist) -> List[Port]:
+def ir_ports(ir) -> List[Port]:
     """Data ports only: the framework clock/reset are not part of the Lean interface."""
-    skip = _clock_ports(netlist)
+    skip = _clock_ports(ir)
     return [{"name": p.name, "width": p.typ.width, "signed": bool(getattr(p.typ, "signed", False)), "dir": p.kind}
-            for p in netlist._ports if p.kind in ("input", "output") and id(p) not in skip]
+            for p in ir._ports if p.kind in ("input", "output") and id(p) not in skip]
 
 
 def data_ports(ports: Sequence[Port], clock: Optional[Dict[str, Optional[str]]]) -> List[Port]:
@@ -69,13 +69,13 @@ def data_ports(ports: Sequence[Port], clock: Optional[Dict[str, Optional[str]]])
     return [p for p in ports if p['name'] not in names]
 
 
-def registers(netlist) -> list:
-    netlist.collect_signals()
-    return [s for s in netlist._signals if s.kind == 'reg']
+def registers(ir) -> list:
+    ir.collect_signals()
+    return [s for s in ir._signals if s.kind == 'reg']
 
 
-def is_sequential(netlist) -> bool:
-    return bool(registers(netlist))
+def is_sequential(ir) -> bool:
+    return bool(registers(ir))
 
 
 def interface_to_lean(ports: Sequence[Port], *, module: str = 'Interface') -> str:
@@ -113,9 +113,9 @@ def final_statement(circuit_module: str, *, sequential: bool, spec_module: str =
     return f"{spec_module}.Correct {circuit_module}.{'machine' if sequential else 'eval'}"
 
 
-def has_no_reset(netlist) -> bool:
-    """True iff the netlist has registers without reset (Register(..., reset=False))."""
-    return any(r._no_reset for r in registers(netlist))
+def has_no_reset(ir) -> bool:
+    """True iff the IR has registers without reset (Register(..., reset=False))."""
+    return any(r._no_reset for r in registers(ir))
 
 
 def quantify_no_reset(statement: str, circuit_module: str) -> str:
@@ -158,9 +158,9 @@ def lean_imports(text: str) -> List[str]:
 class LeanExportOptions:
     namespace: str                                # e.g. CandidateCircuit
     interface_module: str = 'Interface'           # module defining Inputs / Outputs
-    source_name: str = ''                         # netlist name, for the header comment
+    source_name: str = ''                         # design name, for the header comment
     semantics_import: str = SEMANTICS_MODULE
-    ports: Optional[Sequence[Port]] = None        # if given, the netlist must match exactly
+    ports: Optional[Sequence[Port]] = None        # if given, the IR must match exactly
     flat: bool = False                            # lower structured nodes to plain concatenations (SAT-style checks)
     state_addressing: bool = False                # sequential only: also emit `stateBits` and `flipBit` (see below)
 
@@ -175,7 +175,7 @@ _ARITH = {'+': 'add', '-': 'sub', '*': 'mul'}
 
 
 class _Visitor(ExprVisitor[str]):
-    """Netlist expression -> Lean term over SpireSemantics; mirrors spire.simulator node by node."""
+    """SpireIR expression -> Lean term over SpireSemantics; mirrors spire.simulator node by node."""
     def __init__(self, input_names: Dict[int, str], reg_names: Optional[Dict[int, str]] = None, flat: bool = False):
         super().__init__(); self.input_names = input_names; self.reg_names = reg_names or {}; self.flat = flat
         # Nodes emitted as `let` bindings (see _shared_lets): any subexpression referenced ≥2 times
@@ -191,7 +191,7 @@ class _Visitor(ExprVisitor[str]):
     def visit_const(self, e: Const) -> str:
         return f"BitVec.ofInt {e.typ.width} ({e.value})" if e.typ.signed else f"BitVec.ofNat {e.typ.width} {e.value}"
     def visit_signal(self, e: Signal) -> str:
-        # flattening keeps a sub-component's port leaves with their kind: only the netlist's own ports are `i.<name>`
+        # flattening keeps a sub-component's port leaves with their kind: only the IR's own ports are `i.<name>`
         if id(e) in self.input_names: return f"i.{self.input_names[id(e)]}"
         if e.kind == 'reg': return f"s.{self.reg_names[id(e)]}"
         if e._driver is None: raise ValueError(f'undriven signal {e.name}')
@@ -231,16 +231,16 @@ class _Visitor(ExprVisitor[str]):
     def visit_array_index(self, e): raise NotImplementedError('memory')
 
 
-def collect_signed_arith_shapes(netlist) -> Set[Tuple[str, int, int, int]]:
+def collect_signed_arith_shapes(ir) -> Set[Tuple[str, int, int, int]]:
     """(op, wa, wb, wo) of every signed-by-signed `+ - *` node — the shapes the exact-width lemma family covers."""
-    netlist.collect_signals(); seen = set(); shapes = set()
+    ir.collect_signals(); seen = set(); shapes = set()
     def walk(e):
         if e is None or id(e) in seen: return
         seen.add(id(e))
         if isinstance(e, Op2) and e.op in ('+', '-', '*') and e.a.typ.signed and e.b.typ.signed and e.typ.signed:
             shapes.add((e.op, e.a.typ.width, e.b.typ.width, e.typ.width))
         for c in _kids(e, True): walk(c)
-    for p in netlist._ports:
+    for p in ir._ports:
         if p.kind == 'output': walk(p)
     return shapes
 
@@ -249,14 +249,14 @@ def _check_ports(have: Sequence[Port], want: Sequence[Port]):
     key = lambda p: (p['dir'], lean_ident(p['name']))
     h = {key(p): (p['width'], bool(p['signed'])) for p in have}; w = {key(p): (p['width'], bool(p['signed'])) for p in want}
     if h == w: return
-    diff = [f"  {d} {n}: netlist={h.get((d, n))} interface={w.get((d, n))}" for (d, n) in sorted(set(h) | set(w)) if h.get((d, n)) != w.get((d, n))]
-    raise InterfaceMismatch('netlist ports do not match the interface:\n' + '\n'.join(diff))
+    diff = [f"  {d} {n}: ir={h.get((d, n))} interface={w.get((d, n))}" for (d, n) in sorted(set(h) | set(w)) if h.get((d, n)) != w.get((d, n))]
+    raise InterfaceMismatch('IR ports do not match the interface:\n' + '\n'.join(diff))
 
 
-def _reject_custom_verilog(netlist):
-    """The Lean model is built from the elaborated netlist; a component that emits its own Verilog
+def _reject_custom_verilog(ir):
+    """The Lean model is built from the elaborated IR; a component that emits its own Verilog
     would make design.v and the proven model disagree, so it is refused."""
-    owners = [getattr(netlist, 'component', None)] + [getattr(s, '_owning_component', None) for s in netlist._signals]
+    owners = [getattr(ir, 'component', None)] + [getattr(s, '_owning_component', None) for s in ir._signals]
     for c in owners:
         if c is not None and hasattr(c, 'custom_verilog'):
             raise NotImplementedError(f'{type(c).__name__} provides custom_verilog(); not admissible to a Lean-gated slot')
@@ -274,7 +274,7 @@ def _unique_names(signals) -> Dict[int, str]:
 def _kids(e, flat: bool = False):
     """Children for the let-sharing walk. A structured node renders itself structurally (its `lean`), so
     its internal (unrolled) subexpressions are neither shared nor inlined here — unless emitting flat. A driven
-    `input` is a flattened sub-component's port (the netlist's own inputs are undriven): follow its driver."""
+    `input` is a flattened sub-component's port (the IR's own inputs are undriven): follow its driver."""
     if isinstance(e, IRComposite) and not flat:
         return ()
     if isinstance(e, Signal) and e.kind == 'input' and e._driver is not None:
@@ -368,18 +368,18 @@ def _state_addressing(st: Sequence[Tuple[str, object]]) -> List[str]:
     return lines + ['  else s', '']
 
 
-def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
+def ir_to_lean(ir, *, options: LeanExportOptions) -> str:
     """Combinational: `<ns>.eval : Inputs → Outputs`. Sequential: `<ns>.State`, `init`, `next`, `out`
     and `<ns>.machine : Machine Inputs Outputs State`. Types come from options.interface_module."""
-    netlist.collect_signals()
-    if any(s.kind == 'mem' for s in netlist._signals) or any(type(e).__name__ == '_ArrayIndex' for e in _all_exprs(netlist)):
+    ir.collect_signals()
+    if any(s.kind == 'mem' for s in ir._signals) or any(type(e).__name__ == '_ArrayIndex' for e in _all_exprs(ir)):
         raise NotImplementedError('memories not supported')
-    _reject_custom_verilog(netlist)
-    if options.ports is not None: _check_ports(netlist_ports(netlist), options.ports)
-    skip = _clock_ports(netlist)
-    inputs = [p for p in netlist._ports if p.kind == 'input' and id(p) not in skip]
-    outputs = [p for p in netlist._ports if p.kind == 'output']
-    regs = registers(netlist)
+    _reject_custom_verilog(ir)
+    if options.ports is not None: _check_ports(ir_ports(ir), options.ports)
+    skip = _clock_ports(ir)
+    inputs = [p for p in ir._ports if p.kind == 'input' and id(p) not in skip]
+    outputs = [p for p in ir._ports if p.kind == 'output']
+    regs = registers(ir)
     v = _Visitor({id(p): lean_ident(p.name) for p in inputs}, _unique_names(regs), flat=options.flat)
     fields = lambda items, term: [f"    {n} := {term(x)}{',' if ix + 1 < len(items) else ''}" for ix, (n, x) in enumerate(items)]
     roots = [*outputs, *(r._driver for r in regs)]      # a fold may be reachable through a register's driver only
@@ -428,8 +428,8 @@ def netlist_to_lean(netlist, *, options: LeanExportOptions) -> str:
         machine, '', f'end {options.namespace}', ''])
 
 
-def _all_exprs(netlist):
-    seen = set(); stack = [p for p in netlist._ports if p.kind == 'output'] + [r._driver for r in registers(netlist)]
+def _all_exprs(ir):
+    seen = set(); stack = [p for p in ir._ports if p.kind == 'output'] + [r._driver for r in registers(ir)]
     while stack:
         e = stack.pop()
         if e is None or id(e) in seen: continue
@@ -437,7 +437,7 @@ def _all_exprs(netlist):
         stack.extend(_kids(e, True))
 
 
-def netlist_to_lean_file(netlist, path, *, options): Path(path).write_text(netlist_to_lean(netlist, options=options))
+def ir_to_lean_file(ir, path, *, options): Path(path).write_text(ir_to_lean(ir, options=options))
 
 
 # --------------------------------------------------------------------------------------

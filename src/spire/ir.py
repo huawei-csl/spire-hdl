@@ -1,10 +1,8 @@
-"""Spire internal IR.
+"""Spire IR, the intermediate representation shared by Spire's backends.
 
-`Netlist` is the flat, lowered netlist that every backend consumes —
-the post-elaboration port+signal list. It is one layer below `Component` (the user-facing
-authoring abstraction in component): the dependency is strictly one-way,
-`component -> ir -> spire`. Power users may import `Netlist` from here; the docs do not
-lead with it. `IOCollector` remains available as a deprecated alias.
+`SpireIR` represents one flattened design after elaboration. Its ports and
+signals reference the expressions that drive them. A `Component` lowers to
+this representation via `to_ir()`.
 """
 from __future__ import annotations
 
@@ -22,7 +20,9 @@ from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
 
 
-class Netlist:
+class SpireIR:
+    """A flat hardware design with typed ports, internal signals and their drivers."""
+
     def __init__(self, name: str, with_clock: bool = True, with_reset: bool = True):
         if not is_legal_verilog_identifier(name):
             raise ValueError(f"Module name {name!r} is not a legal Verilog identifier")
@@ -125,7 +125,7 @@ class Netlist:
         return any(s is p for p in self._ports)
 
     def is_global_io(self, s: "Signal", kind: str | None = None) -> bool:
-        """Return whether ``s`` is one of this netlist's top-level IO ports.
+        """Return whether ``s`` is one of this design's top-level IO ports.
 
         ``kind`` may be ``"input"`` or ``"output"`` to additionally require a
         direction. Sub-component IO leaves keep their original kind, but are not
@@ -228,7 +228,7 @@ class Netlist:
                 raise ValueError(f"Register '{s.name}' has no next-state assignment.")
 
         # Collect custom-Verilog blocks from any Component that owns part of this module's design graph (top-level
-        # Component via `module.component`, plus embedded Components reached through `_owning_component` back-edges
+        # Component via `ir.component`, plus embedded Components reached through `_owning_component` back-edges
         # on IO wires). Called here so port-wire names are already uniquified.
         custom_blocks: list[str] = []
         seen_owners: set = set()
@@ -362,7 +362,7 @@ class Netlist:
         with open(filepath, "w") as f:
             f.write(verilog_str)
 
-    def analyze(self: "Netlist",
+    def analyze(self: "SpireIR",
                 *,
                 include_wiring: bool = False,
                         include_consts: bool = False,
@@ -421,19 +421,19 @@ class Netlist:
 
 
 class _SignalCollector(ExprVisitor[None]):
-    """Walk a design and rebuild `Netlist._signals`.
+    """Walk a design and rebuild `SpireIR._signals`.
 
     Side-effects only: each visited Signal is uniquified and appended to `_signals` (once). Traversal goes through
     `expr_children`, which knows about Memory port-wires and the port-wire back-edge to its parent.
     """
 
-    def __init__(self, module: "Netlist") -> None:
+    def __init__(self, ir: "SpireIR") -> None:
         super().__init__()
-        self.m = module
-        self.port_ids = {id(p) for p in module._ports}
+        self.m = ir
+        self.port_ids = {id(p) for p in ir._ports}
         self.in_list = set(self.port_ids)
-        self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in module._ports}
-        self._auto_ix = 0  # per-netlist counter for the auto-wire naming scheme
+        self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
+        self._auto_ix = 0  # per-design counter for the auto-wire naming scheme
         # Next-free-suffix memo per base name: keeps _uniquify's collision probing O(1) amortized
         # (the 1..k rescan was O(k^2) per base and dominated emission on large structural designs).
         self._suffix_next: Dict[str, int] = {}
@@ -446,9 +446,9 @@ class _SignalCollector(ExprVisitor[None]):
         sid = id(s)
         if sid not in self.port_ids:
             if getattr(s, "_auto_generated", False) and getattr(s, "_anonymous_name", False):
-                # Canonical per-netlist numbering in traversal order: emission output is a pure function of
+                # Canonical per-design numbering in traversal order: emission output is a pure function of
                 # the graph, independent of how many builds preceded it in this process. Suggested names keep
-                # their base; _uniquify suffixes any collision per netlist as usual.
+                # their base; _uniquify suffixes any collision per design as usual.
                 s.name = f"sig_{self._auto_ix}"
                 self._auto_ix += 1
             self._uniquify(s)
@@ -457,7 +457,7 @@ class _SignalCollector(ExprVisitor[None]):
                 self.in_list.add(sid)
         # Walk children explicitly. Unlike `expr_children` (which treats regs as comb-depth-zero leaves for
         # analyzer purposes), the collector must traverse reg drivers too — otherwise externally-created
-        # Registers/Wires chained to module outputs would be missed.
+        # Registers/Wires chained to design outputs would be missed.
         if isinstance(s, _MemoryArray):
             for p in s._iter_ports():
                 self.visit(p)
@@ -466,7 +466,7 @@ class _SignalCollector(ExprVisitor[None]):
             if parent is not None:
                 self.visit(parent)
             if s._driver is not None and not (sid in self.port_ids and s.kind == "input"):
-                # Never cross this module's own input ports: their drivers belong to an enclosing design.
+                # Never cross this design's own input ports: their drivers belong to an enclosing design.
                 self.visit(s._driver)
         # Blackbox support: visiting any IO wire of a blackbox triggers seeding from the peer IO wires too.
         # Without this, the parent's input-side wiring wouldn't be reached (blackbox outputs have no driver chain
@@ -538,14 +538,14 @@ def get_rand_hash() -> str:
 class _PortGrouper:
     """
     Group scattered 1-bit ports like a[0], a[1], ..., a[N-1] into a wide UInt port 'a' of width N.
-    Mutates the module in-place:
+    Mutates the IR in-place:
       - The old bit-ports are converted to internal 'wire's.
       - New aggregated ports are created and connected.
     API:
         IOCollector().group(m, {"a": UInt(16), "b": UInt(16), "y": UInt(16)})
     """
 
-    def group(self, m: Netlist, spec: Dict[str, Any]) -> Dict[str, Any]:
+    def group(self, m: SpireIR, spec: Dict[str, Any]) -> Dict[str, Any]:
         """
         spec: { base_name -> Spire type (e.g., UInt(16)) }
         Returns a mapping { base_name -> aggregated Signal } for convenience.
@@ -577,7 +577,7 @@ class _PortGrouper:
 
     # ---------------- internals ----------------
 
-    def _find_bit_ports(self, m: Netlist, base: str, width: int):
+    def _find_bit_ports(self, m: SpireIR, base: str, width: int):
         """Return ports [bit0, bit1, ..., bit{width-1}] by exact bracketed name."""
         # Build precise name map: "a[0]" -> Signal
         name_to_sig = {p.name: p for p in m._ports}
@@ -598,12 +598,12 @@ class _PortGrouper:
             bits.append(s)
         return bits
 
-    def _demote_port_to_wire(self, m: Netlist, s):
+    def _demote_port_to_wire(self, m: SpireIR, s):
         """Turn an input/output port into an internal wire (keeps drivers/uses intact)."""
         m._ports[:] = [p for p in m._ports if p is not s]
         s.kind = "wire"
 
-    def _create_agg_input_and_wire_bits(self, m: Netlist, base: str, typ: Any, bits: List[Any]):
+    def _create_agg_input_and_wire_bits(self, m: SpireIR, base: str, typ: Any, bits: List[Any]):
         """Create 'input <typ> base' and drive each former port-bit (now wire) from base[i]."""
         # Name clash?
         if any(p.name == base for p in m._ports):
@@ -615,7 +615,7 @@ class _PortGrouper:
             b <<= agg[i]  # drive internal bit-wire from wide input
         return agg
 
-    def _create_agg_output_from_bits(self, m: Netlist, base: str, typ: Any, bits: List[Any]):
+    def _create_agg_output_from_bits(self, m: SpireIR, base: str, typ: Any, bits: List[Any]):
         """Create 'output <typ> base' as concat of LSB..MSB of the (now internal) bit signals."""
         if any(p.name == base for p in m._ports):
             raise ValueError(f"Port '{base}' already exists.")
@@ -634,6 +634,4 @@ class _PortGrouper:
 # CompositeRecord); IO is read here via `Component.get_ios()` rather than those helpers directly.
 
 
-# Deprecated aliases (kept for one release; migrate to the new names).
 IOCollector = _PortGrouper  # `IOCollector` was renamed to `_PortGrouper`
-Netlist.module_analyze = Netlist.analyze  # `module_analyze` was renamed to `analyze`

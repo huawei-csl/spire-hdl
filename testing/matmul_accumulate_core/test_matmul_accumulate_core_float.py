@@ -43,13 +43,13 @@ def test_fp_matmul_accumulate_simulation():
 
     cfg = FpMMAcCfg(dims=FpMMAcDims(dim_m=dim, dim_n=dim, dim_k=dim), ftype=ft)
     core = FpMatmulAccumulateComponent(cfg)
-    module = core.to_module("fp_matmul_accumulate")
+    ir = core.to_ir("fp_matmul_accumulate")
 
     print(f"Output matrix Y has shape: ({dim}, {dim}) with element width {core.io.Y[0, 0].bits.typ.width} bits")
 
     vectors = generate_fp_matmul_vectors(core, num_vectors=128)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     failures = run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
     print(f"Simulation complete: {failures} failures")
 
@@ -65,9 +65,9 @@ def test_fp_matmul_accumulate_simulation_approx():
 
     cfg = FpMMAcCfg(dims=FpMMAcDims(dim_m=dim, dim_n=dim, dim_k=dim), ftype=ft)
     core = FpMatmulAccumulateComponent(cfg)
-    module = core.to_module("fp_matmul_accumulate_approx")
+    ir = core.to_ir("fp_matmul_accumulate_approx")
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
 
     rng = np.random.default_rng(seed=123)
     a_vals = rng.uniform(0.1, 2.0, size=(dim, dim))
@@ -138,11 +138,11 @@ def test_fp_matmul_accumulate_simulation_with_cfg():
         mult_cfg=mult_cfg,
     )
     core = FpMatmulAccumulateComponent(cfg)
-    module = core.to_module("fp_matmul_accumulate_cfg")
+    ir = core.to_ir("fp_matmul_accumulate_cfg")
 
     vectors = generate_fp_matmul_vectors(core, num_vectors=32)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     failures = run_vectors_on_simulator(sim, vectors, use_signed=False, raise_on_fail=True, print_on_pass=False)
     print(f"Simulation complete (with cfg): {failures} failures")
 

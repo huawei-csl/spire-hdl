@@ -6,18 +6,18 @@ top of the basic [`State`](README_state_machines.md) API:
 
 | Wrapper | What it does | When to use it |
 |---|---|---|
-| `optimized_fsm(reg, module, ...)` | Hopcroft DFA state minimization. Merges behaviourally-equivalent states by mutating the State Consts in place, then runs the peephole simplifier. | When your FSM has redundant states (e.g. paper-style "easy to write" form). |
-| `optimized_encoding(state_cls, module, ...)` | Searches bit-assignments for a `State` subclass under an in-process synthesis metric (cells / wires / transistors via pyosys, or aig_gates / aig_depth via aigverse). | Whenever a `State` subclass appears in the design — FSM next-state, ALU opcode dispatch, decoder lookup, register-file tag, etc. |
+| `optimized_fsm(reg, ir, ...)` | Hopcroft DFA state minimization. Merges behaviourally-equivalent states by mutating the State Consts in place, then runs the peephole simplifier. | When your FSM has redundant states (e.g. paper-style "easy to write" form). |
+| `optimized_encoding(state_cls, ir, ...)` | Searches bit-assignments for a `State` subclass under an in-process synthesis metric (cells / wires / transistors via pyosys, or aig_gates / aig_depth via aigverse). | Whenever a `State` subclass appears in the design — FSM next-state, ALU opcode dispatch, decoder lookup, register-file tag, etc. |
 
 Either wrapper is usable in isolation; **nest them** when both passes are
 wanted. Critically, the user's FSM body inside the wrapper is *byte-identical*
 to the un-optimised version — same `switch_/case_/if_/else_` you already
 write. The optimization happens on `__exit__`.
 
-> **Note — these two passes operate on the lowered `Netlist` IR.** Unlike the rest of
+> **Note — these two passes operate on Spire IR.** Unlike the rest of
 > Spire (where you author a `Component` and never touch the IR), `optimized_fsm` /
-> `optimized_encoding` take a `module=` netlist handle and rewrite `module._signals` in
-> place, so the examples below build a `Netlist` directly. The FSM body itself — the
+> `optimized_encoding` take an `ir=` argument and rewrite `ir._signals` in
+> place, so the examples below build a `SpireIR` directly. The FSM body itself — the
 > `State` declaration and the `switch_`/`case_`/`if_` block — is exactly what you'd write
 > inside a `Component.elaborate()`.
 
@@ -32,17 +32,17 @@ from spire.state import (
 
 ```python
 # Hopcroft minimisation only.
-with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
     with switch_(reg):
         ...
 
 # Bit-assignment search only.
-with optimized_encoding(MyStates, module=m, objective="cells"):
+with optimized_encoding(MyStates, ir=m, objective="cells"):
     ...
 
 # Both, composed via `with` nesting (inner runs first).
-with optimized_encoding(MyStates, module=m):
-    with optimized_fsm(reg, module=m, minimize=True):
+with optimized_encoding(MyStates, ir=m):
+    with optimized_fsm(reg, ir=m, minimize=True):
         with switch_(reg):
             ...
 ```
@@ -54,26 +54,26 @@ with optimized_encoding(MyStates, module=m):
 `optimized_fsm` extracts the FSM transition table from `reg._driver`, runs
 Hopcroft to find behavioural-equivalence classes, mutates the State Consts so
 every state in a class shares its representative's value, and runs
-`apply_simplify(module)` to collapse the now-redundant mux branches.
+`apply_simplify(ir)` to collapse the now-redundant mux branches.
 
 ### Worked example — case10 (the classic 7→4 case)
 
 ```python
 from spire.state import State, Encoding, state, optimized_fsm
 from spire.expr import Bool, UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.control_structures import case_, default, if_, else_, switch_
 
 class S(State, encoding=Encoding.BINARY):
     S0 = state(); S1 = state(); S2 = state()
     S3 = state(); S4 = state(); S5 = state(); S6 = state()
 
-m = Netlist("example", with_clock=True, with_reset=False)
+m = SpireIR("example", with_clock=True, with_reset=False)
 x   = m.input(Bool(), "x")
 out = m.output(UInt(1), "out")
 reg = m.reg(S.typ, "state_reg", init=S.S0)
 
-with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
     out <<= 0
     with switch_(reg):
         with case_(S.S0):
@@ -101,7 +101,7 @@ collapses the now-redundant duplicates so synthesis sees a tight 4-state FSM.
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `reg` | — | The FSM state register (an `m.reg(...)` instance). |
-| `module` | — | The `Netlist` containing `reg`. Required so `apply_simplify` can run after rewriting. |
+| `ir` | — | The `SpireIR` containing `reg`. Required so `apply_simplify` can run after rewriting. |
 | `minimize` | `True` | Master switch. When `False`, the wrapper is a no-op marker. |
 | `outputs` | `()` | Moore outputs whose drivers participate in the equivalence-class signature (initial Hopcroft partition keys on outputs). |
 | `state_cls` | auto-inferred | Override the State subclass driving `reg`. Inference walks `reg._driver` for the first tagged Const. |
@@ -127,18 +127,18 @@ not just FSMs.
 ```python
 from spire.state import State, Encoding, state, optimized_encoding
 from spire.expr import UInt, mux
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
 class Op(State, encoding=Encoding.BINARY):
     ADD = state(); SUB = state(); AND = state(); OR = state(); XOR = state()
 
-m = Netlist("alu", with_clock=False, with_reset=False)
+m = SpireIR("alu", with_clock=False, with_reset=False)
 op = m.input(Op.typ, "op")
 a  = m.input(UInt(8), "a")
 b  = m.input(UInt(8), "b")
 y  = m.output(UInt(8), "y")
 
-with optimized_encoding(Op, module=m, objective="cells", search="auto"):
+with optimized_encoding(Op, ir=m, objective="cells", search="auto"):
     y <<= mux(op == Op.ADD, a + b,
           mux(op == Op.SUB, a - b,
           mux(op == Op.AND, a & b,
@@ -165,13 +165,13 @@ the design (and any subsequent uses).
 Override the choice explicitly:
 
 ```python
-with optimized_encoding(MyStates, module=m, search="exhaustive"):
+with optimized_encoding(MyStates, ir=m, search="exhaustive"):
     ...
 
-with optimized_encoding(MyStates, module=m, search="swap"):
+with optimized_encoding(MyStates, ir=m, search="swap"):
     ...
 
-with optimized_encoding(MyStates, module=m, search="adjacency", top_k=64):
+with optimized_encoding(MyStates, ir=m, search="adjacency", top_k=64):
     ...
 ```
 
@@ -180,7 +180,7 @@ with optimized_encoding(MyStates, module=m, search="adjacency", top_k=64):
 | Parameter | Default | Description |
 |-----------|---------|-------------|
 | `state_cls` | — | The State subclass to re-encode. |
-| `module` | — | The `Netlist` whose Verilog gets synthesised for each candidate assignment. |
+| `ir` | — | The `SpireIR` whose Verilog gets synthesised for each candidate assignment. |
 | `objective` | `"cells"` | Synthesis metric to minimise. One of `cells`, `wires`, `transistors` (via in-process pyosys), `aig_gates`, `aig_depth`, `adp_proxy` (= `aig_gates × aig_depth`, a PDK-free area×delay proxy; AIG metrics via aigverse). AIG objectives require the combinational cone, so `adp_proxy` auto-enables `bit_level_emit`. |
 | `search` | `"auto"` | Strategy (see ladder above). One of `predefined`, `exhaustive`, `swap`, `adjacency`, `anneal`, `auto`. |
 | `width` | `state_cls._width` | Width of the encoding. Width-changing search (widen for `ONEHOT`, etc.) is **future work** — must equal the current width. |
@@ -200,7 +200,7 @@ def adp_cost(assignment: dict[str, int]) -> float:
     # read back area × delay, restore — return inf on failure.
     ...
 
-with optimized_encoding(Op, module=m, cost_fn=adp_cost, search="auto"):
+with optimized_encoding(Op, ir=m, cost_fn=adp_cost, search="auto"):
     ...
 ```
 
@@ -219,8 +219,8 @@ Hopcroft minimises the state set before the encoding search runs over the
 surviving equivalence classes:
 
 ```python
-with optimized_encoding(S, module=m, objective="cells"):
-    with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+with optimized_encoding(S, ir=m, objective="cells"):
+    with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
         with switch_(reg):
             ...
 ```
@@ -231,7 +231,7 @@ Order of operations:
    - Extracts the transition table from `reg._driver`.
    - Runs Hopcroft → finds equivalence classes.
    - Mutates State Consts (every state in a class shares its representative's value).
-   - Runs `apply_simplify(module)`.
+   - Runs `apply_simplify(ir)`.
 2. Outer `optimized_encoding.__exit__`:
    - Detects the equivalence groups in `state_cls._values` (states that now share a value are in the same group).
    - Runs a **group-aware** encoding search — assigns one code per group, all names in a group get that code.
@@ -288,7 +288,7 @@ class Op(State, encoding=Encoding.BINARY):
     AND_ = state(); OR_   = state()
     JMP  = state(); BEQ   = state()
 
-with optimized_encoding(Op, module=m, objective="cells"):
+with optimized_encoding(Op, ir=m, objective="cells"):
     mem_en   <<= (op == Op.LOAD) | (op == Op.STORE)
     we       <<= (op == Op.STORE)
     alu_en   <<= (op == Op.ADD)  | (op == Op.SUB) | (op == Op.AND_) | (op == Op.OR_)
@@ -363,9 +363,9 @@ states that Hopcroft just merged.
 - **Input domain cap** on FSM transition-table extraction:
   `MAX_INPUT_COMBINATIONS = 65 536`. When exceeded, minimization is
   skipped with a `RuntimeWarning` (encoding search still runs).
-- **Single-netlist scope.** `optimized_encoding(state_cls, module=m)`
-  optimises one `Netlist` at a time. Designs split across several netlists that
-  share a State class need one wrapper per netlist.
+- **Single-design scope.** `optimized_encoding(state_cls, ir=m)`
+  optimises one `SpireIR` at a time. Designs split across several designs that
+  share a State class need one wrapper per design.
 - **Mealy guards over wide data inputs** are enumerated by exhaustive
   product. Narrow inputs are fine; for wide combined input domains,
   consider partitioning the FSM.

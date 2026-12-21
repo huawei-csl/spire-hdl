@@ -13,7 +13,7 @@ from collections import OrderedDict
 from spire.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 from spire.expr import Bool, SInt, UInt, cat, mux, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 from .ieee_eval import VlogModule
@@ -37,13 +37,13 @@ def exhaustive(*widths):
     return list(itertools.product(*[range(1 << w) for w in widths]))
 
 
-def fresh_netlist(name: str) -> Netlist:
-    """Combinational netlist with a clean shared-wire cache (deterministic emission per test)."""
+def fresh_ir(name: str) -> SpireIR:
+    """Combinational design with a clean shared-wire cache (deterministic emission per test)."""
     reset_shared_cache()
-    return Netlist(name, with_clock=False, with_reset=False)
+    return SpireIR(name, with_clock=False, with_reset=False)
 
 
-def output_like(m: Netlist, expr, name: str):
+def output_like(m: SpireIR, expr, name: str):
     """Declare an output whose type equals the expression's own type and drive it (no assignment resize)."""
     t = SInt(expr.typ.width) if expr.typ.signed else UInt(expr.typ.width)
     y = m.output(t, name)
@@ -51,14 +51,14 @@ def output_like(m: Netlist, expr, name: str):
     return y
 
 
-def diff_sim_vs_verilog(m: Netlist, input_names, vectors, out_prefix: str = "y"):
+def diff_sim_vs_verilog(m: SpireIR, input_names, vectors, out_prefix: str = "y"):
     """Return ([(out, vec, sim_pattern, verilog_pattern), ...], emitted_text). Empty list = conformant."""
     text = m.to_verilog()
     vm = VlogModule(text)
     sim = Simulator(m)
     spec = m.get_spec()
     outs = [n for n in spec if n.startswith(out_prefix)]
-    assert outs, "netlist has no outputs to compare"
+    assert outs, "design has no outputs to compare"
     bad = []
     for vec in vectors:
         for n, v in zip(input_names, vec):
@@ -74,7 +74,7 @@ def diff_sim_vs_verilog(m: Netlist, input_names, vectors, out_prefix: str = "y")
     return bad, text
 
 
-def aiger_roundtrip(m: Netlist) -> Netlist:
+def aiger_roundtrip(m: SpireIR) -> SpireIR:
     """Export to AAG, re-import, and re-group ports to the original widths (name-preserving)."""
     aag = AigerExporter(m).get_aag()
     try:
@@ -83,7 +83,7 @@ def aiger_roundtrip(m: Netlist) -> Netlist:
         aag = aag[:-2] + _get_aag_sym(aag)
     except Exception:
         pass
-    m2 = AigerImporter(aag).get_spire_netlist()
+    m2 = AigerImporter(aag).get_spire_ir()
     group_spec = OrderedDict(
         (p.name, UInt(1 if p.typ.is_bool else p.typ.width)) for p in m._ports if p.name not in ("clk", "rst")
     )
@@ -91,7 +91,7 @@ def aiger_roundtrip(m: Netlist) -> Netlist:
     return m2
 
 
-def diff_sim_vs_aiger(m: Netlist, input_names, vectors, out_prefix: str = "y"):
+def diff_sim_vs_aiger(m: SpireIR, input_names, vectors, out_prefix: str = "y"):
     """Return [(out, vec, sim_pattern, aiger_pattern), ...] comparing m against its AIGER round-trip."""
     m2 = aiger_roundtrip(m)
     sim = Simulator(m)
@@ -129,9 +129,9 @@ _BINARY = ("add", "sub", "mul", "and", "or", "xor", "shl_const", "shl_var", "shr
 
 
 def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int = 6, signed_ok: bool = True):
-    """Deterministic random combinational netlist. Returns (netlist, input_names)."""
+    """Deterministic random combinational design. Returns (ir, input_names)."""
     rng = random.Random(seed)
-    m = fresh_netlist(f"fuzz_{seed}")
+    m = fresh_ir(f"fuzz_{seed}")
     names = [f"i{k}" for k in range(n_inputs)]
     pool = []
     for name in names:
@@ -197,7 +197,7 @@ def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int =
     return m, names
 
 
-def random_vectors(rng: random.Random, m: Netlist, input_names, count: int):
+def random_vectors(rng: random.Random, m: SpireIR, input_names, count: int):
     spec = m.get_spec()
     widths = [spec[n].width for n in input_names]
     return [tuple(rng.randrange(1 << w) for w in widths) for _ in range(count)]

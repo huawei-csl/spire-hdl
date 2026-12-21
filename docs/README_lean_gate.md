@@ -69,7 +69,7 @@ key = register_slot(golden_component, name="mmac")        # Python only; the dec
 | | |
 |---|---|
 | Who | Spire |
-| Generates | `spec.json` (ports, class, key), `golden.v`, default `verification.json` (cec), **`golden_lean.json`**: the golden's netlist translated to Lean plus its arithmetic shapes |
+| Generates | `spec.json` (ports, class, key), `golden.v`, default `verification.json` (cec), **`golden_lean.json`**: the golden's IR translated to Lean plus its arithmetic shapes |
 | Checks | the golden is translatable: `+ - *` in any signedness mix, `& \| ^ ~ nand`, shifts, all six comparisons, mux, concat, slice, resize, constants, registers (clocked, with reset); no memories or `custom_verilog`. If not, `golden_lean.json` is absent and the slot cannot be Lean-gated — everything else still works |
 | Cost | milliseconds, no Lean |
 
@@ -176,7 +176,7 @@ spire db insert --slot mmac cand.py --proof ws/D<hash>_Proof.lean --source agent
 | | |
 |---|---|
 | Who | Spire runs the gate; Lean judges |
-| Checks, in order | spire-native · ports · **structural hash: an already admitted structure is a rediscovery, no proof needed** · `D<hash>_Circuit.lean` regenerated from the netlist (the submitter's copy is ignored) · `lake build D<hash>_Proof` with frozen files, layers, admitted designs · `implements` has exactly type `Spec.Correct D<hash>_Circuit.eval` · axiom audit, **transitive** through every import (layers and earlier designs included) |
+| Checks, in order | spire-native · ports · **structural hash: an already admitted structure is a rediscovery, no proof needed** · `D<hash>_Circuit.lean` regenerated from the IR (the submitter's copy is ignored) · `lake build D<hash>_Proof` with frozen files, layers, admitted designs · `implements` has exactly type `Spec.Correct D<hash>_Circuit.eval` · axiom audit, **transitive** through every import (layers and earlier designs included) |
 | Generates on pass | `designs/agent:rtl-lean-proof:<hash>/`: `design.v`, `design.py`, `metrics.json`, `provenance.json` (`verification.proof`, `verification.depends_on` = the proof's imports), `lean/D<hash>_Circuit.lean`, `lean/D<hash>_Proof.lean`, `lean/axioms.json`, `lean/build.log` — one atomic directory move |
 | Fails with | `ProofFailed` (does not build; log) · `ProofRejected` (weakened statement, `sorry`, disallowed axiom) · `VerificationFailed` (not spire-native, no proof, custom Verilog, untranslatable). Nothing written |
 
@@ -280,7 +280,7 @@ signed `+ - *`; other operators are proven with core `BitVec` simp lemmas or `bv
 
 ## Sequential slots (registers)
 
-A netlist with registers is translated to a Mealy machine instead of `eval`:
+A design with registers is translated to a Mealy machine instead of `eval`:
 
 ```lean
 @[ext] structure State where acc : BitVec 24                      -- one field per register

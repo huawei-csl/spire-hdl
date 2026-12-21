@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Union
 
 from spire import VERILOG_BANNER
 from spire.expr import Expr, Signal
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 from spire.simulator_base import SimulatorBase
 from spire.simulator import Simulator as PythonSimulator
 
@@ -57,17 +58,17 @@ class TestbenchGenSimulator(SimulatorBase):
 
     def __init__(
         self,
-        module: "Netlist | Component",
+        ir: "SpireIR | Component",
         *,
         clock_period: float = 10.0,
         eval_delay: float = 1.0,
     ) -> None:
-        # Accept a Component directly and lower it to its netlist IR (same as Simulator), so this
+        # Accept a Component directly and lower it to Spire IR (same as Simulator), so this
         # stays a true drop-in replacement.
-        if isinstance(module, Component):
-            module = module.to_netlist()
-        self.m = module
-        self._sim = PythonSimulator(module)
+        if isinstance(ir, Component):
+            ir = ir.to_ir()
+        self.m = ir
+        self._sim = PythonSimulator(ir)
         self.clock_period = clock_period
         self.eval_delay = eval_delay
         self._events: List[_Event] = []
@@ -75,7 +76,7 @@ class TestbenchGenSimulator(SimulatorBase):
         self.outputs = [s for s in self.m._ports if s.kind == "output"]
         self.regs = [s for s in self.m._signals if s.kind == "reg"]
         self._by_name = {s.name: s for s in self.m._signals}
-        self._half_period = clock_period / 2.0 if module.with_clock else None
+        self._half_period = clock_period / 2.0 if ir.with_clock else None
 
     # ------------------------------------------------------------------
     # Simulator compatible API

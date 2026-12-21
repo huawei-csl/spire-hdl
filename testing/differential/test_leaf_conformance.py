@@ -14,7 +14,7 @@ import pytest
 
 from spire.expr import SInt, UInt, cat, mux
 
-from .harness import diff_sim_vs_verilog, exhaustive, format_mismatches, fresh_netlist, output_like
+from .harness import diff_sim_vs_verilog, exhaustive, format_mismatches, fresh_ir, output_like
 
 WIDTH_PAIRS = ((1, 1), (2, 4), (4, 2), (4, 4))
 
@@ -63,7 +63,7 @@ def _binary_params():
 def test_leaf_binary(op, sa, sb):
     build = BINARY_OPS[op]
     for wa, wb in WIDTH_PAIRS:
-        m = fresh_netlist(f"leaf_{op}_{int(sa)}{int(sb)}_{wa}{wb}")
+        m = fresh_ir(f"leaf_{op}_{int(sa)}{int(sb)}_{wa}{wb}")
         a = m.input(SInt(wa) if sa else UInt(wa), "a")
         b = m.input(SInt(wb) if sb else UInt(wb), "b")
         output_like(m, build(a, b), "y")
@@ -83,7 +83,7 @@ def test_leaf_unary(op, sa):
     for wa in (1, 2, 4):
         if op == "shr_const" and wa < 3:
             continue
-        m = fresh_netlist(f"leafu_{op}_{int(sa)}_{wa}")
+        m = fresh_ir(f"leafu_{op}_{int(sa)}_{wa}")
         a = m.input(SInt(wa) if sa else UInt(wa), "a")
         output_like(m, build(a), "y")
         bad, text = diff_sim_vs_verilog(m, ["a"], exhaustive(wa))

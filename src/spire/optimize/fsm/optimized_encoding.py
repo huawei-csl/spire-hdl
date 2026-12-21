@@ -2,7 +2,7 @@
 
 Usage::
 
-    with optimized_encoding(Op, module=m, objective="cells"):
+    with optimized_encoding(Op, ir=m, objective="cells"):
         # body that uses Op.ADD, Op.SUB, ...
         ...
 
@@ -30,7 +30,7 @@ from spire.optimize.fsm._encoding_search import search_encoding
 from spire.optimize.fsm._walker import find_state_consts
 
 if TYPE_CHECKING:
-    from spire.component import Netlist
+    from spire.ir import SpireIR
     from spire.state import State
 
 
@@ -45,8 +45,8 @@ class optimized_encoding:
     ----------
     state_cls : subclass of State
         The state set whose encoding is being optimised.
-    module : Netlist
-        The Netlist the user populates inside the ``with`` block. Required so
+    ir : SpireIR
+        The SpireIR the user populates inside the ``with`` block. Required so
         the cost oracle can synthesise candidate encodings.
     objective : "cells" | "wires" | "transistors" | "aig_gates" | "aig_depth" | "adp_proxy"
         Synthesis metric to minimise. ``adp_proxy`` = ``aig_gates × aig_depth``,
@@ -85,7 +85,7 @@ class optimized_encoding:
     def __init__(
         self,
         state_cls: "type[State]",
-        module: "Netlist",
+        ir: "SpireIR",
         *,
         objective: Objective = "cells",
         search: Strategy = "auto",
@@ -96,7 +96,7 @@ class optimized_encoding:
         top_k: int = 64,
     ) -> None:
         self.state_cls = state_cls
-        self.module = module
+        self.ir = ir
         self.objective = objective
         self.search = search
         self.width = width
@@ -121,16 +121,16 @@ class optimized_encoding:
 
         # Verify the State class was referenced inside the with-block. We walk:
         #   - every wire added to _SharedCache during the block (covers non-trivial Exprs the user built);
-        #   - every Netlist signal's _driver (covers register / output assignments to bare state Consts that bypass
+        #   - every SpireIR signal's _driver (covers register / output assignments to bare state Consts that bypass
         #     _maybe_share).
         # If none of those reference the State class, there's nothing to do.
-        roots = list(self._snap.new_wires) + [s._driver for s in self.module._signals if s._driver is not None]
+        roots = list(self._snap.new_wires) + [s._driver for s in self.ir._signals if s._driver is not None]
         found = find_state_consts(roots, self.state_cls)
         if not found:
             return False
 
         cost_fn = self.cost_fn or make_cost_fn(
-            self.module, self.state_cls, objective=self.objective,
+            self.ir, self.state_cls, objective=self.objective,
             bit_level_emit=self.bit_level_emit, dont_cares=self.dont_cares)
 
         # Detect existing equivalence groups (e.g. produced by a nested ``optimized_fsm`` that merged states via
@@ -142,7 +142,7 @@ class optimized_encoding:
         if self.search == "adjacency" and all(len(g) == 1 for g in groups):
             # Two-stage: synthesis-free adjacency screen → verify top_k with cost_fn.
             from spire.optimize.fsm._adjacency import adjacency_search
-            best = adjacency_search(self.state_cls, cost_fn, self.module,
+            best = adjacency_search(self.state_cls, cost_fn, self.ir,
                                     width=self.width, top_k=self.top_k)
             # Fall back to swap if the table couldn't be extracted (best is None).
             if best is None:
@@ -161,7 +161,7 @@ class optimized_encoding:
         # over the state-register bits so Yosys can't re-encode it away.
         if self.bit_level_emit:
             from spire.optimize.fsm._minimize_emit import minimize_and_rewrite
-            minimize_and_rewrite(self.module, self.state_cls,
+            minimize_and_rewrite(self.ir, self.state_cls,
                                  dont_cares=self.dont_cares)
         return False
 

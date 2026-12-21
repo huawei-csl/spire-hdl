@@ -15,20 +15,21 @@ import shutil
 import subprocess
 import tempfile
 
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 from spire.expr import UInt, mux
 from spire.reduce import argmax_, max_, prefix_scan, reduce_tree
 
 import aigverse
 
 
-def _netlist(n, w, name="Bench"):
-    m = Netlist(name, with_clock=False, with_reset=False)
+def _ir(n, w, name="Bench"):
+    m = SpireIR(name, with_clock=False, with_reset=False)
     return m, [m.input(UInt(w), f"x{i}") for i in range(n)]
 
 
 def aig_stats(m):
-    aag = Component.from_netlist(m).to_aag(name="M")
+    aag = Component.from_ir(m).to_aag(name="M")
     text = aag if isinstance(aag, str) else "\n".join(str(x) for x in aag)
     with tempfile.NamedTemporaryFile("w", suffix=".aag", delete=False) as f:
         f.write(text if text.endswith("\n") else text + "\n")
@@ -57,7 +58,7 @@ def yosys_stats(m):
 
 def peak_select(topology, n=20, w=8):
     """Max of 20 values (peak detector / winner-take-all select)."""
-    m, xs = _netlist(n, w)
+    m, xs = _ir(n, w)
     if topology == "loop":  # the natural hand-written running max
         acc = xs[0]
         for i in range(1, n):
@@ -70,7 +71,7 @@ def peak_select(topology, n=20, w=8):
 
 def pool_argmax(topology, n=16, w=8):
     """Argmax of 16 activations (pooling winner: value + index)."""
-    m, xs = _netlist(n, w)
+    m, xs = _ir(n, w)
     v, i = argmax_(xs, topology)
     m.output(UInt(w), "v").assign(v)
     m.output(UInt(4), "i").assign(i)
@@ -79,7 +80,7 @@ def pool_argmax(topology, n=16, w=8):
 
 def watermark(topology, n=16, w=8):
     """Running max with ALL prefixes tapped (per-lane watermark)."""
-    m, xs = _netlist(n, w)
+    m, xs = _ir(n, w)
     op = lambda a, b: mux(a >= b, a, b)
     if topology == "loop":
         outs, acc = [xs[0]], xs[0]
@@ -95,7 +96,7 @@ def watermark(topology, n=16, w=8):
 
 def parity64(topology):
     """Parity of a 64-bit word (XOR reduce)."""
-    m, xs = _netlist(64, 1)
+    m, xs = _ir(64, 1)
     m.output(UInt(1), "y").assign(reduce_tree(lambda a, b: a ^ b, xs, topology))
     return m
 

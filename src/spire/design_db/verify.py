@@ -71,13 +71,13 @@ def timeout_options_message(budget_s: float) -> str:
             f"Options: --budget <t> | --auto (Tier-1 sim harness, S3) | --stimulus <file> (S3)")
 
 
-def detect_class(module: Any) -> str:
+def detect_class(ir: Any) -> str:
     """``"combinational"`` or ``"sequential"`` — by presence of register signals.
 
-    Registers created via ``Netlist.reg(...)`` carry ``kind == "reg"``. A module with a clock port
+    Registers created via ``SpireIR.reg(...)`` carry ``kind == "reg"``. A module with a clock port
     but no registers is still combinational for verification purposes.
     """
-    signals = list(getattr(module, "_signals", [])) + list(getattr(module, "_ports", []))
+    signals = list(getattr(ir, "_signals", [])) + list(getattr(ir, "_ports", []))
     return "sequential" if any(getattr(s, "kind", None) == "reg" for s in signals) else "combinational"
 
 

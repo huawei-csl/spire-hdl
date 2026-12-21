@@ -85,8 +85,8 @@ alu = ALU(w=8)
 # Replace all +, -, * operators with optimized hardware — one line
 replace_arithmetic_ops(alu, ArithmeticAutoConfig(objective="adp"))
 
-module = alu.to_netlist("OptimizedALU")
-print(module.to_verilog())
+ir = alu.to_ir("OptimizedALU")
+print(ir.to_verilog())
 ```
 
 See [`testing/low_level_arithmetic/int_adders/test_arithmetic_auto_config.py`](../testing/low_level_arithmetic/int_adders/test_arithmetic_auto_config.py) for full test and benchmark code.
@@ -192,8 +192,8 @@ class FIR(Component):
 
 fir = FIR(n_taps=4, w=8)
 replace_arithmetic_ops(fir, ArithmeticAutoConfig(objective="adp"))
-module = fir.to_netlist("FIR4_optimized")
-print(module.to_verilog())
+ir = fir.to_ir("FIR4_optimized")
+print(ir.to_verilog())
 ```
 
 The optimizer automatically detects the `c*x + ...` inner product pattern and fuses all four multiply-add pairs into a single column reduction with one final-stage adder, eliminating three intermediate adder stages:

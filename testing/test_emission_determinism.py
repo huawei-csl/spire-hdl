@@ -3,11 +3,11 @@ import pytest
 
 from spire import Component, IORecord, Input, Output
 from spire.expr import UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 
 
 def test_duplicate_port_name_rejected():
-    m = Netlist("dup", with_clock=False, with_reset=False)
+    m = SpireIR("dup", with_clock=False, with_reset=False)
     m.input(UInt(4), "a")
     with pytest.raises(ValueError, match="Duplicate port name"):
         m.input(UInt(4), "a")
@@ -16,7 +16,7 @@ def test_duplicate_port_name_rejected():
 
 
 def test_port_name_collision_with_implicit_clock_rejected():
-    m = Netlist("dup_clk")  # implicit clk/rst
+    m = SpireIR("dup_clk")  # implicit clk/rst
     with pytest.raises(ValueError, match="Duplicate port name"):
         m.input(UInt(1), "clk")
 
@@ -41,7 +41,7 @@ def test_same_process_reemission_is_byte_identical():
 
 
 @pytest.mark.xfail(strict=True, reason="known: parent emission renames shared child ports in place "
-                                       "(pure-emission plan item; fix = per-netlist naming overlay)")
+                                       "(pure-emission plan item; fix = per-design naming overlay)")
 def test_child_ports_survive_parent_emission():
     """Emission must be side-effect-free on construction state: emitting a parent whose ports
     collide with an embedded child's must not rename the child's ports for later emissions."""

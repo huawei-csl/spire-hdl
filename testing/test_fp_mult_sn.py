@@ -103,7 +103,7 @@ def _run_random_mul_sn(EW: int, FW: int, name: str, *, subnormals: bool,
                        num_vectors: int = 10_000, seed: int = 42,
                        always_subnormal_rounding: bool = False):
     mul = FpMulSN(EW, FW, subnormals=subnormals, always_subnormal_rounding=always_subnormal_rounding)
-    sim = Simulator(mul.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(mul.to_ir(name, with_clock=False, with_reset=False))
     vectors = FpMulTestVectors(
         EW=EW, FW=FW, num_vectors=num_vectors, subnormals=subnormals,
         always_subnormal_rounding=always_subnormal_rounding, seed=seed,
@@ -144,7 +144,7 @@ def _run_random_mul_sn_inline(EW: int, FW: int, name: str, subnormals: bool,
     run_vectors_on_simulator but with an explicit simulate-and-compare loop."""
     W = 1 + EW + FW
     mul = FpMulSN(EW, FW, subnormals=subnormals, always_subnormal_rounding=always_subnormal_rounding)
-    sim = Simulator(mul.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(mul.to_ir(name, with_clock=False, with_reset=False))
     rng = np.random.default_rng(seed)
     failures = []
     tested = 0
@@ -218,7 +218,7 @@ def _run_exhaustive_mul_sn(EW: int, FW: int, name: str, *, subnormals: bool,
                            always_subnormal_rounding: bool = False):
     """Exhaustive test for small formats (all input pairs)."""
     mul = FpMulSN(EW, FW, subnormals=subnormals, always_subnormal_rounding=always_subnormal_rounding)
-    sim = Simulator(mul.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(mul.to_ir(name, with_clock=False, with_reset=False))
     vectors = FpMulTestVectorsExhaustive(
         EW=EW, FW=FW, subnormals=subnormals,
         always_subnormal_rounding=always_subnormal_rounding,
@@ -277,7 +277,7 @@ def test_ftz_boundary_round_up_to_min_normal_corner():
     for asr, want in ((False, 0x0000), (True, 0x0400)):
         reset_shared_cache()
         mul = FpMulSN(5, 10, subnormals=False, always_subnormal_rounding=asr)
-        sim = Simulator(mul.to_module(f"FtzBoundary{int(asr)}", with_clock=False, with_reset=False))
+        sim = Simulator(mul.to_ir(f"FtzBoundary{int(asr)}", with_clock=False, with_reset=False))
         sim.set("a", 0x3BFF).set("b", 0x0400)
         sim.eval()
         assert sim.get("y") == want, f"asr={asr}: 0x{sim.get('y'):04x} != 0x{want:04x}"

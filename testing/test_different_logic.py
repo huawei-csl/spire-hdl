@@ -10,7 +10,7 @@ from spire.aig.aig_aigerverse import _get_aag_sym, file_to_lines, read_aag_into_
 from spire.helpers import run_vectors
 from spire.expr import UInt, Bool, reset_shared_cache
 from spire.aiger import AigerExporter, AigerImporter
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.component import IOCollector
 from spire.aig.aig_yosys import verilog_to_aag_via_yosys
@@ -25,7 +25,7 @@ from spire.arithmetic.floating_point.float_mult_sn import build_fp_mul_sn
 # -----------------------------
 
 
-def write_temp_verilog(m: Netlist, top_name: str | None = None) -> str:
+def write_temp_verilog(m: SpireIR, top_name: str | None = None) -> str:
     """Write module Verilog to a temporary file and return the path."""
     if top_name and m.name != top_name:
         # rename for convenience
@@ -39,7 +39,7 @@ def write_temp_verilog(m: Netlist, top_name: str | None = None) -> str:
     return path
 
 
-def spire_to_aig_via_exporter(m: Netlist):
+def spire_to_aig_via_exporter(m: SpireIR):
     """Spire → AAGER lines (ASCII) and AIG object (via read_aag_into_aig)."""
     aag_lines = AigerExporter(m).get_aag()
     # If you want an AIG object as well:
@@ -51,12 +51,12 @@ def spire_to_aig_via_exporter(m: Netlist):
     return aag_lines, aig
 
 
-def roundtrip_aiger_back_to_spire(aag_lines: List[str], *, name="Imported") -> Netlist:
+def roundtrip_aiger_back_to_spire(aag_lines: List[str], *, name="Imported") -> SpireIR:
     """Import AAG (with symbols kept) back into Spire."""
     # Keep symbol table (last lines); leave as-is if already present
     aag_sym = _get_aag_sym(aag_lines)
     aag_for_import = aag_lines[:-2] + aag_sym if aag_sym else aag_lines
-    return AigerImporter(aag_for_import).get_spire_netlist(name)
+    return AigerImporter(aag_for_import).get_spire_ir(name)
 
 
 # -----------------------------
@@ -64,9 +64,9 @@ def roundtrip_aiger_back_to_spire(aag_lines: List[str], *, name="Imported") -> N
 # -----------------------------
 
 
-def build_logic3() -> Tuple[Netlist, Dict[str, UInt]]:
+def build_logic3() -> Tuple[SpireIR, Dict[str, UInt]]:
     """y = x0 & (x1 | x2)"""
-    m = Netlist("Logic3", with_clock=False, with_reset=False)
+    m = SpireIR("Logic3", with_clock=False, with_reset=False)
     x0 = m.input(Bool(), "x0")
     x1 = m.input(Bool(), "x1")
     x2 = m.input(Bool(), "x2")
@@ -82,8 +82,8 @@ def build_logic3() -> Tuple[Netlist, Dict[str, UInt]]:
     return m, spec, vecs
 
 
-def build_adder(W: int = 8) -> Tuple[Netlist, Dict[str, UInt], List]:
-    m = Netlist(f"Add{W}", with_clock=False, with_reset=False)
+def build_adder(W: int = 8) -> Tuple[SpireIR, Dict[str, UInt], List]:
+    m = SpireIR(f"Add{W}", with_clock=False, with_reset=False)
     a = m.input(UInt(W), "a")
     b = m.input(UInt(W), "b")
     y = m.output(UInt(W + 1), "y")
@@ -264,7 +264,7 @@ def permute_aag_lines_by_pi_order(
 # -----------------------------
 
 
-def run_test_one_module(m: Netlist, spec: Dict[str, UInt], vectors, *, decoder=None, equivalence_check=True) -> None:
+def run_test_one_module(m: SpireIR, spec: Dict[str, UInt], vectors, *, decoder=None, equivalence_check=True) -> None:
     print(f"\n=== {m.name} ===")
 
     # 1) Original sim
@@ -287,13 +287,13 @@ def run_test_one_module(m: Netlist, spec: Dict[str, UInt], vectors, *, decoder=N
 
     # after you produced aag_path with yosys:
     aag_back_lines = file_to_lines(aag_path)
-    m_back_raw = AigerImporter(aag_back_lines).get_spire_netlist("BackRaw")
+    m_back_raw = AigerImporter(aag_back_lines).get_spire_ir("BackRaw")
     # exporter AIG from the raw imported module (no IOCollector yet)
     aag_from_raw, aig_from_raw = spire_to_aig_via_exporter(m_back_raw)
     # yosys AIG
     aig_yosys = read_aag_into_aig(aag_path)
 
-    assert equivalence_checking(aig_from_raw, aig_yosys), "Importer produced a non-equivalent Spire netlist BEFORE regrouping"
+    assert equivalence_checking(aig_from_raw, aig_yosys), "Importer produced non-equivalent Spire IR BEFORE regrouping"
 
     # Normalize PI order (by name) before equivalence
     order_exp, po_order_exp = build_io_order(aag_lines)  # e.g., ["a[0]",...,"b[0]",...]
@@ -313,7 +313,7 @@ def run_test_one_module(m: Netlist, spec: Dict[str, UInt], vectors, *, decoder=N
 
     # 5) AAG (with symbols) → Spire
     aag_back = file_to_lines(aag_path)
-    m_back = AigerImporter(aag_back).get_spire_netlist(m.name + "_back")
+    m_back = AigerImporter(aag_back).get_spire_ir(m.name + "_back")
     # m_back = roundtrip_aiger_back_to_spire(aag_back, name=m.name + "_back")
 
     # 6) Regroup I/Os to match original port widths
@@ -324,7 +324,7 @@ def run_test_one_module(m: Netlist, spec: Dict[str, UInt], vectors, *, decoder=N
     run_vectors(m_back, vectors, decoder=decoder)
 
 
-def gen_m_case(i: int) -> Tuple[Netlist, Dict[str, UInt], List, Callable | None]:
+def gen_m_case(i: int) -> Tuple[SpireIR, Dict[str, UInt], List, Callable | None]:
     reset_shared_cache()
     if i == 0:
         return build_logic3() + (None,)

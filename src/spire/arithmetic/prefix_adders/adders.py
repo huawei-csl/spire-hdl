@@ -10,7 +10,6 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding
 from spire.component import Component
 from spire.io_record import Input, Output
 from spire.expr import Bool, Concat, Const, Expr, Signal, SInt, UInt, mux, mux_if
-from spire.component import Netlist
 
 
 @dataclass(frozen=True)
@@ -153,7 +152,7 @@ def smoke_test():
 
 
     # create module
-    print(adder.to_netlist(f"PrefixAdder{n_bits}").to_verilog())
+    print(adder.to_ir(f"PrefixAdder{n_bits}").to_verilog())
 
     sub = StageBasedSubtractor(
         a_w=n_bits,
@@ -161,7 +160,7 @@ def smoke_test():
         optim_type="area",
         fsa_cls=RippleCarryFinalAdder,
     )
-    print(sub.to_netlist(f"Subtractor{n_bits}").to_verilog())
+    print(sub.to_ir(f"Subtractor{n_bits}").to_verilog())
 
 if __name__ == "__main__":
     smoke_test()
