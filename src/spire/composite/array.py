@@ -48,7 +48,7 @@ class Array(HDLComposite[ArrayType]):
         if not values:
             raise ValueError("Array requires at least one element")
         first = values[0]
-        if not isinstance(first, (Expr, HDLComposite)):
+        if not isinstance(first, HDLValue):
             raise TypeError("Array requires typed HDL values. Use Const(value, typ) for literals.")
         element = first.typ
         super().__init__(ArrayType(element, len(values), _value_class=type(self)))

@@ -9,6 +9,7 @@ from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
+from spire.control_structures import else_, fresh_condition_scope, if_
 from spire.expr import Bool, SInt, UInt, cat, reset_shared_cache
 from spire.interfaces.stream import Stream
 from spire.ir import Netlist
@@ -161,6 +162,37 @@ def test_enable_holds_the_line():
     sim.step()
     sim.eval()
     assert sim.get("y") == 4
+
+
+def test_enable_does_not_open_an_else_branch():
+    reset_shared_cache()
+    with fresh_condition_scope():
+        pipeline(Wire(UInt(4)), 2, enable=True)
+        with pytest.raises(RuntimeError, match="must follow an if_"):
+            else_()
+
+
+def test_enable_preserves_the_callers_pending_if():
+    reset_shared_cache()
+    m = Netlist("pipe_branch", with_clock=True)
+    select = m.input(Bool(), "sel")
+    en = m.input(Bool(), "en")
+    x = m.input(UInt(4), "x")
+    y = m.output(UInt(4), "y")
+    delayed = m.output(UInt(4), "delayed")
+    with fresh_condition_scope():
+        with if_(select):
+            y <<= x
+        delayed <<= pipeline(x, enable=en)
+        with else_():
+            y <<= 7
+
+    sim = _sim(m)
+    sim.set("x", 5)
+    for sel in (0, 1):
+        for enabled in (0, 1):
+            sim.set("sel", sel).set("en", enabled).eval()
+            assert sim.get("y") == (5 if sel else 7)
 
 
 def test_name_overrides_the_inferred_base():

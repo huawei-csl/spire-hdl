@@ -25,7 +25,7 @@ from typing import overload
 
 from spire.composite.base import HDLComposite
 from spire.composite.register import CompositeRegister
-from spire.control_structures import if_
+from spire.control_structures import _ConditionalContext
 from spire.expr import Expr, ExprLike, Register, Signal, as_expr
 from spire.signal_name_inference import (infer_expression_binding_name,
                                          sanitize_signal_name)
@@ -104,7 +104,8 @@ def pipeline(
         if en is None:
             r <<= prev
         else:
-            with if_(en):
+            # Guard the stage without starting or replacing the caller's if_/else_ chain.
+            with _ConditionalContext(en):
                 r <<= prev
         prev = r
     return prev.value if isinstance(prev, CompositeRegister) else prev

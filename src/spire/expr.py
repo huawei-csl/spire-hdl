@@ -332,11 +332,10 @@ class Signal(Expr, Assignable):
         self._given_name = source._given_name
 
     def assign(self, rhs: HDLValueLike) -> None:
-        """Connect combinational driver: y <<= expr/composite (via Assignable.__ilshift__).
-        """
-        if isinstance(rhs, HDLValue):
-            rhs = rhs.to_bits()
-        self._driver = fit_width(as_expr(rhs), self.typ)
+        self._drive(rhs.to_bits() if isinstance(rhs, HDLValue) else rhs)
+
+    def _drive(self, driver: ExprLike) -> None:
+        self._driver = fit_width(as_expr(driver), self.typ)
 
     def set_init(self, init: ExprLike):
         if self.kind != "reg":

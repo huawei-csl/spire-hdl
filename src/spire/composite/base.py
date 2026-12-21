@@ -158,31 +158,15 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
                 f"used {bit_pos} of {bits.typ.width} bits"
             )
 
-    def _coerce_rhs_to_bits(self, rhs: "HDLValueLike") -> Expr:
-        """
-        Convert rhs into a bitvector Expr with the same width as self.
-        - HDLComposite → rhs.to_bits()
-        - Expr/int/bool → as_expr + fit_width(...)
-        """
+    def assign(self, rhs: HDLValueLike) -> None:
+        """Pack composites at their exact width. Resize scalars and literals to fit."""
         if isinstance(rhs, HDLValue) and not isinstance(rhs, Expr):
-            rhs_bits = rhs.to_bits()
+            bits = rhs.to_bits()
         else:
-            rhs_bits = fit_width(as_expr(rhs), self.typ.to_hdl_type())
+            bits = fit_width(as_expr(rhs), self.typ.to_hdl_type())
 
-        width = self.width
-        if rhs_bits.typ.width != width:
-            raise ValueError(f"Width mismatch in composite assignment: lhs width={width}, rhs width={rhs_bits.typ.width}")
-        return rhs_bits
-
-    def assign(self, rhs: "HDLValueLike") -> None:
-        """
-        Structural assignment: drive this composite from rhs.
-
-        Example:
-            my_bundle.assign(other_bundle)
-            my_array.assign(0)
-        """
-        bits = self._coerce_rhs_to_bits(rhs)
+        if bits.width != self.width:
+            raise ValueError(f"Width mismatch in composite assignment: lhs width={self.width}, rhs width={bits.width}")
         self._assign_from_bits(bits)
 
     def __imatmul__(self, rhs: "HDLComposite") -> Self:

@@ -47,7 +47,7 @@ class CompositeRecord(HDLComposite["RecordType[Any]"]):
         self._infer_layout({f.name: getattr(self, f.name) for f in fields(self)})
 
     def _infer_layout(self, values: Mapping[str, object]) -> None:
-        layouts = {k: v.typ for k, v in values.items() if isinstance(v, (Expr, HDLComposite))}
+        layouts = {k: v.typ for k, v in values.items() if isinstance(v, HDLValue)}
         super().__init__(RecordType(_value_class=type(self), **layouts))
 
     @classmethod
