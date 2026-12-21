@@ -6,6 +6,7 @@ Change the cycle count to add or remove stages::
     y = pipeline(x)                    # 1 cycle  (default)
     y = pipeline(x, 3)                 # 3 cycles, 3 chained registers
     y = pipeline(x, 2, enable=fire)    # holds while `enable` is low
+    y = pipeline(x, 2, reset=False)  # data stages without reset logic
     y = pipeline(x, 2, init=0)         # every stage resets to 0
 
 It accepts any leaf ``Expr``/``Signal`` and any :class:`~spire.composite.base.HDLComposite`
@@ -36,21 +37,24 @@ __all__ = ["pipeline"]
 @overload
 def pipeline[T: HDLComposite](
     value: CompositeRegister[T], cycles: int = 1, *,
-    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+    init: ExprLike | None = None, reset: bool = True,
+    enable: ExprLike | None = None, name: str | None = None,
 ) -> T: ...
 
 
 @overload
 def pipeline[T: HDLComposite](
     value: T, cycles: int = 1, *,
-    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+    init: ExprLike | None = None, reset: bool = True,
+    enable: ExprLike | None = None, name: str | None = None,
 ) -> T: ...
 
 
 @overload
 def pipeline(
     value: ExprLike, cycles: int = 1, *,
-    init: ExprLike | None = None, enable: ExprLike | None = None, name: str | None = None,
+    init: ExprLike | None = None, reset: bool = True,
+    enable: ExprLike | None = None, name: str | None = None,
 ) -> Expr: ...
 
 
@@ -59,6 +63,7 @@ def pipeline(
     cycles: int = 1,
     *,
     init: ExprLike | None = None,
+    reset: bool = True,
     enable: ExprLike | None = None,
     name: str | None = None,
 ) -> Expr | HDLComposite:
@@ -72,11 +77,13 @@ def pipeline(
             become expressions and composite registers return their current value.
         init: reset value applied to **every** stage; must be a constant (an ``int`` for a
             composite, interpreted as the packed reset pattern).
+        reset: whether reset initializes each stage. With False, omit ``init`` and
+            wait for valid data to pass through all stages before using the result.
         enable: 1-bit stall control. While low, every stage holds its value.
         name: base name for the stages, overriding the inferred one.
 
     Raises:
-        ValueError: ``cycles`` is negative.
+        ValueError: Negative cycle count or a reset value on a reset-free stage.
     """
     if isinstance(cycles, bool) or not isinstance(cycles, int):
         raise TypeError(f"pipeline(): cycles must be an int, got {type(cycles).__name__}")
@@ -100,7 +107,7 @@ def pipeline(
     prev = source
     for stage in range(1, cycles + 1):
         stage_name = f"{base}_d{stage}"
-        r = Register(source.typ, init=init, name=stage_name)
+        r = Register(source.typ, init=init, reset=reset, name=stage_name)
         if en is None:
             r <<= prev
         else:

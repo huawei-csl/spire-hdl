@@ -95,6 +95,8 @@ vd = pipeline(vec, 2)                   # Array/record/FixedPoint → same shape
 
 Each call builds its own delay line (registers are state, so nothing is shared between calls);
 pass `init=` for a reset value on every stage, or `name=` to choose the stage prefix.
+Use `reset=False` to omit reset logic from every stage. Omit `init` in that case.
+The stages still capture enabled inputs during reset.
 
 ## Hierarchical designs
 

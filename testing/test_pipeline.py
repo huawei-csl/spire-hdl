@@ -1,7 +1,7 @@
 """``pipeline(value, cycles)``: registered delay lines for leaves and composites.
 
 Covers the delay itself (scalar / aggregate / expression inputs), the stage options
-(``init``, ``enable``, ``name``), type and structure preservation, and the error paths.
+(``init``, ``reset``, ``enable``, ``name``), type and structure preservation, and the error paths.
 """
 import pytest
 
@@ -212,6 +212,33 @@ def test_name_overrides_the_inferred_base():
 class _Packet(CompositeRecord):
     def __init__(self, width: int = 8):
         super().__init__(flag=Wire(Bool()), data=Wire(UInt(width)))
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_reset_free_pipeline_keeps_data_and_obeys_enable_during_reset(structured):
+    reset_shared_cache()
+    m = SpireIR("pipe_data", with_clock=True, with_reset=True)
+    x = m.input(UInt(8), "x")
+    en = m.input(Bool(), "en")
+    y = m.output(UInt(8), "y")
+    data = CompositeRecord(data=x, flag=en) if structured else x
+    delayed = pipeline(data, 2, reset=False, enable=en)
+    y <<= delayed.data if structured else delayed
+
+    sim = _sim(m)
+    sim.set("en", 1).set("x", 12).step()
+    sim.set("x", 34).step()
+    assert sim.get("y") == 12
+    sim.set("en", 0).reset(True)
+    sim.step()
+    assert sim.get("y") == 12
+    sim.set("en", 1).step()
+    assert sim.get("y") == 34
+
+
+def test_reset_free_pipeline_rejects_init():
+    with pytest.raises(ValueError, match="reset=False"):
+        pipeline(Wire(UInt(8)), reset=False, init=0)
 
 
 def test_array_pipeline_keeps_structure_and_delays():

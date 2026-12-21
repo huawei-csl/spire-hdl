@@ -265,6 +265,9 @@ fp_d   = pipeline(fp, 2, enable=fire)       # stalls while `enable` is low
 ```
 
 Each stage uses `Register(value.typ)`. Stage names end in `_d1`, `_d2` and so on.
+For a payload with a separate valid bit, use `pipeline(pkt, 2, reset=False)`
+and `pipeline(valid, 2, init=0)`. Give both pipelines the same enable signal.
+Only read the delayed payload when its delayed valid bit is high.
 The result is the last stage's `.value`, with leaf names such as `pkt_d2_valid`,
 `vec_d2_0` or `fp_d2_q`. Passing a `CompositeRegister` delays its contents.
 See [`testing/test_pipeline.py`](../testing/test_pipeline.py).
