@@ -78,7 +78,7 @@ def _screen_cost(assignment: Dict[str, int], weights: Dict[tuple, int]) -> int:
 def adjacency_search(
     state_cls: "type[State]",
     cost_fn: Callable[[Dict[str, int]], float],
-    module,
+    ir,
     *,
     width: Optional[int] = None,
     top_k: int = 64,
@@ -98,12 +98,12 @@ def adjacency_search(
 
     if state_reg is None:
         try:
-            state_reg = find_state_register(module, state_cls)
+            state_reg = find_state_register(ir, state_cls)
         except Exception:
             return None
     if outputs is None:
         try:
-            outputs = find_fsm_outputs(module, state_reg, state_cls)
+            outputs = find_fsm_outputs(ir, state_reg, state_cls)
         except Exception:
             outputs = []
     if state_reg._driver is None:

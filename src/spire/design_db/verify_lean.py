@@ -222,23 +222,23 @@ def _shape_values(shape: str, statement: str) -> Dict[str, int]:
 
 # --- registration capture + freeze -------------------------------------------------------------
 
-def golden_lean_capture(netlist, ports, clock: Optional[Dict[str, Any]] = None, *,
+def golden_lean_capture(ir, ports, clock: Optional[Dict[str, Any]] = None, *,
                         state_addressing: bool = False) -> Optional[Dict[str, Any]]:
     """Called by register_slot: the golden's Lean circuit model, or None when the translator does not
     cover it (the slot then cannot be Lean-gated). Clock/reset ports are not part of the model.
     `state_addressing` adds `stateBits` / `flipBit` (a contract freeze whose folder asks for them)."""
     from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes, data_ports,
-                                             has_no_reset, is_sequential, netlist_to_lean)
-    if has_no_reset(netlist):              # a golden defines the reset state: every register of it must reset
+                                             has_no_reset, is_sequential, ir_to_lean)
+    if has_no_reset(ir):              # a golden defines the reset state: every register of it must reset
         return None
     try:
-        circuit = netlist_to_lean(netlist, options=LeanExportOptions(namespace="GoldenCircuit", source_name="golden",
+        circuit = ir_to_lean(ir, options=LeanExportOptions(namespace="GoldenCircuit", source_name="golden",
                                                                      ports=data_ports(ports, clock),
                                                                      state_addressing=state_addressing))
     except (NotImplementedError, InterfaceMismatch, ValueError):
         return None
-    return {"circuit": circuit, "sequential": is_sequential(netlist),
-            "shapes": [list(s) for s in sorted(collect_signed_arith_shapes(netlist))]}
+    return {"circuit": circuit, "sequential": is_sequential(ir),
+            "shapes": [list(s) for s in sorted(collect_signed_arith_shapes(ir))]}
 
 
 def _sat_proof_text(circuit_mod: str, proof_mod: str, statement: str, *, solver_s: int) -> str:
@@ -452,15 +452,15 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     src = read_contract_folder(folder)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_ctr_") as td:
         _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
-    net = info["netlist"]
-    golden_verilog, ports, key = golden_and_key(net, src["slot_params"])
+    ir = info["ir"]
+    golden_verilog, ports, key = golden_and_key(ir, src["slot_params"])
     d = DesignDB.open(db)
     existing = read_verification(d, key)
     if existing is not None and existing.get("method", "cec") != "cec":
         raise DesignDBError(f"slot {key[:12]}… already has a frozen verification (immutable)")
-    clk, rst = getattr(net, "clk", None), getattr(net, "rst", None)
+    clk, rst = getattr(ir, "clk", None), getattr(ir, "rst", None)
     clock = {"clk": clk.name if clk is not None else None, "rst": rst.name if rst is not None else None}
-    capture = golden_lean_capture(net, ports, clock, state_addressing=src["state_addressing"])
+    capture = golden_lean_capture(ir, ports, clock, state_addressing=src["state_addressing"])
     if capture is None:
         raise DesignDBError("the starting point is not translatable to Lean — this slot cannot be Lean-gated")
     shape = src["shape"] or f"Spec.Correct <Circuit>.{'machine' if capture['sequential'] else 'eval'}"
@@ -520,7 +520,7 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
                     "author": author, "frozen": now_ts()}
     if dry_run:
         return {**verification, "spec_key": key, "dry_run": True, "log": log}
-    register_slot(net, db=db, params=src["slot_params"])
+    register_slot(ir, db=db, params=src["slot_params"])
     slot = d.slot_dir(key)
     d.write_json(slot / "golden_lean.json", capture)              # the golden as frozen (with stateBits if asked)
     record = {"theorem": theorem, "statement": src["statement"], "declared": declared,
@@ -609,29 +609,29 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 
 # --- gate ----------------------------------------------------------------------------------------
 
-def _candidate_circuit(netlist, spec, circuit_mod, hash10, addressed) -> str:
-    """Translate a submitted netlist, using the structured model captured before Verilog emission when available."""
+def _candidate_circuit(ir, spec, circuit_mod, hash10, addressed) -> str:
+    """Translate a submitted IR, using the structured model captured before Verilog emission when available."""
     from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, data_ports, is_sequential,
-                                             netlist_to_lean, rename_pre_translation)
-    pre = getattr(netlist, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
+                                             ir_to_lean, rename_pre_translation)
+    pre = getattr(ir, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
     try:
         circuit = rename_pre_translation(pre, circuit_mod, hash10) if pre is not None else \
-            netlist_to_lean(netlist, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
+            ir_to_lean(ir, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
                                                                ports=data_ports(spec["ports"], spec.get("clock")),
                                                                state_addressing=addressed))
     except (NotImplementedError, InterfaceMismatch, ValueError) as exc:
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
-    if is_sequential(netlist) != _sequential(spec):
+    if is_sequential(ir) != _sequential(spec):
         raise VerificationFailed("candidate and slot differ in being sequential (registers) vs combinational")
     return circuit
 
 
-def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
+def run_lean_gate(spec_key: str, ir, proof: Any, workdir: Path, *, hash10: str, budget_s: float,
                   auto: bool = False, sandbox: Optional[BuildSandbox] = None, constants: Optional[Dict[str, int]] = None,
                   db: Optional[str | Path] = None, design_v: Optional[Path] = None,
                   recheck_golden: bool = True) -> Dict[str, Any]:
     """Check the frozen golden or a freshly translated candidate against the slot's specification.
-    Only the golden can enter without a netlist. Ordinary seeding reuses its freeze record.
+    Only the golden can enter without an IR object. Ordinary seeding reuses its freeze record.
     A candidate without a proof gets a workspace and a diagnostic naming the required theorem."""
     from spire.design_db.insert import _is_golden
     from spire.design_db.lean.bridge import (FINAL_THEOREM, design_modules, final_statement, has_no_reset,
@@ -640,10 +640,10 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
     slot_dir, spec = _slot(d, spec_key)
     verification = read_verification(d, spec_key, {})
     lean = slot_dir / "lean"
-    if netlist is None:
-        if design_v is None or not _is_golden(d, spec_key, design_v, netlist):
+    if ir is None:
+        if design_v is None or not _is_golden(d, spec_key, design_v, ir):
             raise VerificationFailed("Lean-gated slots accept spire-native designs only "
-                                     "(.py defining build(), Component or Netlist)")
+                                     "(.py defining build(), Component or SpireIR)")
         evidence = golden_evidence(d, spec_key)
         if not is_contract(verification) or not recheck_golden:
             return evidence
@@ -659,11 +659,11 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
         compiled = None  # Rebuild the frozen sources without the objects saved at freeze.
     else:
         circuit_mod, proof_mod = design_modules(hash10)
-        circuit = _candidate_circuit(netlist, spec, circuit_mod, hash10, bool(verification.get("state_addressing")))
+        circuit = _candidate_circuit(ir, spec, circuit_mod, hash10, bool(verification.get("state_addressing")))
         shape = verification.get("statement")
         statement = fill_statement(shape, circuit_mod, constants or {}) if shape else \
             final_statement(circuit_mod, sequential=_sequential(spec))
-        if has_no_reset(netlist):
+        if has_no_reset(ir):
             statement = quantify_no_reset(statement, circuit_mod)
         declared = {n: constants[n] for n in shape_constants(shape)} if shape else None
         if auto:
@@ -679,7 +679,7 @@ def run_lean_gate(spec_key: str, netlist, proof: Any, workdir: Path, *, hash10: 
 
     tc = verification.get("toolchain")
     work = _project(workdir, project_files, compiled, toolchain=tc)
-    if netlist is not None and proof is None:
+    if ir is not None and proof is None:
         _build(work, circuit_mod, budget_s, VerificationFailed, "design not translatable to Lean")
         todo = (f"no proof given; workspace written to {workdir} — write {proof_mod}.lean with "
                 f"`theorem {FINAL_THEOREM} : {statement}` (layers: {spec_layers(d, spec_key) or 'none'})")

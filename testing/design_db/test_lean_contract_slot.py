@@ -170,7 +170,7 @@ class NoReset(Component):
 
 
 def build():
-    return NoReset().to_netlist("mac", with_clock=True, with_reset=True)
+    return NoReset().to_ir("mac", with_clock=True, with_reset=True)
 '''
 
 

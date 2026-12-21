@@ -91,9 +91,9 @@ def run_single_evaluation(config: EvalConfig) -> Optional[dict[str, Any]]:
         )
 
         core = MatmulAccumulateComponent(core_config, signed_io_type=signed_io_type)
-        module = core.to_module(f"matmul_accumulate_core_{config.architecture.value}")
+        ir = core.to_ir(f"matmul_accumulate_core_{config.architecture.value}")
 
-        yosys_metrics = get_yosys_metrics(module, n_iter_optimizations=n_iter_optimizations)
+        yosys_metrics = get_yosys_metrics(ir, n_iter_optimizations=n_iter_optimizations)
 
         return {
             "config": {

@@ -6,7 +6,7 @@ from spire.composite.array import Array
 from spire.expr import (
     Const, Expr, HDLType, Input, Output, Register, SInt, Signal, Slice, UInt, Wire, reset_shared_cache,
 )
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -216,7 +216,7 @@ def test_compositerecord_with_nested_array_assign_from_bits():
         
 # Small helper: evaluate an Expr to an integer using the simulator
 def _eval_expr(e: Expr) -> int:
-    m = Netlist("FPTest", with_clock=False, with_reset=False)
+    m = SpireIR("FPTest", with_clock=False, with_reset=False)
     sim = Simulator(m)
     return sim.peek(e)
 

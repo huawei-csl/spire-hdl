@@ -2,7 +2,7 @@ import pytest
 
 from spire.expr import Bool, UInt
 from spire.control_structures import case_, default, else_, elif_, if_, switch_
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator, _sid
 
 
@@ -16,8 +16,8 @@ def _clear_pending_if_chain():
     _set_pending_chain(None)
 
 
-def simulate_outputs(module: Netlist, vectors: list[tuple[dict[str, int], dict[str, int]]]) -> None:
-    sim = Simulator(module)
+def simulate_outputs(ir: SpireIR, vectors: list[tuple[dict[str, int], dict[str, int]]]) -> None:
+    sim = Simulator(ir)
     for inputs, expected in vectors:
         for name, value in inputs.items():
             sim.set(name, value)
@@ -27,7 +27,7 @@ def simulate_outputs(module: Netlist, vectors: list[tuple[dict[str, int], dict[s
 
 
 def test_if_elif_else_priority():
-    m = Netlist("IfElse", with_clock=False, with_reset=False)
+    m = SpireIR("IfElse", with_clock=False, with_reset=False)
     sel_a = m.input(Bool(), "sel_a")
     sel_b = m.input(Bool(), "sel_b")
     out = m.output(UInt(2), "out")
@@ -52,7 +52,7 @@ def test_if_elif_else_priority():
 
 
 def test_register_conditional_assignment():
-    m = Netlist("RegIf", with_clock=True, with_reset=False)
+    m = SpireIR("RegIf", with_clock=True, with_reset=False)
     en = m.input(Bool(), "en")
     value = m.input(UInt(4), "value")
     reg = m.reg(UInt(4), "reg")
@@ -79,7 +79,7 @@ def test_register_conditional_assignment():
 
 
 def test_switch_cases():
-    m = Netlist("Switch", with_clock=False, with_reset=False)
+    m = SpireIR("Switch", with_clock=False, with_reset=False)
     sel = m.input(UInt(2), "sel")
     out = m.output(UInt(4), "out")
 
@@ -104,7 +104,7 @@ def test_switch_cases():
 
 
 def test_nested_switch_without_binding():
-    m = Netlist("NestedSwitch", with_clock=False, with_reset=False)
+    m = SpireIR("NestedSwitch", with_clock=False, with_reset=False)
     outer_sel = m.input(UInt(2), "outer_sel")
     inner_sel = m.input(UInt(2), "inner_sel")
     out = m.output(UInt(4), "out")
@@ -134,7 +134,7 @@ def test_nested_switch_without_binding():
 
 
 def test_missing_default_driver_falls_back_to_zero():
-    m = Netlist("MissingDriver", with_clock=False, with_reset=False)
+    m = SpireIR("MissingDriver", with_clock=False, with_reset=False)
     cond = m.input(Bool(), "cond")
     out = m.output(UInt(2), "out")
 

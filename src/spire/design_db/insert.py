@@ -39,10 +39,10 @@ class InsertResult:
 
 
 def _materialize(design: Any, tdir: Path) -> Path:
-    """Accept a spire ``Component``/``Netlist``, a Verilog file path, or raw Verilog text; return a
+    """Accept a spire ``Component``/``SpireIR``, a Verilog file path, or raw Verilog text; return a
     Verilog file inside ``tdir``. (Python design *files* go through ``_elaborate_python`` first —
     see ``_materialize_any``.)"""
-    if hasattr(design, "_ports") or hasattr(design, "to_netlist"):   # a spire design — lower it
+    if hasattr(design, "_ports") or hasattr(design, "to_ir"):   # a spire design — lower it
         from spire.design_db.keys import normalize
         text = normalize(design).to_verilog()
         target = tdir / "candidate.v"
@@ -167,20 +167,20 @@ def staged_python_source(entry: Path, tmp: Path):
         sys.modules.update(prior)
 
 
-def _pre_translate(net, ports, state_addressing: bool = False) -> None:
-    """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the netlist
+def _pre_translate(ir, ports, state_addressing: bool = False) -> None:
+    """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the IR
     for `run_lean_gate`. Emission runs a structural CSE that merges identical slices across folds (a constant second-
     row bit of one heap for another's), value-preserving for Verilog but leaving a model that no longer mirrors the
     design's structure. A translation error is left for the gate to report. `state_addressing`: the slot's flag, as in
     the gate's own translation."""
     if ports is None:
         return
-    from spire.design_db.lean.bridge import PRE_NAMESPACE, PRE_SOURCE, LeanExportOptions, _all_exprs, netlist_to_lean
+    from spire.design_db.lean.bridge import PRE_NAMESPACE, PRE_SOURCE, LeanExportOptions, _all_exprs, ir_to_lean
     from spire.design_db.lean.structured.ir import IRComposite
-    if not any(isinstance(e, IRComposite) for e in _all_exprs(net)):
+    if not any(isinstance(e, IRComposite) for e in _all_exprs(ir)):
         return
     try:
-        net._structured_lean = netlist_to_lean(net, options=LeanExportOptions(namespace=PRE_NAMESPACE,
+        ir._structured_lean = ir_to_lean(ir, options=LeanExportOptions(namespace=PRE_NAMESPACE,
                                                                              source_name=PRE_SOURCE, ports=ports,
                                                                              state_addressing=state_addressing))
     except Exception:
@@ -205,21 +205,21 @@ def _build_python(py: Path) -> tuple:
                                 f"{type(exc).__name__}: {exc}") from exc
         build = ns.get("build")
         if not callable(build):
-            raise DesignDBError(f"{py.name} must define build() -> Component/Netlist")
+            raise DesignDBError(f"{py.name} must define build() -> Component/SpireIR")
         try:
-            module = build()
+            design = build()
         except Exception as exc:
             raise DesignDBError(f"build() failed: {type(exc).__name__}: {exc}") from exc
     finally:
         sys.path.remove(entry_dir)
     from spire.design_db.keys import normalize
-    return normalize(module), _declared_constants(ns)
+    return normalize(design), _declared_constants(ns)
 
 
 @dataclass
 class Elaboration:
-    """An isolated worker's netlist, paired with source files staged by the caller."""
-    netlist: Any
+    """An isolated worker's IR, paired with source files staged by the caller."""
+    ir: Any
     constants: Dict[str, int]
     entry: Path
     closure: Dict[str, Path]
@@ -228,17 +228,17 @@ class Elaboration:
 
 def _elaborate_python(design: Path | Elaboration, tdir: Path, lean_ports=None, state_addressing=False) -> tuple:
     if isinstance(design, Elaboration):
-        net, constants = design.netlist, design.constants
+        ir, constants = design.ir, design.constants
         py, closure = design.entry, design.closure
     else:
         py = design.resolve()
-        net, constants = _build_python(py)
+        ir, constants = _build_python(py)
         closure = _local_import_closure(py)
-    _pre_translate(net, lean_ports, state_addressing)
-    text = net.to_verilog()
+    _pre_translate(ir, lean_ports, state_addressing)
+    text = ir.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
-    return target, {"entry": py, "closure": closure, "constants": constants, "netlist": net}
+    return target, {"entry": py, "closure": closure, "constants": constants, "ir": ir}
 
 
 def _declared_constants(ns: Dict[str, Any]) -> Dict[str, int]:
@@ -248,9 +248,9 @@ def _declared_constants(ns: Dict[str, Any]) -> Dict[str, int]:
             if re.fullmatch(r"[A-Z][A-Z0-9_]*", k) and isinstance(v, int) and not isinstance(v, bool) and v >= 0}
 
 
-def _is_golden(d: DesignDB, spec_key: str, design_v: Path, netlist: Any) -> bool:
+def _is_golden(d: DesignDB, spec_key: str, design_v: Path, ir: Any) -> bool:
     """The slot's own golden.v (seeding), as opposed to a candidate."""
-    return netlist is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text()
+    return ir is None and design_v.read_text() == (d.slot_dir(spec_key) / "golden.v").read_text()
 
 
 def _design_key(d: DesignDB, spec_key: str, verification: Dict[str, Any], struct_hash: str, *, golden: bool,
@@ -272,7 +272,7 @@ def _design_key(d: DesignDB, spec_key: str, verification: Dict[str, Any], struct
 def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
     """``_materialize`` + the python-design dispatch: a ``.py`` path is elaborated (build() →
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
-    netlist|None)`` — the netlist is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
+    ir|None)`` — the IR is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
     (a Lean slot's port list) asks for the structured Lean model before emission, see `_pre_translate`."""
     if isinstance(design, Elaboration) or (isinstance(design, (str, Path)) and "\n" not in str(design)
                                            and str(design).endswith(".py")):
@@ -283,13 +283,13 @@ def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing:
             if shadows_installed_module(name, info["entry"].parent):
                 raise DesignDBError(f"helper module {rel!r} has the name of a standard or installed Python module "
                                     f"({name!r}): rename the file and its import, e.g. to {name}_lib")
-        return target, info, info.pop("netlist")
-    net = None
-    if hasattr(design, "_ports") or hasattr(design, "to_netlist"):
+        return target, info, info.pop("ir")
+    ir = None
+    if hasattr(design, "_ports") or hasattr(design, "to_ir"):
         from spire.design_db.keys import normalize
-        net = normalize(design)
-        _pre_translate(net, lean_ports, state_addressing)
-    return _materialize(design, tdir), None, net
+        ir = normalize(design)
+        _pre_translate(ir, lean_ports, state_addressing)
+    return _materialize(design, tdir), None, ir
 
 
 def _lean_ports(spec: Dict[str, Any], method: Optional[str]):
@@ -475,7 +475,7 @@ def _resolve_verification(d: DesignDB, spec_key: str, spec: Dict[str, Any],
 
 
 def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Path,
-              budget: float, db: Optional[str | Path], *, netlist: Any = None,
+              budget: float, db: Optional[str | Path], *, ir: Any = None,
               proof: Any = None, lean_workdir: Optional[Path] = None,
               hash10: str = "", constants: Optional[Dict[str, int]] = None,
               design_py: Optional[Path] = None, contract: bool = False, recheck_golden: bool = False,
@@ -490,16 +490,16 @@ def _run_gate(d: DesignDB, spec_key: str, method: str, design_v: Path, tdir: Pat
     elif method in ("lean", "lean-sat"):
         from spire.design_db.verify_lean import run_lean_gate
         auto = method == "lean-sat"
-        if netlist is not None and not auto and proof is None and lean_workdir is None:
+        if ir is not None and not auto and proof is None and lean_workdir is None:
             raise VerificationFailed("Lean-gated slot: a proof is required (insert --proof <file>; "
                                      "`verify --workspace <dir>` writes the workspace to start from)")
-        evidence = run_lean_gate(spec_key, netlist, proof, lean_workdir or tdir / "lean", hash10=hash10,
+        evidence = run_lean_gate(spec_key, ir, proof, lean_workdir or tdir / "lean", hash10=hash10,
                                  budget_s=budget, auto=auto, constants=constants, db=db, design_v=design_v,
                                  sandbox=sandbox, recheck_golden=recheck_golden)
         return _with_testbench(d, spec_key, design_v, tdir, evidence)
     elif contract:                                   # sim against a contract: the folder's own testbench is the oracle
         from spire.design_db.verify_sim import run_sim_contract
-        if _is_golden(d, spec_key, design_v, netlist):
+        if _is_golden(d, spec_key, design_v, ir):
             design_py = d.slot_dir(spec_key) / "starting_point.py"
         return run_sim_contract(d, spec_key, design_v, tdir / "sim", design_py=design_py)
     else:
@@ -600,18 +600,18 @@ def _prepare_candidate(d, spec_key, spec, verification, design, design_id, tdir)
             source = nullcontext(entry / "design.v")
 
     with source as candidate:
-        design_v, python_src, netlist = _materialize_any(candidate, tdir, _lean_ports(spec, verification["method"]),
+        design_v, python_src, ir = _materialize_any(candidate, tdir, _lean_ports(spec, verification["method"]),
                                                          bool(verification.get("state_addressing")))
     aag = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
     _check_ports(aag, spec.get("ports", []))
     struct_hash = hashlib.sha256("\n".join(aag).encode("utf-8")).hexdigest()
-    key = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, netlist),
+    key = _design_key(d, spec_key, verification, struct_hash, golden=_is_golden(d, spec_key, design_v, ir),
                       constants=(python_src or {}).get("constants"))
     if entry is not None:
         expected = prov.get("design_key") or prov.get("struct_hash")
         if key != expected or key[:10] != entry.name.rsplit(":", 1)[-1]:
             raise VerificationFailed(f"rebuilt design key {key[:10]} differs from stored design {entry.name}")
-    return design_v, python_src, netlist, aag, key[:10], entry
+    return design_v, python_src, ir, aag, key[:10], entry
 
 
 def cost_design(spec_key: str, design: Any = None, *, design_id: Optional[str] = None,
@@ -638,7 +638,7 @@ def cost_design(spec_key: str, design: Any = None, *, design_id: Optional[str] =
     not_checked: List[str] = []
     with tempfile.TemporaryDirectory(prefix="spire_ddb_cost_") as td:
         tdir = Path(td)
-        design_v, python_src, netlist, aag_lines, _, _ = _prepare_candidate(
+        design_v, python_src, ir, aag_lines, _, _ = _prepare_candidate(
             d, spec_key, spec, verification, design, design_id, tdir)
         tech = _technology_block(verification, design_v)
         _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
@@ -657,7 +657,7 @@ def cost_design(spec_key: str, design: Any = None, *, design_id: Optional[str] =
         elif method in ("lean", "lean-sat"):
             from spire.design_db.verify_lean import contract_testbench, fill_statement, shape_constants
             shape = verification.get("statement")    # contract slots: the declared values the checks' limits use
-            if shape and _is_golden(d, spec_key, design_v, netlist):
+            if shape and _is_golden(d, spec_key, design_v, ir):
                 from spire.design_db.verify_lean import golden_evidence
                 constants = golden_evidence(d, spec_key)["declared"]
             if shape:
@@ -726,9 +726,9 @@ def check_design(spec_key: str, design: Any = None, *, design_id: Optional[str] 
         tdir = Path(td)
         if design_id is not None and proof is not None:
             raise DesignDBError("--design uses the stored proof and cannot be combined with --proof")
-        design_v, python_src, netlist, aag_lines, hash10, entry = _prepare_candidate(
+        design_v, python_src, ir, aag_lines, hash10, entry = _prepare_candidate(
             d, spec_key, spec, verification, design, design_id, tdir)
-        golden = _is_golden(d, spec_key, design_v, netlist)
+        golden = _is_golden(d, spec_key, design_v, ir)
         if entry is not None and method == "lean" and not golden:
             from spire.design_db.lean.bridge import design_modules
             _, proof_module = design_modules(hash10)
@@ -740,7 +740,7 @@ def check_design(spec_key: str, design: Any = None, *, design_id: Optional[str] 
             if not verification.get("rtlscout_metric"):
                 _within_delay_limit(verification.get("delay_limit"), aag_lines)
             handout = method == "lean" and proof is None and not golden
-            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
+            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, ir=ir, proof=proof,
                                  lean_workdir=Path(workdir) if workdir is not None else None, hash10=hash10,
                                  constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
@@ -772,10 +772,10 @@ def insert_design(spec_key: str, design: Any, *, source: str,
                   sandbox: Optional[BuildSandbox] = None, recheck_golden: bool = False) -> InsertResult:
     """Verify ``design`` against the slot's frozen verification and, if correct, admit it.
 
-    ``design`` may be a **python design file** (``*.py`` defining ``build() -> Component/Netlist``
+    ``design`` may be a **python design file** (``*.py`` defining ``build() -> Component/SpireIR``
     — the primary, spire-first path: it is elaborated here, the generated Verilog becomes the
     canonical ``design.v``, and the source + its project-local import closure are stored with the
-    design, correct by construction), a spire ``Component``/``Netlist`` object (lowered
+    design, correct by construction), a spire ``Component``/``SpireIR`` object (lowered
     internally), a Verilog file path, or raw Verilog text. Verilog is the DB's intermediate
     representation: whatever the input, all downstream processing (gate, dedup, metrics, splice)
     runs on ``design.v``.
@@ -803,7 +803,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
     with tempfile.TemporaryDirectory(prefix="spire_ddb_") as td:
         tdir = Path(td)
-        design_v, python_src, netlist = _materialize_any(design, tdir, _lean_ports(spec, method),
+        design_v, python_src, ir = _materialize_any(design, tdir, _lean_ports(spec, method),
                                                          bool(verification.get("state_addressing")))
 
         # Structural dedup key (also feeds the intrinsic metrics + the port check).
@@ -811,7 +811,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         _check_ports(aag_lines, spec.get("ports", []))
         struct_hash = hashlib.sha256("\n".join(aag_lines).encode("utf-8")).hexdigest()
         design_key = _design_key(d, spec_key, verification, struct_hash,
-                                 golden=_is_golden(d, spec_key, design_v, netlist),
+                                 golden=_is_golden(d, spec_key, design_v, ir),
                                  constants=(python_src or {}).get("constants"))
 
         index = d.derive_index(spec_key)             # designs/ is the source of truth
@@ -824,7 +824,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
         try:
             tech = _technology_block(verification, design_v)
             _within_delay_limit(verification.get("delay_limit"), aag_lines, tech)
-            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, netlist=netlist, proof=proof,
+            evidence = _run_gate(d, spec_key, method, design_v, tdir, budget, db, ir=ir, proof=proof,
                                  hash10=design_key[:10], constants=(python_src or {}).get("constants"),
                                  design_py=(python_src or {}).get("entry"), contract=is_contract(verification),
                                  sandbox=sandbox, recheck_golden=recheck_golden)

@@ -137,7 +137,7 @@ def _children_of(e: Expr) -> Tuple[Expr, ...]:
     return ()
 
 
-def apply_structural_cse(module) -> int:
+def apply_structural_cse(ir) -> int:
     """Post-construction CSE (Common Subexpression Elimination) pass — collapse duplicated subtrees.
 
     Two sharing criteria:
@@ -155,7 +155,7 @@ def apply_structural_cse(module) -> int:
     # (`_no_emit_drive`, e.g. the simulation model of a custom-Verilog component) never emit,
     # so sharing their subtrees would only mint dead wires.
     roots: List[Expr] = []
-    for s in module._signals:
+    for s in ir._signals:
         if getattr(s, "_no_emit_drive", False):
             continue
         drv = getattr(s, "_driver", None)
@@ -237,7 +237,7 @@ def apply_structural_cse(module) -> int:
     #    the `first` instance in its class and must stay that way — redirecting it to itself would
     #    form a cycle, and redirecting to another wire would lose the driver).
     our_wires = {id(sig) for sig in redirect.values()}
-    for s in module._signals:
+    for s in ir._signals:
         if id(s) in our_wires:
             continue
         drv = getattr(s, "_driver", None)

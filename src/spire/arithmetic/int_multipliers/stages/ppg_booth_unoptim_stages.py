@@ -5,7 +5,6 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import to_encod
 from spire.helpers import get_yosys_transistor_count, run_vectors
 from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import CompressorTreeAccumulator, FinalStageAdderBase, PartialProductAccumulatorBase, PartialProductGeneratorBase, RippleCarryFinalAdder, StageBasedMultiplierBasic
 from spire.expr import Bool, Const, Expr
-from spire.component import Netlist
 
 
 class BoothUnoptimizedPartialProductGenerator(PartialProductGeneratorBase):
@@ -139,9 +138,9 @@ def main() -> None:
         ppa_cls=CompressorTreeAccumulator,
         fsa_cls=RippleCarryFinalAdder,
     )
-    module = mult.to_netlist(f"Mul{n_bits}")
+    ir = mult.to_ir(f"Mul{n_bits}")
     
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
     print(f"Yosys-reported transistor count: {transistor_count}")
     
     vecs = MultiplierTestVectors(
@@ -156,7 +155,7 @@ def main() -> None:
         ).generate()
     
     
-    run_vectors(module, vecs, print_on_pass=True)
+    run_vectors(ir, vecs, print_on_pass=True)
 
 
 if __name__ == "__main__":

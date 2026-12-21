@@ -3,7 +3,7 @@ from typing import Optional
 import numpy as np
 from spire.composite.array import Array  # your renamed class
 from spire.expr import Expr, ExprLike, Const, UInt, Wire, fit_width, reset_shared_cache
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -143,14 +143,14 @@ def extract_C_from_bits(bits_expr: Expr, acc_w: int) -> Array:
 
 def build_matmul_accum_reg_module():
     """
-    Build a Netlist that implements:
+    Build a SpireIR that implements:
 
         c_next = c_prev + A*B
 
     with constant A,B and C_init. C is stored in a register as bits,
     and unpacked/packed via Array.to_bits/from_bits.
     """
-    m = Netlist("matmul_accum_reg")
+    m = SpireIR("matmul_accum_reg")
 
     w = 8
     acc_w = 16
@@ -275,7 +275,7 @@ def eval_expr(expr: Expr) -> int:
     """
     sig = Wire(expr.typ)
     sig <<= expr
-    sim = Simulator(Netlist("eval_expr"))
+    sim = Simulator(SpireIR("eval_expr"))
     return sim.peek(sig)
 
 

@@ -1,9 +1,9 @@
 from spire.expr import  Bool
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator  # your simulator with peek/watch
 
 # y = (a & b) | c, with an internal 'mid' wire for demo
-m = Netlist("CombDemo", with_clock=False, with_reset=False)
+m = SpireIR("CombDemo", with_clock=False, with_reset=False)
 a = m.input(Bool(), "a")
 b = m.input(Bool(), "b")
 c = m.input(Bool(), "c")

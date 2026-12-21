@@ -118,7 +118,7 @@ Scope: ISSUES 0.1, 0.2 (redesigned, not re-applied) + ISSUES2 §1.1–1.6, §2.2
 4. **Const emission**: boundary negatives emitted as signed-base pattern literals (§2.2); out-of-range values
    rejected at construction (C4, subsumes P9's emission masking); bool-path consistency (§2.7).
 5. **Identifier legality** (§2.4 + old 1.6 adjacency): keyword/lexical validation in `sanitize_signal_name`, the
-   `Netlist` name/port API, and explicit-name paths; deterministic fallback names.
+   `SpireIR` name/port API, and explicit-name paths; deterministic fallback names.
 6. **Register `init=` cones** collected by `_SignalCollector` (+ exclude self-colliding inferred names) (§2.3).
 7. `flat_emit`: after (1), decide whether it still has a correctness-safe niche; if not, restrict it to width-1
    boolean cones (its only in-tree use) and document (13.2, §1.6). DONE with the isolation pass (docstring updated);

@@ -24,7 +24,7 @@ def int_adders_tb_sim():
         fsa_cls=RippleCarryFinalAdder,
         full_output_bit=full_output_bit,
     )
-    module = adder.to_module(f"PrefixAdder{n_bits}", with_clock=True, with_reset=True)
+    ir = adder.to_ir(f"PrefixAdder{n_bits}", with_clock=True, with_reset=True)
 
 
     vecs = AdderTestVectors(
@@ -40,9 +40,9 @@ def int_adders_tb_sim():
 
     use_signed = False
 
-    run_vectors(module, vecs, print_on_pass=True, use_signed=use_signed)
+    run_vectors(ir, vecs, print_on_pass=True, use_signed=use_signed)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     sim.trace_enabled = True
     run_vectors_on_simulator(sim, vecs, use_signed=use_signed, print_on_pass=True, with_clk=False, test_name="Spire Simulation      , Int Adder Test")
 
@@ -52,11 +52,11 @@ def int_adders_tb_sim():
     write_vcd(
         trace_by_names=trace_by_names,
         filename=vcd_filename,
-        top_module=module.name,
+        top_module=ir.name,
         timescale="1ns",
     )
 
-    sim_tb = TestbenchGenSimulator(module)
+    sim_tb = TestbenchGenSimulator(ir)
     run_vectors_on_simulator(sim_tb, vecs, use_signed=use_signed, print_on_pass=False, with_clk=False, test_name="TestbenchGen Simulation, Int Adder Test")
 
     # print("\n".join(sim_tb.to_testbench_lines()))
@@ -68,13 +68,13 @@ def int_adders_tb_sim():
     write_vector_data_file(vecs, data_filename)
 
     verilog_filename = "int_adder.v"
-    sim_tb.to_testbench_file(tb_filename, tb_module_name=module.name + "_tb")
+    sim_tb.to_testbench_file(tb_filename, tb_module_name=ir.name + "_tb")
     sim_tb.to_data_driver_testbench_file(
         data_tb_filename,
         data_file=data_filename,
         with_clk=False,
     )
-    module.to_verilog_file(verilog_filename)
+    ir.to_verilog_file(verilog_filename)
 
     return
 

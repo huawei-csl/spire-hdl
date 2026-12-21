@@ -219,7 +219,7 @@ def run_configuration(
     if plot_histograms:
         plot_input_output_histograms(cfg, vecs, sigma, decoder)
 
-    gr = m_aig.module_analyze()
+    gr = m_aig.analyze()
     tc = get_yosys_transistor_count(m_aig)
     ym = get_yosys_metrics(m_aig)
     aig_stats = get_aig_stats(m_aig)

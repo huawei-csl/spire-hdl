@@ -14,7 +14,7 @@ pytestmark = pytest.mark.skipif(shutil.which("verilator") is None,
                                 reason="sim tiers need verilator on PATH (no pip wheel)")
 
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, VerificationFailed, freeze_sim_verification,
                              insert_design, register_slot)
 from spire.design_db.cli import main as cli_main
@@ -31,7 +31,7 @@ def db(tmp_path, monkeypatch):
 
 
 def _seq_module():
-    m = Netlist("seqm", with_clock=True, with_reset=True)
+    m = SpireIR("seqm", with_clock=True, with_reset=True)
     din = m.input(UInt(4), "din")
     q = m.reg(UInt(4), "q", init=0)
     q <<= din

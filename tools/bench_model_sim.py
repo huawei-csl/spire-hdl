@@ -114,7 +114,7 @@ def main() -> None:
         assert impl.to_verilog("mm") == modelled.to_verilog("mm"), "a model() must not change the emitted RTL"
         type(modelled).y_width = impl.Y[0, 0].typ.width
         model, t_model = build(kind, args.dim, args.width, variant="model")
-        assert model.to_netlist().variant == "model"
+        assert model.to_ir().variant == "model"
         vectors = generate_matmul_vectors(impl, encoding=ENCODING, num_vectors=args.vectors)
         rows.append((kind, "impl", t_impl, *run(modelled, vectors)))
         rows.append((kind, "model", t_model, *run(model, vectors)))

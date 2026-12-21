@@ -7,7 +7,7 @@ disagreement is unambiguously a bug in a specific backend. Authority order: this
 
 ## 1. The two semantic domains
 
-**Domain A — combinational / expression values: the spire IR defines the semantics; the simulator is the executable
+**Domain A — combinational / expression values: Spire IR defines the semantics; the simulator is the executable
 specification.** Every expression node has an explicit `HDLType(width, signed)`, evaluates at its *own* width, and
 wraps there; parents extend the wrapped value. This is a deliberate departure from IEEE-1364
 context-determination (where an expression is re-sized as a whole and intermediate results never wrap): spire's rule

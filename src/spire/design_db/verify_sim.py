@@ -672,8 +672,8 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
     src = read_sim_folder(folder)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_simctr_") as td:
         _v, info = _elaborate_python(src["paths"]["starting_point.py"], Path(td))
-    net = info["netlist"]
-    golden_verilog, _ports, key = golden_and_key(net, src["slot_params"])
+    ir = info["ir"]
+    golden_verilog, _ports, key = golden_and_key(ir, src["slot_params"])
     d = DesignDB.open(db)
     existing = read_verification(d, key)
     if existing is not None and existing.get("method", "cec") != "cec":
@@ -711,7 +711,7 @@ def freeze_sim_contract(folder: str | Path, *, author: Optional[str] = None,
                     "author": author, "frozen": now_ts()}
     if dry_run:
         return {**verification, "spec_key": key, "dry_run": True}
-    register_slot(net, db=db, params=src["slot_params"])
+    register_slot(ir, db=db, params=src["slot_params"])
     slot = d.slot_dir(key)
     for name in SIM_CONTRACT_FILES:
         (slot / name).unlink(missing_ok=True)

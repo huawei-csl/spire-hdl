@@ -12,7 +12,7 @@ import pytest
 from differential.harness import diff_sim_vs_verilog, exhaustive
 from spire.composite.fixed_point import ARITHQuant, FixedPoint, FixedPointType
 from spire.expr import SInt, UInt, reinterpret, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -56,7 +56,7 @@ def test_ops_match_exact_math(op, q):
             ]
             for out in outs:
                 reset_shared_cache()
-                m = Netlist(f"fx_{op}_{q.name}", with_clock=False, with_reset=False)
+                m = SpireIR(f"fx_{op}_{q.name}", with_clock=False, with_reset=False)
                 fa = FixedPoint(ta, bits=_sig(m, "a", ta))
                 fb = FixedPoint(tb, bits=_sig(m, "b", tb))
                 y = m.output(UInt(out.width_total), "y")
@@ -78,7 +78,7 @@ def test_ops_match_exact_math(op, q):
 def test_wrong_out_signedness_rejected():
     ta = FixedPointType(width_total=4, width_frac=2, signed=False)
     reset_shared_cache()
-    m = Netlist("fx_sign_err", with_clock=False, with_reset=False)
+    m = SpireIR("fx_sign_err", with_clock=False, with_reset=False)
     fa = FixedPoint(ta, bits=_sig(m, "a", ta))
     fb = FixedPoint(ta, bits=_sig(m, "b", ta))
     with pytest.raises(ValueError, match="promote to signed"):
@@ -89,7 +89,7 @@ def test_mixed_sign_mul_rejected():
     ta = FixedPointType(width_total=4, width_frac=2, signed=False)
     tb = FixedPointType(width_total=4, width_frac=2, signed=True)
     reset_shared_cache()
-    m = Netlist("fx_mul_err", with_clock=False, with_reset=False)
+    m = SpireIR("fx_mul_err", with_clock=False, with_reset=False)
     fa = FixedPoint(ta, bits=_sig(m, "a", ta))
     fb = FixedPoint(tb, bits=_sig(m, "b", tb))
     with pytest.raises(ValueError, match="sign mismatch"):
@@ -105,7 +105,7 @@ def test_neg_matches_exact_math(q):
                     FixedPointType(width_total=6, width_frac=4, signed=True)]
             for out in outs:
                 reset_shared_cache()
-                m = Netlist(f"fx_neg_{q.name}", with_clock=False, with_reset=False)
+                m = SpireIR(f"fx_neg_{q.name}", with_clock=False, with_reset=False)
                 fa = FixedPoint(ta, bits=_sig(m, "a", ta))
                 y = m.output(UInt(out.width_total), "y")
                 y <<= fa.neg(out_type=out, q=q).bits
@@ -129,7 +129,7 @@ def test_neg_matches_exact_math(q):
 def test_dunder_neg_full_precision():
     ta = FixedPointType(width_total=4, width_frac=2, signed=True)
     reset_shared_cache()
-    m = Netlist("fx_negfp", with_clock=False, with_reset=False)
+    m = SpireIR("fx_negfp", with_clock=False, with_reset=False)
     fa = FixedPoint(ta, bits=_sig(m, "a", ta))
     r = -fa
     assert r.signed and r.typ.width_total == 5

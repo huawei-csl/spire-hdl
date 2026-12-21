@@ -32,7 +32,7 @@ if __name__ == "__main__":
 
     print(mult)
 
-    m_mult = mult.to_module("multiplier_from_aig")
+    m_mult = mult.to_ir("multiplier_from_aig")
 
     stats= get_aig_stats(m_mult, n_iter_optimizations=10)
     print(f"AIG stats: {stats}")

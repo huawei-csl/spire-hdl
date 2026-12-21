@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from spire import Component, IORecord, Input, Output, UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (CECTimeout, DesignDBError, SlotUnverified, VerificationFailed,
                              insert_design, register_slot, resolve_db_root)
 from spire.design_db.store import DB_ENV, VERSION_DIR
@@ -196,7 +196,7 @@ def test_admit_timestamp_and_rediscovery_counter(db):
 
 
 def test_sequential_slot_registers_but_refuses_insert(db):
-    m = Netlist("seqm", with_clock=True, with_reset=True)
+    m = SpireIR("seqm", with_clock=True, with_reset=True)
     din = m.input(UInt(4), "din")
     q = m.reg(UInt(4), "q", init=0)
     q <<= din

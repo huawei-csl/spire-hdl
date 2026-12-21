@@ -38,8 +38,8 @@ def run_stage_multiplier_ext_demo() -> None:  # pragma: no cover - demonstration
                 optim_type="area",
             )
 
-            module = multiplier.to_netlist(f"demo_{config_item.ppg_opt.name.lower()}_{config_item.encodings.a.name.lower()}_{config_item.encodings.b.name.lower()}_{config_item.fsa_opt.name.lower()}")
-            print(f"Built module '{module.name}' using PPG={config_item.ppg_opt.name}, PPA={config_item.ppa_opt.name}, FSA={config_item.fsa_opt.name}")
+            ir = multiplier.to_ir(f"demo_{config_item.ppg_opt.name.lower()}_{config_item.encodings.a.name.lower()}_{config_item.encodings.b.name.lower()}_{config_item.fsa_opt.name.lower()}")
+            print(f"Built module '{ir.name}' using PPG={config_item.ppg_opt.name}, PPA={config_item.ppa_opt.name}, FSA={config_item.fsa_opt.name}")
 
             vecs = MultiplierTestVectors(
                 a_w=width,
@@ -52,11 +52,11 @@ def run_stage_multiplier_ext_demo() -> None:  # pragma: no cover - demonstration
                 y_encoding=config_item.encodings.y,
             ).generate()
 
-            run_vectors(module, vecs)
+            run_vectors(ir, vecs)
 
             completed_demo_runs += 1
             print(f"Completed {completed_demo_runs} multiplier demos.")
-            gr = module.module_analyze()
+            gr = ir.analyze()
             print(f"Graph report: {gr}")
 
 

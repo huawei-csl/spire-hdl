@@ -83,7 +83,7 @@ endmodule
 ```
 
 No `tmp` wire — the framework tagged it `_no_emit_decl + _no_emit_drive` at
-`to_netlist` time so the emitter skips it.
+`to_ir` time so the emitter skips it.
 
 ## Quick start — blackbox (only Verilog, no Python model)
 
@@ -182,7 +182,7 @@ When `CustomVerilogComponent` finalizes after `elaborate()`, it runs
    driver — used by the collector to decide whether the parent's
    input-side wiring needs explicit peer-seeding.
 
-At emit time, `Netlist.to_verilog_lines`:
+At emit time, `SpireIR.to_verilog_lines`:
 
 - Skips signals tagged `_no_emit_decl` in the wire/reg/mem decl loops.
 - Skips signals tagged `_no_emit_drive` in the combinational-assigns loop

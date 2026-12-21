@@ -10,7 +10,7 @@ Run with: `PYTHONPATH=src python -m pytest testing/differential` (a few seconds,
 | File | Contents |
 |---|---|
 | `ieee_eval.py` | Mini IEEE-1364 expression evaluator + `VlogModule` (parses spire's emitted combinational text). Validated per-vector against real yosys elaboration when written; re-pinned every run by the leaf battery. |
-| `harness.py` | Comparators (`diff_sim_vs_verilog`, `diff_sim_vs_aiger`), netlist/vector helpers, seeded random circuit generator. |
+| `harness.py` | Comparators (`diff_sim_vs_verilog`, `diff_sim_vs_aiger`), IR/vector helpers, seeded random circuit generator. |
 | `test_leaf_conformance.py` | Exhaustive single-operator battery with leaf operands and result-typed outputs. Doubles as the evaluator's calibration gate: on conformant shapes the evaluator must match the simulator on every vector. |
 | `test_nested_shapes.py` | Compound subexpressions in every context that IEEE sizing rules could re-size (operand of a wider op, compare island, ternary branch, extension concat, shifts, flat emission), plus matching control shapes. |
 | `test_fuzz.py` | Seeded random circuits compared across all three backends, in unsigned-only and mixed-signedness profiles. |

@@ -62,7 +62,7 @@ def build():
 def env(tmp_path_factory):
     root = tmp_path_factory.mktemp('db'); c = candidates(); files = tmp_path_factory.mktemp('designs')
     key = register_slot(c.CANDIDATES['BalancedMmac'](), db=root, name='mmac')
-    shapes = {n: collect_signed_arith_shapes(c.CANDIDATES[n]().to_netlist(n)) for n in c.CANDIDATES}
+    shapes = {n: collect_signed_arith_shapes(c.CANDIDATES[n]().to_ir(n)) for n in c.CANDIDATES}
     bad = files / 'miswired.py'
     bad.write_text(f'import sys\nsys.path.insert(0, {str(HERE)!r})\nfrom mmac_candidates import *\n'
                    'from spire.arithmetic.int_arithmetic_config import build_adder, build_multiplier\n'
@@ -94,7 +94,7 @@ def test_registration_captures_the_golden_lean_model(env):
 
 
 def test_untranslatable_golden_cannot_be_lean_gated(tmp_path):
-    """A golden whose emitted RTL is not its netlist (custom Verilog) gets no Lean capture."""
+    """A golden whose emitted RTL differs from its IR (custom Verilog) gets no Lean capture."""
     from spire import IORecord, Input, Output, UInt
     from spire.component import CustomVerilogComponent
     class Odd(CustomVerilogComponent):
@@ -165,7 +165,7 @@ def test_workspace_without_proof_names_the_file_to_write(env):
 
 
 def test_verilog_text_is_rejected_on_lean_slots(env):
-    v = env['cand'].CANDIDATES['CommutedMulMmac']().to_netlist('v').to_verilog()
+    v = env['cand'].CANDIDATES['CommutedMulMmac']().to_ir('v').to_verilog()
     with pytest.raises(VerificationFailed, match='spire-native'):
         insert_design(env['key'], v, source='x', db=env['db'])
 
@@ -218,7 +218,7 @@ def test_missing_proof_is_rejected(env):
 def test_wrong_design_fails_its_proof(env):
     ws, h = workspace(env, env['bad_py'], 'ws_bad')
     circuit, proof = design_modules(h)
-    bad_shapes = collect_signed_arith_shapes(env['cand'].CANDIDATES['LeftDeepMmac']().to_netlist('x'))
+    bad_shapes = collect_signed_arith_shapes(env['cand'].CANDIDATES['LeftDeepMmac']().to_ir('x'))
     txt = candidate_proof_lean(bad_shapes, circuit_module=circuit, proof_module=proof)
     with pytest.raises(ProofFailed, match='proof does not check'):
         insert_design(env['key'], env['bad_py'], source='x', proof=txt, db=env['db'])
@@ -240,7 +240,7 @@ def test_cli_round_trip(tmp_path):
     c = candidates(); db = str(tmp_path / 'db')
     register_slot(c.CANDIDATES['BalancedMmac'](), db=db, name='mmac')
     left = design_file(tmp_path / 'left.py', 'CANDIDATES["LeftDeepMmac"]()')
-    shapes = collect_signed_arith_shapes(c.CANDIDATES['BalancedMmac']().to_netlist('g'))
+    shapes = collect_signed_arith_shapes(c.CANDIDATES['BalancedMmac']().to_ir('g'))
     (tmp_path / 'Mmac.lean').write_text(c.CONTRACT.spec_lean('Mmac'))
     (tmp_path / 'MmacProof.lean').write_text(layer_proof_lean('Mmac', shapes))
     slot = DesignDB.open(db).slot_dir(register_slot(c.CANDIDATES['BalancedMmac'](), db=db, name='mmac'))
@@ -253,7 +253,7 @@ def test_cli_round_trip(tmp_path):
     ws = tmp_path / 'ws'
     assert cli(['db', 'verify', '--db', db, '--slot', 'mmac', str(left), '--workspace', str(ws)]) == 2   # no proof yet
     circuit = next(ws.glob('D*_Circuit.lean')).stem; h = circuit[1:-8]; proof = design_modules(h)[1]
-    (ws / f'{proof}.lean').write_text(candidate_proof_lean(collect_signed_arith_shapes(c.CANDIDATES['LeftDeepMmac']().to_netlist('l')),
+    (ws / f'{proof}.lean').write_text(candidate_proof_lean(collect_signed_arith_shapes(c.CANDIDATES['LeftDeepMmac']().to_ir('l')),
                                                            circuit_module=circuit, proof_module=proof))
     assert cli(['db', 'verify', '--db', db, '--slot', 'mmac', str(left), '--proof', str(ws / f'{proof}.lean')]) == 0
     assert cli(['db', 'insert', '--db', db, '--slot', 'mmac', str(left), '--proof', str(ws / f'{proof}.lean'), '--source', 'cli']) == 0

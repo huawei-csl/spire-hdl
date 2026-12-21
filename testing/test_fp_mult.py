@@ -65,7 +65,7 @@ def _run_random_mul(EW: int, FW: int, name: str, num_vectors: int = 10_000, seed
     """
     W = 1 + EW + FW
     mul = FpMul(EW, FW)
-    sim = Simulator(mul.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(mul.to_ir(name, with_clock=False, with_reset=False))
     rng = np.random.default_rng(seed)
     failures = []
     tested = 0

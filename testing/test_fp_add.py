@@ -137,7 +137,7 @@ def test_f16_adder_flush_to_zero():
 def _run_random_add(EW: int, FW: int, name: str, subnormals: bool = True,
                     num_vectors: int = 10_000, seed: int = 42):
     adder = FpAdd(EW, FW, subnormals=subnormals)
-    sim = Simulator(adder.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(adder.to_ir(name, with_clock=False, with_reset=False))
     vectors = FpAddTestVectors(
         EW=EW, FW=FW, num_vectors=num_vectors, subnormals=subnormals, seed=seed,
     ).generate()
@@ -168,7 +168,7 @@ def _run_random_add_inline(EW: int, FW: int, name: str, subnormals: bool = True,
     run_vectors_on_simulator but with an explicit simulate-and-compare loop."""
     W = 1 + EW + FW
     adder = FpAdd(EW, FW, subnormals=subnormals)
-    sim = Simulator(adder.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(adder.to_ir(name, with_clock=False, with_reset=False))
     rng = np.random.default_rng(seed)
     failures = []
     for _ in range(num_vectors):
@@ -201,7 +201,7 @@ def test_f16_adder_random_ftz_inline():
 def _run_exhaustive_add(EW: int, FW: int, name: str, subnormals: bool = True):
     """Exhaustive test for small formats (all input pairs)."""
     adder = FpAdd(EW, FW, subnormals=subnormals)
-    sim = Simulator(adder.to_module(name, with_clock=False, with_reset=False))
+    sim = Simulator(adder.to_ir(name, with_clock=False, with_reset=False))
     vectors = FpAddTestVectorsExhaustive(
         EW=EW, FW=FW, subnormals=subnormals,
     ).generate()

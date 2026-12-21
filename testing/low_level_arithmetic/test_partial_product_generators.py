@@ -17,7 +17,7 @@ from spire.expr import reset_shared_cache
 def test_four_bit_product(generator, signed_a, signed_b):
     reset_shared_cache()
     dut = StageBasedMultiplierBasic(4, 4, signed_a=signed_a, signed_b=signed_b, ppg_cls=generator)
-    sim = Simulator(dut.to_netlist("multiply"))
+    sim = Simulator(dut.to_ir("multiply"))
     for a, b in product(range(16), repeat=2):
         sim.set("a", a).set("b", b).eval()
         x = a - 16 if signed_a and a >= 8 else a

@@ -10,8 +10,8 @@ import subprocess
 import pytest
 
 from spire import Component, IORecord, Input, Output, UInt
-from spire.design_db.lean.bridge import (LeanExportOptions, find_lake, interface_to_lean, lake_build, netlist_ports,
-                                         netlist_to_lean, registers, write_lean_project)
+from spire.design_db.lean.bridge import (LeanExportOptions, find_lake, interface_to_lean, lake_build, ir_ports,
+                                         ir_to_lean, registers, write_lean_project)
 from spire.expr import Register, fit_width
 
 WIDTHS = (3, 1, 8, 5)                                 # registers r0..r3, 17 state bits
@@ -29,14 +29,14 @@ class Regs(Component):
         self.io.y <<= fit_width(regs[0] + regs[1] + regs[2] + regs[3], UInt(8))   # every register is live
 
 
-def _translate(net, **kw) -> str:
-    return netlist_to_lean(net, options=LeanExportOptions(namespace="C", ports=netlist_ports(net), **kw))
+def _translate(ir, **kw) -> str:
+    return ir_to_lean(ir, options=LeanExportOptions(namespace="C", ports=ir_ports(ir), **kw))
 
 
 def test_off_by_default_and_on_adds_only_the_two_definitions():
-    net = Regs().to_netlist("regs", with_clock=True, with_reset=True)
-    plain, addressed = _translate(net), _translate(net, state_addressing=True)
-    assert plain == _translate(net, state_addressing=False)
+    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    plain, addressed = _translate(ir), _translate(ir, state_addressing=True)
+    assert plain == _translate(ir, state_addressing=False)
     assert "stateBits" not in plain and "def flipBit" not in plain
     assert f"def stateBits : Nat := {sum(WIDTHS)}" in addressed
     assert "  if k < 3 then { s with r0 := s.r0 ^^^ BitVec.twoPow 3 k }" in addressed
@@ -53,8 +53,8 @@ def test_combinational_translation_is_unaffected():
 
         def elaborate(self):
             self.io.y <<= self.io.a
-    net = Comb().to_netlist("comb")
-    assert _translate(net, state_addressing=True) == _translate(net)
+    ir = Comb().to_ir("comb")
+    assert _translate(ir, state_addressing=True) == _translate(ir)
 
 
 def test_structured_pre_translation_follows_the_slot_flag(tmp_path):
@@ -67,20 +67,20 @@ def test_structured_pre_translation_follows_the_slot_flag(tmp_path):
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import Register, UInt
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.design_db.lean.structured import IRComposite
 
 
 def build():
-    net = Netlist("t", with_clock=True, with_reset=True)
-    a = net.input(UInt(4), "a")
+    ir = SpireIR("t", with_clock=True, with_reset=True)
+    a = ir.input(UInt(4), "a")
     r = Register(UInt(4), init=0, name="r")
     r <<= IRComposite([a[k] ^ r[k] for k in range(4)])
-    y = net.output(UInt(4), "y")
+    y = ir.output(UInt(4), "y")
     y <<= r
-    return net
+    return ir
 ''')
-    ports = data_ports(netlist_ports(normalize(runpy.run_path(str(design))["build"]())), {"clk": "clk", "rst": "rst"})
+    ports = data_ports(ir_ports(normalize(runpy.run_path(str(design))["build"]())), {"clk": "clk", "rst": "rst"})
     plain = _materialize_any(design, tmp_path, ports)[2]._structured_lean
     addressed = _materialize_any(design, tmp_path, ports, state_addressing=True)[2]._structured_lean
     assert "stateBits" not in plain and "def stateBits : Nat := 4" in addressed
@@ -89,12 +89,12 @@ def build():
 @pytest.mark.lean
 def test_flipbit_inverts_exactly_the_addressed_bit(tmp_path):
     """`flipBit s k` on random states against a Python model of the layout (declaration order, LSB first)."""
-    net = Regs().to_netlist("regs", with_clock=True, with_reset=True)
-    names = [r.name for r in registers(net)]
+    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    names = [r.name for r in registers(ir)]
     assert names == [f"r{k}" for k in range(len(WIDTHS))]
-    ports = netlist_ports(net)
+    ports = ir_ports(ir)
     (tmp_path / "Interface.lean").write_text(interface_to_lean(ports))
-    (tmp_path / "C.lean").write_text(_translate(net, state_addressing=True))
+    (tmp_path / "C.lean").write_text(_translate(ir, state_addressing=True))
     write_lean_project(tmp_path, ["Interface", "C"])
     lake_build(tmp_path, "C")
     rng = random.Random(3)

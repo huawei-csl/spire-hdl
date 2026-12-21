@@ -4,15 +4,15 @@ from abc import ABC, abstractmethod
 from typing import Dict, Iterable, List, Optional, Union
 
 from spire.expr import Expr, Signal
-from spire.component import Netlist
+from spire.ir import SpireIR
 
 
 class SimulatorBase(ABC):
     """Shared public API for simulator-like backends."""
 
     @abstractmethod
-    def __init__(self, module: Netlist):
-        self.m = module
+    def __init__(self, ir: SpireIR):
+        self.m = ir
 
     @abstractmethod
     def set(self, ref: Union[str, Signal], value: int):

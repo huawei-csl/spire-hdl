@@ -125,10 +125,10 @@ canonical spec is generated at freeze and never changes:
 def Spec.Correct (eval : Inputs → Outputs) : Prop := ∀ i, eval i = GoldenCircuit.eval i
 ```
 
-`GoldenCircuit.eval` is the golden's netlist translated to Lean (captured at registration into
+`GoldenCircuit.eval` is the golden's IR translated to Lean (captured at registration into
 `golden_lean.json`). A candidate is admitted when its submitted proof of
 `implements : Spec.Correct D<hash>_Circuit.eval` checks, where `D<hash>_Circuit.lean` is generated from
-the candidate's netlist by the gate. **The package never writes a proof**; agents or humans do.
+the candidate's IR by the gate. **The package never writes a proof**; agents or humans do.
 
 Nicer, proven-equivalent formulations are added as **spec layers**, append-only:
 
@@ -163,7 +163,7 @@ statement, uses `sorry`, or a disallowed axiom), `SpecRejected` (a layer's `equi
 designs keep `lean/D<hash>_Circuit.lean`, `lean/D<hash>_Proof.lean`, `lean/axioms.json`, the build log,
 and `depends_on` (the proof's imports) in provenance. `lake` must be installed; its absence is an error,
 never a silent pass. Spire-native candidates only; translated: `+ - *` in any signedness mix, bitwise,
-shifts, comparisons, mux, concat, slice, resize, and registers — a clocked netlist becomes a Mealy
+shifts, comparisons, mux, concat, slice, resize, and registers — a clocked design becomes a Mealy
 `Machine` and the spec becomes trace equivalence, proven by a simulation relation (see
 `README_lean_gate.md`). `bv_decide` is allowed anywhere in a proof, including on the whole design.
 
@@ -293,13 +293,13 @@ An incorrect candidate raises `VerificationFailed` and leaves no admitted design
 candidate with incompatible ports is rejected before admission. Re-inserting a structurally
 identical design returns `deduped=True`.
 
-Spire-native producers can pass a `Component` or `Netlist` directly:
+Spire-native producers can pass a `Component` or `SpireIR` directly:
 
 ```python
 insert_design(key, MyOtherAdder(), source="spire")
 ```
 
-Python design files are also accepted when they define `build() -> Component/Netlist`; the gate
+Python design files are also accepted when they define `build() -> Component/SpireIR`; the gate
 elaborates them and stores both the canonical Verilog and the Python source provenance.
 
 ### Seed the baseline
@@ -363,14 +363,14 @@ with build_context(variant="model", verify=True):
 | `db=...` | as above | `register_slot(model)` — slot created on first use |
 | `verify=True` | as above | register, `ensure_verification`, `insert_design(impl)`; FAIL raises, writes nothing |
 
-`to_netlist()`, the emitters and `Simulator` are unchanged: they lower and run whatever was built. A class that
+`to_ir()`, the emitters and `Simulator` are unchanged: they lower and run whatever was built. A class that
 defines `model()` must call `build()`; a plain `Component` (whose `build()` is `elaborate()`) is unaffected.
 `VerifiedComponent` mixes into an existing component: `class Fast(Existing, VerifiedComponent)`.
 
 **What the DB does, in `spire.design_db.build.admit()`.** The instance holds one graph; the other comes from
 re-constructing the class with the same arguments under the flipped variant (no DB there, so no recursion) — the
 constructor arguments must therefore be plain configuration, not live signals. `register_slot(model)` keys the slot by
-the model's netlist and ports. With `verify`, `ensure_verification` settles the oracle where the DB itself refuses to
+the model's IR and ports. With `verify`, `ensure_verification` settles the oracle where the DB itself refuses to
 choose: a combinational slot keeps the CEC default; `lean_proof()` defined on the class selects the Lean tier (fresh
 slot or CEC default; a slot frozen with another method raises); `tier="sim"` freezes the auto simulation harness on a
 sequential slot; otherwise a sequential slot raises `SlotUnverified` with the `set-verification` hint. Then
@@ -610,7 +610,7 @@ leave no admitted implementation behind.
 | 0 | CEC against `golden.v` using yosys and `yosys-abc cec` | combinational only | implemented |
 | 1 | Auto simulation harness: corners plus seeded random stimulus (exhaustive for tiny input spaces), golden-simulated outputs, frozen `tb.sv` and `vectors.dat` | sequential, or combinational by choice | implemented |
 | 2 | Authored Python stimulus generator: `generate(ports, n_vectors, seed)` | protocol-heavy sequential designs | implemented |
-| 3 | Lean proof: candidate netlist → Lean model, kernel-checked `implements : Spec.Correct D<hash>_Circuit.eval` (`.machine`, trace equivalence, for clocked designs); `Spec.Correct` = equivalence to the golden; proven-equivalent spec layers via `add-spec`; proofs may import admitted designs (delta proofs) | combinational and sequential, spire-native candidates | implemented (see *Lean tier* above) |
+| 3 | Lean proof: candidate IR → Lean model, kernel-checked `implements : Spec.Correct D<hash>_Circuit.eval` (`.machine`, trace equivalence, for clocked designs); `Spec.Correct` = equivalence to the golden; proven-equivalent spec layers via `add-spec`; proofs may import admitted designs (delta proofs) | combinational and sequential, spire-native candidates | implemented (see *Lean tier* above) |
 
 ### CEC
 
@@ -710,10 +710,10 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | Symbol | Purpose |
 |---|---|
 | `@from_design_db(objective=, metric=, pin=, fill=, name=, db=)` | Register, select, and splice. Misses use the original logic. |
-| `register_slot(module_or_component, db=None, *, name=None, params=None) -> spec_key` | Register a slot idempotently. `params`: slot parameters, part of the key. |
+| `register_slot(ir_or_component, db=None, *, name=None, params=None) -> spec_key` | Register a slot idempotently. `params`: slot parameters, part of the key. |
 | `VerifiedComponent` — `model()`, `lean_proof()`, `slot_name`, `build()` | Class-level slot: `model()` is the golden, `elaborate()` the design; `build()` constructs one graph per instance. |
 | `build_context(variant="impl"\|"model", *, db=, verify=, tier=, source=, budget_s=, workspace=)` / `BuildPolicy` | Scoped policy for `build()`; nested constructions inherit it. |
-| `admit(model_net, impl_net, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
+| `admit(model_ir, impl_ir, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
 | `ensure_verification(spec_key, *, lean=False, tier=None, db=None) -> method` | Freeze an oracle where the slot has none and the caller chose (`lean`, or `tier="sim"`); returns the method. |
 | `insert_design(spec_key, design, *, source, db=None, budget_s=None, python_copy=None, provenance=None, proof=None)` | Verify, dedup, stamp metrics, record provenance, and admit atomically. `proof`: Lean tier. |
 | `check_design(spec_key, design=None, *, design_id=None, db=None, budget_s=None, proof=None, workdir=None)` | Advisory verification of a candidate or admitted design. For Lean, `workdir` keeps the project and `design_id` selects the stored proof. |
@@ -737,7 +737,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `freeze_sim_contract(folder, *, author=None, sim_budget_s=600, dry_run=False, db=None)` | Register and freeze a contract slot judged by the folder's own testbench and python checks, the simulation arm (`set-verification --testbench --from`; `README_lean_gate.md`, "Contract slots"). |
 | `freeze_lean_contract(folder, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Register and freeze a contract slot from a benchmark folder: its `Spec.lean`, its starting point as the golden, its `GoldenCircuitProof.lean` checked at freeze and on `verify --golden` (`set-verification --lean --from`; `README_lean_gate.md`, "Contract slots"). |
 | `add_spec(spec_key, name, spec_lean, proof_lean, *, author=None, lake_budget_s=600, dry_run=False, keep_dir=None, db=None)` | Admit a spec layer with its `equiv` proof (`add-spec`). |
-| `run_lean_gate(spec_key, netlist, proof, workdir, *, hash10, budget_s, db=None)` | Check a translated candidate or the frozen golden against the slot’s specification. |
+| `run_lean_gate(spec_key, ir, proof, workdir, *, hash10, budget_s, db=None)` | Check a translated candidate or the frozen golden against the slot’s specification. |
 | `detect_class(module)` | Return `"combinational"` or `"sequential"`. |
 | Exceptions | `VerificationFailed`, `CECTimeout`, `SimTimeout`, `CECInapplicable`, `SlotUnverified`, `VerificationError`, `DesignDBError`; Lean tier: `ProofFailed`, `ProofRejected` (both `VerificationFailed`), `SpecRejected` (`VerificationError`). |
 
@@ -797,7 +797,7 @@ design without running a proof check. Neither command re-admits the design.
 
 `insert` and `verify` accept `.py`, `.v`, and `.sv` inputs (Lean-gated slots: `.py` only, and `insert`
 needs `--proof`). A `.py` design file must define
-`build() -> Component/Netlist`; the gate elaborates it and stores the generated Verilog as
+`build() -> Component/SpireIR`; the gate elaborates it and stores the generated Verilog as
 `design.v`, which is the DB's canonical intermediate representation. Project-local Python imports
 are vendored under the design's `source/` directory and listed in provenance. External Verilog
 inserts remain supported; they simply carry no Python source.
@@ -833,7 +833,7 @@ Most operations exist on both sides; the gaps are deliberate:
 | `spire db verify --proof / --workspace` | `check_design(proof=, workdir=)` | |
 | `spire db insert --proof` | `insert_design(proof=)` | |
 | `spire db set-verification --cec` | — | CLI-only; combinational slots already get CEC by default at registration. |
-| — | `register_slot()` / `@from_design_db` | Registration needs a live `Component`/`Netlist`, so it is Python-only (exception: `set-verification --lean --from` registers a benchmark folder's starting point). |
+| — | `register_slot()` / `@from_design_db` | Registration needs a live `Component`/`SpireIR`, so it is Python-only (exception: `set-verification --lean --from` registers a benchmark folder's starting point). |
 | — | `pick_design()` + combinators | Selection is Python-only; from the shell, parse `show` JSON. |
 | — | `selection_overrides()` | `$SPIREHDL_DB_PINS` is its shell / cross-process form. |
 

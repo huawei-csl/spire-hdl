@@ -12,13 +12,13 @@ from spire.composite.record import CompositeRecord
 from spire.control_structures import else_, fresh_condition_scope, if_
 from spire.expr import Bool, SInt, UInt, cat, reset_shared_cache
 from spire.interfaces.stream import Stream
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 Q8_8 = FixedPointType(width_total=16, width_frac=8, signed=True)
 
 
-def _sim(m: Netlist) -> Simulator:
+def _sim(m: SpireIR) -> Simulator:
     sim = Simulator(m)
     sim.reset(True)
     sim.deassert_reset()
@@ -31,7 +31,7 @@ def _sim(m: Netlist) -> Simulator:
 
 def test_default_is_one_cycle():
     reset_shared_cache()
-    m = Netlist("pipe1", with_clock=True)
+    m = SpireIR("pipe1", with_clock=True)
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
     y <<= pipeline(x)
@@ -51,7 +51,7 @@ def test_default_is_one_cycle():
 
 def test_multiple_cycles_chain():
     reset_shared_cache()
-    m = Netlist("pipe3", with_clock=True)
+    m = SpireIR("pipe3", with_clock=True)
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
     y <<= pipeline(x, 3)
@@ -71,7 +71,7 @@ def test_multiple_cycles_chain():
 
 def test_cycles_zero_is_identity():
     reset_shared_cache()
-    m = Netlist("pipe0", with_clock=True)
+    m = SpireIR("pipe0", with_clock=True)
     x = m.input(UInt(8), "x")
     assert pipeline(x, 0) is x
     assert "reg" not in m.to_verilog().split("// Registers")[1].split("//")[0]
@@ -79,7 +79,7 @@ def test_cycles_zero_is_identity():
 
 def test_expression_input_is_registered():
     reset_shared_cache()
-    m = Netlist("pipe_expr", with_clock=True)
+    m = SpireIR("pipe_expr", with_clock=True)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
@@ -98,7 +98,7 @@ def test_expression_input_is_registered():
 
 def test_signed_type_is_preserved():
     reset_shared_cache()
-    m = Netlist("pipe_signed", with_clock=True)
+    m = SpireIR("pipe_signed", with_clock=True)
     a = m.input(SInt(8), "a")
     y = m.output(SInt(8), "y")
     d = pipeline(a, 2)
@@ -116,7 +116,7 @@ def test_signed_type_is_preserved():
 
 def test_init_resets_every_stage():
     reset_shared_cache()
-    m = Netlist("pipe_init", with_clock=True, with_reset=True)
+    m = SpireIR("pipe_init", with_clock=True, with_reset=True)
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
     y <<= pipeline(x, 2, init=9)
@@ -136,7 +136,7 @@ def test_init_resets_every_stage():
 
 def test_enable_holds_the_line():
     reset_shared_cache()
-    m = Netlist("pipe_en", with_clock=True)
+    m = SpireIR("pipe_en", with_clock=True)
     x = m.input(UInt(8), "x")
     en = m.input(Bool(), "en")
     y = m.output(UInt(8), "y")
@@ -174,7 +174,7 @@ def test_enable_does_not_open_an_else_branch():
 
 def test_enable_preserves_the_callers_pending_if():
     reset_shared_cache()
-    m = Netlist("pipe_branch", with_clock=True)
+    m = SpireIR("pipe_branch", with_clock=True)
     select = m.input(Bool(), "sel")
     en = m.input(Bool(), "en")
     x = m.input(UInt(4), "x")
@@ -197,7 +197,7 @@ def test_enable_preserves_the_callers_pending_if():
 
 def test_name_overrides_the_inferred_base():
     reset_shared_cache()
-    m = Netlist("pipe_name", with_clock=True)
+    m = SpireIR("pipe_name", with_clock=True)
     x = m.input(UInt(4), "x")
     y = m.output(UInt(4), "y")
     y <<= pipeline(x, 2, name="stage")
@@ -229,7 +229,7 @@ def test_array_pipeline_keeps_structure_and_delays():
             assert vec_d[0] is not self.io.a  # a fresh view, not the input
             self.io.y <<= cat(vec_d[0], vec_d[1])
 
-    m = Dut().to_netlist("arr", with_clock=True)
+    m = Dut().to_ir("arr", with_clock=True)
     text = m.to_verilog()
     assert "reg [15:0] vec_d1;" in text  # one packed register per stage
     assert "reg [15:0] vec_d2;" in text
@@ -267,7 +267,7 @@ def test_record_pipeline_preserves_the_field_layout():
             assert pkt_d.data is not pkt.data    # fresh leaves
             self.io.y <<= cat(pkt_d.data, pkt_d.flag)
 
-    m = Dut().to_netlist("rec", with_clock=True)
+    m = Dut().to_ir("rec", with_clock=True)
     text = m.to_verilog()
     assert "reg [8:0] pkt_d1;" in text
     assert "wire  pkt_d1_flag;" in text and "wire [7:0] pkt_d1_data;" in text
@@ -298,7 +298,7 @@ def test_interface_pipeline_keeps_class_and_methods():
             assert st_d.fire().typ.width == 1  # interface behaviour still available
             self.io.y <<= st_d.data
 
-    sim = _sim(Dut().to_netlist("iface", with_clock=True))
+    sim = _sim(Dut().to_ir("iface", with_clock=True))
     sim.set("d", 0x77)
     sim.step()
     sim.eval()
@@ -319,7 +319,7 @@ def test_fixed_point_pipeline_round_trips_value():
             assert isinstance(fp_d, FixedPoint) and fp_d.typ == Q8_8
             self.io.y <<= fp_d.bits
 
-    m = Dut().to_netlist("fp", with_clock=True)
+    m = Dut().to_ir("fp", with_clock=True)
     text = m.to_verilog()
     assert "reg signed [15:0] fp_d1;" in text  # one leaf: the reg keeps its type
     assert "wire signed [15:0] fp_d2_q;" in text  # single-leaf view is <stage>_q
@@ -347,7 +347,7 @@ def test_nested_composite_leaf_names_follow_the_path():
                 "nest_d1_0_0", "nest_d1_0_1", "nest_d1_1_0", "nest_d1_1_1"]
             self.io.y <<= nest_d.to_bits()
 
-    sim = _sim(Dut().to_netlist("nest", with_clock=True))
+    sim = _sim(Dut().to_ir("nest", with_clock=True))
     sim.set("a", 1)
     sim.set("b", 2)
     sim.step()
@@ -401,7 +401,7 @@ def test_composite_register_is_delayed_as_its_value_type():
             assert acc_d.typ == Q8_8
             self.io.y <<= acc_d.bits
 
-    m = Dut().to_netlist("creg", with_clock=True, with_reset=True)
+    m = Dut().to_ir("creg", with_clock=True, with_reset=True)
     text = m.to_verilog()
     assert "reg signed [15:0] acc_d1;" in text  # stages named after the register
     assert "wire signed [15:0] acc_d2_q;" in text

@@ -20,7 +20,7 @@ from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import (
 )
 from spire.helpers import get_yosys_metrics
 from spire.expr import Expr, UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 
@@ -112,7 +112,7 @@ def inner_product(
 
 @dataclass
 class MatmulAccumulateCore:
-    module: Netlist
+    ir: SpireIR
     A: Array
     B: Array
     C: Array
@@ -130,7 +130,7 @@ def build_matmul_accumulate_core(
     if dim <= 0 or dim & (dim - 1) != 0:
         raise ValueError("Matrix dimension must be a power of two")
 
-    m = Netlist("matmul_accumulate_core")
+    m = SpireIR("matmul_accumulate_core")
 
     # not for now, but in the future we would like a module, e.g. with IOs. But to convert to a module we need basic hdl types (signals with kind input and output)
     # maybe have an inner componenet with arrays as input and output (need input output kind for composite hdl type?), 
@@ -170,7 +170,7 @@ def build_matmul_accumulate_core(
         rows.append(Array(row))
     Y = Array(rows)
 
-    return MatmulAccumulateCore(module=m, A=A, B=B, C=C, Y=Y)
+    return MatmulAccumulateCore(ir=m, A=A, B=B, C=C, Y=Y)
 
 
 def test_mmac_core_basic_simulation():
@@ -194,7 +194,7 @@ def test_mmac_core_basic_simulation():
 
     print(f"Output matrix Y has shape: ({dim}, {dim}) with element width {core.Y[0,0].typ.width} bits")
 
-    sim = Simulator(core.module)
+    sim = Simulator(core.ir)
 
     rng = np.random.default_rng(seed=42)
     a_vals = rng.integers(0, 2**a_width, size=(dim, dim), dtype=int)
@@ -219,7 +219,7 @@ def test_mmac_core_basic_simulation():
     print("Matmul accumulate simulation passed. Y=\n", y_hw)
 
     # get yosys transistor count
-    yosys_metrics = get_yosys_metrics(core.module)
+    yosys_metrics = get_yosys_metrics(core.ir)
     print(f"Yosys metrics: {yosys_metrics}")
 
 

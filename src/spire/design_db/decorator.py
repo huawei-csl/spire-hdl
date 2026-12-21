@@ -102,8 +102,8 @@ def from_design_db(_fn: Optional[Callable[..., Any]] = None, *,
             from spire.optimize.optimize import _build_component, _instantiate_from_cache
 
             comp, output_names = _build_component(fn, logic_args, other_args)
-            module = comp.to_netlist(_keys.CANONICAL_TOP)
-            key = register_slot(module, db=db, name=name or fn.__qualname__)
+            ir = comp.to_ir(_keys.CANONICAL_TOP)
+            key = register_slot(ir, db=db, name=name or fn.__qualname__)
             d = DesignDB.open(db)
             _capture_source(d, key, fn)
 

@@ -11,7 +11,7 @@ import pytest
 
 from spire.optimize.fsm._emit import restore_encoding
 from spire.expr import Bool, UInt, mux
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.state import (
     Encoding, State, optimized_encoding, state,
 )
@@ -31,7 +31,7 @@ def test_optimized_encoding_picks_minimum_under_synthetic_cost():
     """Custom cost_fn returns 0 for the target assignment, 1 otherwise.
     With strategy=exhaustive, the wrapper must find and apply that target.
     """
-    m = Netlist("alu_op", with_clock=False, with_reset=False)
+    m = SpireIR("alu_op", with_clock=False, with_reset=False)
     op = m.input(Op.typ, "op")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
@@ -42,7 +42,7 @@ def test_optimized_encoding_picks_minimum_under_synthetic_cost():
     def cost_fn(assignment):
         return 0.0 if assignment == target else 1.0
 
-    with optimized_encoding(Op, module=m, search="exhaustive", cost_fn=cost_fn):
+    with optimized_encoding(Op, ir=m, search="exhaustive", cost_fn=cost_fn):
         # Body that *references* Op Consts so the walker confirms work needs doing.
         y <<= mux(op == Op.ADD, a + b,
               mux(op == Op.SUB, a - b,
@@ -55,7 +55,7 @@ def test_optimized_encoding_picks_minimum_under_synthetic_cost():
 def test_no_state_const_use_is_noop():
     """If the user's with-block doesn't reference the State class, the wrapper
     should detect that and skip the search entirely (leaving the encoding alone)."""
-    m = Netlist("noop", with_clock=False, with_reset=False)
+    m = SpireIR("noop", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")
@@ -67,7 +67,7 @@ def test_no_state_const_use_is_noop():
         return 0.0
 
     before = dict(Op._values)
-    with optimized_encoding(Op, module=m, search="exhaustive", cost_fn=cost_fn):
+    with optimized_encoding(Op, ir=m, search="exhaustive", cost_fn=cost_fn):
         y <<= a + b                 # no reference to Op
     # No search performed; Op untouched.
     assert called["n"] == 0
@@ -76,7 +76,7 @@ def test_no_state_const_use_is_noop():
 
 def test_predefined_strategy():
     """With strategy=predefined, only BINARY and GRAY are tried."""
-    m = Netlist("t", with_clock=False, with_reset=False)
+    m = SpireIR("t", with_clock=False, with_reset=False)
     op = m.input(Op.typ, "op")
     a = m.input(UInt(8), "a")
     y = m.output(UInt(8), "y")
@@ -86,7 +86,7 @@ def test_predefined_strategy():
     def cost_fn(assignment):
         return 0.0 if assignment == gray else 5.0
 
-    with optimized_encoding(Op, module=m, search="predefined", cost_fn=cost_fn):
+    with optimized_encoding(Op, ir=m, search="predefined", cost_fn=cost_fn):
         y <<= mux(op == Op.ADD, a,
               mux(op == Op.SUB, a,
               mux(op == Op.AND, a, a)))

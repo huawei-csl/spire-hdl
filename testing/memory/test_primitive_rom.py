@@ -42,7 +42,7 @@ def _build_rom(init, *, depth, width, registered=False, name="rom"):
             self.io.dout <<= rom.io.read_data
 
     reset_shared_cache()
-    return Top().to_module(name="rom_top", with_clock=True, with_reset=True)
+    return Top().to_ir(name="rom_top", with_clock=True, with_reset=True)
 
 
 # ---------------------------------------------------------------------------
@@ -168,7 +168,7 @@ def test_composite_rom():
             self.io.dout_valid <<= out.valid
 
     reset_shared_cache()
-    m = Top().to_module(name="aggrom", with_clock=True, with_reset=True)
+    m = Top().to_ir(name="aggrom", with_clock=True, with_reset=True)
     assert "reg [8:0] brom[0:3];" in m.to_verilog()
     sim = Simulator(m)
     sim.deassert_reset()

@@ -14,7 +14,6 @@ from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_lib imp
 from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding, EncodingModel, TestVectors
 from spire.helpers import refactor_module_to_aig, run_vectors_on_simulator, sim_and_switch_count
 from spire.expr import Op2
-from spire.component import Netlist
 from spire.simulator import Simulator
 from spire.verilog_testbench import TestbenchGenSimulator, write_vector_data_file
 from spire.arithmetic.int_arithmetic_config import AdderConfig, MultiplierConfig
@@ -159,12 +158,12 @@ def test_mmac_core_vector_simulation():
 
     core = build_matmul_accumulate(cfg=core_cfg, signed_io_type=signed_io_type)
 
-    core.module = refactor_module_to_aig(core.module)
+    core.ir = refactor_module_to_aig(core.ir)
 
     # vectors = _build_vectors(core, num_vectors=5)
     vectors = _build_vectors_encoding(core, encoding=encoding, num_vectors=50)
 
-    sim = Simulator(core.module)
+    sim = Simulator(core.ir)
     run_vectors_on_simulator(
         sim,
         vectors,
@@ -173,7 +172,7 @@ def test_mmac_core_vector_simulation():
         test_name="Spire Simulation, MMAC vectors",
     )
 
-    sim_tb = TestbenchGenSimulator(core.module)
+    sim_tb = TestbenchGenSimulator(core.ir)
 
     run_vectors_on_simulator(
         sim_tb, vectors, decoder=None, print_on_pass=False, test_name="TbGen Simulation"
@@ -189,10 +188,10 @@ def test_mmac_core_vector_simulation():
                                          data_file="mmac_core_vectors.dat")
 
     # also save verilog file
-    core.module.to_verilog_file(_os.path.join(_out, "mmac_core.v"))
+    core.ir.to_verilog_file(_os.path.join(_out, "mmac_core.v"))
 
     # swact simulation -------------------------------
-    switches = sim_and_switch_count(core.module, vectors)
+    switches = sim_and_switch_count(core.ir, vectors)
     print(f"Average AND switches: {switches}")
 
 

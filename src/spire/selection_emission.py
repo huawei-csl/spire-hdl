@@ -380,9 +380,9 @@ def _rewrite_outermost_cascade(e: Expr, mode: str, signal_name: str) -> Expr:
 # emission pass: whole-design auto-detection (opt-in)
 # ---------------------------------------------------------------------------
 
-def apply_selection_emission(module,
+def apply_selection_emission(ir,
                              cfg: SelectionEmissionConfig = DEFAULT_CONFIG) -> int:
-    """Auto-detect and rewrite selection cascades across a netlist per the
+    """Auto-detect and rewrite selection cascades across the IR per the
     config thresholds (``choose_mode``). Returns the number of cascades
     rewritten. Scope-level requests (``selection_topology`` regions/decorators) are
     eager and independent of this pass."""
@@ -437,7 +437,7 @@ def apply_selection_emission(module,
                     e._driver = nd
         return e
 
-    for s in module._signals:
+    for s in ir._signals:
         drv = getattr(s, "_driver", None)
         if not isinstance(drv, Expr):
             continue

@@ -2,7 +2,7 @@
 import pytest
 
 from spire.expr import Bool, Register, Signal, UInt, mux, reset_shared_cache
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.primitives import MemoryPrimitive
 from spire.simulator import Simulator
 
@@ -10,7 +10,7 @@ from spire.simulator import Simulator
 def _mem_through_reg():
     """Write data flows through a register: the memory must sample the register's PRE-edge value."""
     reset_shared_cache()
-    m = Netlist("mem_pre_edge", with_clock=True, with_reset=True)
+    m = SpireIR("mem_pre_edge", with_clock=True, with_reset=True)
     d = m.input(UInt(8), "d")
     q = m.output(UInt(8), "q")
     r = m.reg(UInt(8), "r", init=0)
@@ -37,7 +37,7 @@ def test_memory_write_samples_pre_edge_register():
 
 def test_reset_deassert_invalidates_combinational_caches():
     reset_shared_cache()
-    m = Netlist("rst_comb", with_clock=True, with_reset=True)
+    m = SpireIR("rst_comb", with_clock=True, with_reset=True)
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     y = m.output(UInt(4), "y")
@@ -58,7 +58,7 @@ def test_reset_deassert_invalidates_combinational_caches():
 
 def test_watch_sees_post_edge_state():
     reset_shared_cache()
-    m = Netlist("watch_epoch", with_clock=True, with_reset=True)
+    m = SpireIR("watch_epoch", with_clock=True, with_reset=True)
     d = m.input(UInt(4), "d")
     q = m.output(UInt(5), "q")
     r = m.reg(UInt(4), "r", init=0)
@@ -78,7 +78,7 @@ def test_watch_sees_post_edge_state():
 
 def test_watch_wire_outside_evaluated_cone():
     reset_shared_cache()
-    m = Netlist("watch_side", with_clock=True, with_reset=True)
+    m = SpireIR("watch_side", with_clock=True, with_reset=True)
     a = m.input(UInt(4), "a")
     y = m.output(UInt(4), "y")
     y <<= a
@@ -95,7 +95,7 @@ def test_watch_wire_outside_evaluated_cone():
 
 def test_peek_next_respects_asserted_reset():
     reset_shared_cache()
-    m = Netlist("peek_rst", with_clock=True, with_reset=True)
+    m = SpireIR("peek_rst", with_clock=True, with_reset=True)
     d = m.input(UInt(4), "d")
     y = m.output(UInt(4), "y")
     r = m.reg(UInt(4), "r", init=5)
@@ -118,7 +118,7 @@ def test_memory_signal_in_get_points_to_get_mem():
 
 def test_huge_variable_shift_is_zero():
     reset_shared_cache()
-    m = Netlist("shift_huge", with_clock=False, with_reset=False)
+    m = SpireIR("shift_huge", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     n = m.input(UInt(32), "n")
     y = m.output(UInt(8), "y")

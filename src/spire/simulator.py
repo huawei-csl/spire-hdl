@@ -1,6 +1,7 @@
 import random
 
-from spire.component import Component, Netlist
+from spire.component import Component
+from spire.ir import SpireIR
 from spire.expr import *
 from spire.expr import Signal, Expr, Const, Op1, Op2, Ternary, Concat, Slice, Resize, WIRE_LIKE_KINDS
 from spire.memory import _MemoryArray, _ArrayIndex
@@ -134,7 +135,7 @@ class _SimExprEval(ExprVisitor[int]):
 
 class Simulator(SimulatorBase):
     """
-    Cycle-accurate simulator for a single Netlist.
+    Cycle-accurate simulator for a single SpireIR.
     - step(): one rising edge of clk (if module has clock)
     - set(): set an input or (optionally) force a reg
     - get(): read any signal (inputs, wires, outputs, regs)
@@ -145,11 +146,11 @@ class Simulator(SimulatorBase):
     them alone, and while reset is held they keep loading their next-state value, like the flop.
     """
 
-    def __init__(self, module: "Netlist | Component", *, seed: int = 0):
-        # Accept a Component directly and lower it to its netlist IR (a Netlist is used as-is).
-        if isinstance(module, Component):
-            module = module.to_netlist()
-        self.m = module
+    def __init__(self, ir: "SpireIR | Component", *, seed: int = 0):
+        # Accept a Component directly and lower it to Spire IR (a SpireIR object is used as-is).
+        if isinstance(ir, Component):
+            ir = ir.to_ir()
+        self.m = ir
         # A _MemoryArray and its port wires are constructed standalone. Collecting signals pulls them in via the
         # design graph (the walker traverses `read_data._memory_parent` back-edges and the store's port-children).
         # Registered reads are ordinary capture Registers in the primitive — no store-owned regs to special-case.

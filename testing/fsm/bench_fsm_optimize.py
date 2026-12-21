@@ -30,7 +30,7 @@ from spire.helpers import get_yosys_metrics
 from spire.optimize.fsm._emit import restore_encoding
 from spire.expr import Bool, UInt, mux
 from spire.control_structures import case_, default, else_, if_, switch_
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.state import (
     Encoding, State, optimized_encoding, optimized_fsm, state,
 )
@@ -54,7 +54,7 @@ def _reset_seq() -> None:
 
 
 def _build_seq(name: str):
-    m = Netlist(name, with_clock=True, with_reset=False)
+    m = SpireIR(name, with_clock=True, with_reset=False)
     x   = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Seq.typ, "state_reg", init=Seq.S0)
@@ -113,7 +113,7 @@ def bench_seq_baseline() -> dict:
 def bench_seq_encoding_only() -> dict:
     _reset_seq()
     m, x, out, reg = _build_seq("seq_enc")
-    with optimized_encoding(Seq, module=m, objective="cells", search="swap"):
+    with optimized_encoding(Seq, ir=m, objective="cells", search="swap"):
         _seq_body(reg, out, x)
     return _seq_stats(m)
 
@@ -121,7 +121,7 @@ def bench_seq_encoding_only() -> dict:
 def bench_seq_fsm_only() -> dict:
     _reset_seq()
     m, x, out, reg = _build_seq("seq_fsm")
-    with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+    with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
         _seq_body(reg, out, x)
     return _seq_stats(m)
 
@@ -129,8 +129,8 @@ def bench_seq_fsm_only() -> dict:
 def bench_seq_both() -> dict:
     _reset_seq()
     m, x, out, reg = _build_seq("seq_both")
-    with optimized_encoding(Seq, module=m, objective="cells", search="swap"):
-        with optimized_fsm(reg, module=m, minimize=True, outputs=[out]):
+    with optimized_encoding(Seq, ir=m, objective="cells", search="swap"):
+        with optimized_fsm(reg, ir=m, minimize=True, outputs=[out]):
             _seq_body(reg, out, x)
     return _seq_stats(m)
 
@@ -158,7 +158,7 @@ def _reset_op() -> None:
 
 
 def _build_decoder(name: str):
-    m = Netlist(name, with_clock=False, with_reset=False)
+    m = SpireIR(name, with_clock=False, with_reset=False)
     op_in = m.input(Op.typ, "op")
     mem   = m.output(Bool(), "mem_en")      # LOAD | STORE
     we    = m.output(Bool(), "we")          # STORE
@@ -191,7 +191,7 @@ def bench_alu_baseline() -> dict:
 def bench_alu_encoding() -> dict:
     _reset_op()
     m, op_in, mem, we, alu, arith, br = _build_decoder("decode_enc")
-    with optimized_encoding(Op, module=m, objective="cells", search="swap"):
+    with optimized_encoding(Op, ir=m, objective="cells", search="swap"):
         _decoder_body(op_in, mem, we, alu, arith, br)
     return _decoder_stats(m)
 

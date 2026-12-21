@@ -78,7 +78,7 @@ CANDIDATES: Dict[str, Callable[[], MatmulAccumulateComponent]] = {
 
 
 
-def add_depth(net) -> int:
+def add_depth(ir) -> int:
     memo = {}
     def depth(e):
         if e is None: return 0
@@ -87,14 +87,14 @@ def add_depth(net) -> int:
         d = child + (1 if isinstance(e, Op2) and e.op == '+' else 0)
         memo[id(e)] = d
         return d
-    return max(depth(p) for p in net._ports if p.kind == 'output')
+    return max(depth(p) for p in ir._ports if p.kind == 'output')
 
 
 def run_sim(core, vectors: int = 10000, seed: int = 17) -> int:
     """Simulate `vectors` random full-range cases against C + A*B; raises on the first mismatch."""
     d = core.cfg.dims
-    net = core.to_netlist('sim')
-    sim = Simulator(net); rng = random.Random(seed)
+    ir = core.to_ir('sim')
+    sim = Simulator(ir); rng = random.Random(seed)
     cmin, cmax = -(1 << (CFG.widths.c_width - 1)), (1 << (CFG.widths.c_width - 1)) - 1
     for _ in range(vectors):
         A = [[rng.randint(-128, 127) for _ in range(d.dim_k)] for _ in range(d.dim_m)]

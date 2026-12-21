@@ -9,7 +9,7 @@ import sys
 DESIGN = '''
 from spire import Component, IORecord, Input, Output, UInt
 from spire.expr import Register, fit_width
-from spire.design_db.lean.bridge import LeanExportOptions, netlist_ports, netlist_to_lean
+from spire.design_db.lean.bridge import LeanExportOptions, ir_ports, ir_to_lean
 
 
 class Shared(Component):
@@ -26,8 +26,8 @@ class Shared(Component):
         self.io.y <<= regs[0]
 
 
-net = Shared().to_netlist("shared", with_clock=True, with_reset=True)
-print(netlist_to_lean(net, options=LeanExportOptions(namespace="C", ports=netlist_ports(net))), end="")
+ir = Shared().to_ir("shared", with_clock=True, with_reset=True)
+print(ir_to_lean(ir, options=LeanExportOptions(namespace="C", ports=ir_ports(ir))), end="")
 '''
 
 

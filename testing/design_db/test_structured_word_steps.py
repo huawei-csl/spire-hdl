@@ -10,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, netlist_ports,
-                                         netlist_to_lean, write_lean_project)
+from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
+                                         ir_to_lean, write_lean_project)
 from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail, zip_with
 from spire.expr import Const, SInt, UInt, fit_width
-from spire.ir import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 HERE = Path(__file__).resolve().parent
@@ -24,17 +24,17 @@ from test_lean_bridge import _lean_eval  # noqa: E402
 pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 
 
-def _check_lean(tmp_path, net, module, inputs, outputs, vectors):
-    """Simulate `net` on `vectors`, compare with the Lean model's `eval`, return the simulated outputs as unsigned bit
+def _check_lean(tmp_path, ir, module, inputs, outputs, vectors):
+    """Simulate `ir` on `vectors`, compare with the Lean model's `eval`, return the simulated outputs as unsigned bit
     patterns (Lean reports `toNat`)."""
-    ports = netlist_ports(net)
-    text = netlist_to_lean(net, options=LeanExportOptions(namespace=module, ports=ports))
+    ports = ir_ports(ir)
+    text = ir_to_lean(ir, options=LeanExportOptions(namespace=module, ports=ports))
     (tmp_path / "Interface.lean").write_text(interface_to_lean(ports))
     (tmp_path / f"{module}.lean").write_text(text)
     write_lean_project(tmp_path, ["Interface", module])
     lake_build(tmp_path, module)
     width = {p["name"]: p["width"] for p in ports}
-    sim, got = Simulator(net), []
+    sim, got = Simulator(ir), []
     for vec in vectors:
         for n, v in vec.items():
             sim.set(n, v)
@@ -51,30 +51,30 @@ def _mac_step(t, minus=False):
     return step
 
 
-def _pairs(net, w=8, signed=False, K=2):
+def _pairs(ir, w=8, signed=False, K=2):
     t = SInt if signed else UInt
-    return IRComposite([[net.input(t(w), f"a{l}"), net.input(t(w), f"b{l}")] for l in range(K)])
+    return IRComposite([[ir.input(t(w), f"a{l}"), ir.input(t(w), f"b{l}")] for l in range(K)])
 
 
 def test_dot_product_fold(tmp_path):
     K = 4
-    net = Netlist("dot", with_clock=False, with_reset=False)
-    dot = Fold(_mac_step(UInt(18)), IRComposite([Const(0, UInt(18))]), _pairs(net, K=K))
-    s = net.output(UInt(18), "s")
+    ir = SpireIR("dot", with_clock=False, with_reset=False)
+    dot = Fold(_mac_step(UInt(18)), IRComposite([Const(0, UInt(18))]), _pairs(ir, K=K))
+    s = ir.output(UInt(18), "s")
     s <<= dot[0]
     rng = random.Random(1)
     vectors = [{f"{x}{l}": rng.randrange(256) for x in "ab" for l in range(K)} for _ in range(20)]
     inputs = {f"{x}{l}": 8 for x in "ab" for l in range(K)}
-    text, got = _check_lean(tmp_path, net, "DotCircuit", inputs, ["s"], vectors)
+    text, got = _check_lean(tmp_path, ir, "DotCircuit", inputs, ["s"], vectors)
     assert "(BitVec.ofNat 18 (" in text and ".toNat) * (" in text and "addUU" not in text
     assert got == [[sum(v[f"a{l}"] * v[f"b{l}"] for l in range(K)) % 2 ** 18] for v in vectors]
 
 
 def test_matmul_outer_product_fold(tmp_path):
     N, K, W, OW = 2, 3, 4, 10
-    net = Netlist("mm", with_clock=False, with_reset=False)
-    A = IRComposite([[net.input(UInt(W), f"a{i}{l}") for l in range(K)] for i in range(N)])
-    B = IRComposite([[net.input(UInt(W), f"b{l}{j}") for j in range(N)] for l in range(K)])
+    ir = SpireIR("mm", with_clock=False, with_reset=False)
+    A = IRComposite([[ir.input(UInt(W), f"a{i}{l}") for l in range(K)] for i in range(N)])
+    B = IRComposite([[ir.input(UInt(W), f"b{l}{j}") for j in range(N)] for l in range(K)])
 
     def step(acc, e):                                     # e: (column l of A, row l of B)
         col, row = head(e), head(tail(e))
@@ -86,13 +86,13 @@ def test_matmul_outer_product_fold(tmp_path):
     outs = []
     for i in range(N):
         for j in range(N):
-            o = net.output(UInt(OW), f"y{i}{j}")
+            o = ir.output(UInt(OW), f"y{i}{j}")
             o <<= Y[i, j]
             outs.append(f"y{i}{j}")
     rng = random.Random(2)
     names = [f"a{i}{l}" for i in range(N) for l in range(K)] + [f"b{l}{j}" for l in range(K) for j in range(N)]
     vectors = [{n: rng.randrange(2 ** W) for n in names} for _ in range(15)]
-    _, got = _check_lean(tmp_path, net, "MatmulCircuit", {n: W for n in names}, outs, vectors)
+    _, got = _check_lean(tmp_path, ir, "MatmulCircuit", {n: W for n in names}, outs, vectors)
     for v, row in zip(vectors, got):
         assert row == [sum(v[f"a{i}{l}"] * v[f"b{l}{j}"] for l in range(K)) % 2 ** OW
                        for i in range(N) for j in range(N)]
@@ -100,13 +100,13 @@ def test_matmul_outer_product_fold(tmp_path):
 
 def test_signed_multiply_subtract_fold(tmp_path):
     K = 3
-    net = Netlist("smac", with_clock=False, with_reset=False)
-    acc = Fold(_mac_step(SInt(14), minus=True), IRComposite([Const(0, SInt(14))]), _pairs(net, 6, True, K))
-    s = net.output(SInt(14), "s")
+    ir = SpireIR("smac", with_clock=False, with_reset=False)
+    acc = Fold(_mac_step(SInt(14), minus=True), IRComposite([Const(0, SInt(14))]), _pairs(ir, 6, True, K))
+    s = ir.output(SInt(14), "s")
     s <<= acc[0]
     rng = random.Random(3)
     vectors = [{f"{x}{l}": rng.randrange(64) for x in "ab" for l in range(K)} for _ in range(20)]
-    text, got = _check_lean(tmp_path, net, "SmacCircuit", {f"{x}{l}": 6 for x in "ab" for l in range(K)}, ["s"],
+    text, got = _check_lean(tmp_path, ir, "SmacCircuit", {f"{x}{l}": 6 for x in "ab" for l in range(K)}, ["s"],
                             vectors)
     assert "(BitVec.ofInt 14 (" in text and ".toInt) - (" in text and ".toInt) * (" in text
     signed = lambda u, w: u - (1 << w) if u >= 1 << (w - 1) else u
@@ -116,24 +116,24 @@ def test_signed_multiply_subtract_fold(tmp_path):
 
 def test_shared_subexpression_is_one_gate(tmp_path):
     """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
-    net = Netlist("sh", with_clock=False, with_reset=False)
+    ir = SpireIR("sh", with_clock=False, with_reset=False)
 
     def step(acc, e):
         p = head(e) * head(tail(e))
         return cons(fit_width(head(acc) + p + p, UInt(18)), [])
 
-    f = Fold(step, IRComposite([Const(0, UInt(18))]), _pairs(net, K=2))
-    s = net.output(UInt(18), "s")
+    f = Fold(step, IRComposite([Const(0, UInt(18))]), _pairs(ir, K=2))
+    s = ir.output(UInt(18), "s")
     s <<= f[0]
-    assert net.to_verilog().count("*") == 2                   # one multiplier per schedule entry
+    assert ir.to_verilog().count("*") == 2                   # one multiplier per schedule entry
     vectors = [{"a0": 200, "b0": 201, "a1": 3, "b1": 255}, {"a0": 255, "b0": 255, "a1": 255, "b1": 255}]
-    _, got = _check_lean(tmp_path, net, "ShCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    _, got = _check_lean(tmp_path, ir, "ShCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
     assert got == [[2 * (200 * 201 + 3 * 255)], [2 * 2 * 255 * 255 % 2 ** 18]]
 
 
 def test_misuse_is_refused():
-    net = Netlist("t", with_clock=False, with_reset=False)
-    over, init = _pairs(net), IRComposite([Const(0, UInt(18))])
+    ir = SpireIR("t", with_clock=False, with_reset=False)
+    over, init = _pairs(ir), IRComposite([Const(0, UInt(18))])
     with pytest.raises(TypeError, match="fit it with fit_width"):               # the sum is 19 bits wide
         Fold(lambda acc, e: cons(head(acc) + head(e) * head(tail(e)), []), init, over)
     with pytest.raises(TypeError, match="- on signed words"):                   # Spire's unsigned - wraps

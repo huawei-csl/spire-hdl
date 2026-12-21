@@ -331,11 +331,11 @@ def test_multiplier() -> None:
         optim_type="area",
     )
 
-    module = c.to_netlist("multiplier_ext_optimized")
+    ir = c.to_ir("multiplier_ext_optimized")
 
-    transistor_count = get_yosys_transistor_count(module, n_iter_optimizations=10)
-    yosys_metrics = get_yosys_metrics(module)
-    aig_gates = get_aig_stats(module)
+    transistor_count = get_yosys_transistor_count(ir, n_iter_optimizations=10)
+    yosys_metrics = get_yosys_metrics(ir)
+    aig_gates = get_aig_stats(ir)
     print(f"Yosys-reported transistor count: {transistor_count}")
     print(f"Yosys-reported metrics: {yosys_metrics}")
     print(f"AIG-reported gate count: {aig_gates}")
@@ -351,7 +351,7 @@ def test_multiplier() -> None:
         b_encoding=Encoding.unsigned,
         y_encoding=Encoding.unsigned,
     ).generate()
-    run_vectors(module, vecs)
+    run_vectors(ir, vecs)
 
 
 if __name__ == "__main__":

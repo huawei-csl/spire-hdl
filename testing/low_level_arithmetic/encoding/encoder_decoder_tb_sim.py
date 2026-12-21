@@ -7,17 +7,17 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import (
     EncoderDecoderTestVectors,
 )
 from spire.helpers import run_vectors, run_vectors_on_simulator
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.verilog_testbench import TestbenchGenSimulator
 from spire.various.vcd_writer import write_vcd
 
 
-def _run_component(module: Netlist, vecs, base_filename: str, *, test_name: str, with_clk: bool = False) -> None:
+def _run_component(ir: SpireIR, vecs, base_filename: str, *, test_name: str, with_clk: bool = False) -> None:
 
-    run_vectors(module, vecs, print_on_pass=True)
+    run_vectors(ir, vecs, print_on_pass=True)
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     sim.trace_enabled = True
     run_vectors_on_simulator(
         sim,
@@ -31,25 +31,25 @@ def _run_component(module: Netlist, vecs, base_filename: str, *, test_name: str,
     write_vcd(
         trace_by_names=trace_by_names,
         filename=f"{base_filename}.vcd",
-        top_module=module.name,
+        top_module=ir.name,
         timescale="1ns",
     )
 
-    sim_tb = TestbenchGenSimulator(module)
+    sim_tb = TestbenchGenSimulator(ir)
     run_vectors_on_simulator(
         sim_tb, vecs, print_on_pass=False, with_clk=with_clk, test_name=test_name
     )
 
     data_filename = f"{base_filename}_vectors.dat"
 
-    sim_tb.to_testbench_file(f"{base_filename}.v", tb_module_name=module.name + "_tb")
+    sim_tb.to_testbench_file(f"{base_filename}.v", tb_module_name=ir.name + "_tb")
     sim_tb.to_data_driver_testbench_file_incl_dat(
         f"{base_filename}_data.v",
         vectors=vecs,
         data_file=data_filename,
         with_clk=with_clk,
     )
-    module.to_verilog_file(f"{base_filename}_module.v")
+    ir.to_verilog_file(f"{base_filename}_module.v")
 
 
 def sign_magnitude_encoder_decoder_tb_sim():
@@ -68,7 +68,7 @@ def sign_magnitude_encoder_decoder_tb_sim():
         ).generate()
 
         encoder = TwosComplementToSignMagnitudeEncoder(width=width, clip_most_negative=clip_most_negative)
-        encoder_module = encoder.to_module(
+        encoder_module = encoder.to_ir(
             f"TwosComplementToSignMagnitudeEncoder{width}_{suffix}", with_clock=False, with_reset=False
         )
         _run_component(
@@ -89,7 +89,7 @@ def sign_magnitude_encoder_decoder_tb_sim():
         ).generate()
 
         decoder = SignMagnitudeToTwosComplementDecoder(width=width, clip_most_negative=clip_most_negative)
-        decoder_module = decoder.to_module(
+        decoder_module = decoder.to_ir(
             f"SignMagnitudeToTwosComplementDecoder{width}_{suffix}", with_clock=False, with_reset=False
         )
         _run_component(

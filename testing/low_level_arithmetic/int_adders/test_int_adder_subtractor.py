@@ -46,7 +46,7 @@ def test_adder(fsa_cls, enc):
         fsa_cls=fsa_cls,
         full_output_bit=full_output_bit,
     )
-    module = adder.to_module(f"Adder_{fsa_cls.__name__}_{enc.name}", with_clock=True, with_reset=True)
+    ir = adder.to_ir(f"Adder_{fsa_cls.__name__}_{enc.name}", with_clock=True, with_reset=True)
 
     out_enc = Encoding.twos_complement if signed else Encoding.unsigned
     vecs = AdderTestVectors(
@@ -60,7 +60,7 @@ def test_adder(fsa_cls, enc):
         y_encoding=out_enc,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vecs, use_signed=False, with_clk=False)
 
 
@@ -80,7 +80,7 @@ def test_subtractor(fsa_cls, enc):
         fsa_cls=fsa_cls,
         full_output_bit=full_output_bit,
     )
-    module = sub.to_module(f"Sub_{fsa_cls.__name__}_{enc.name}", with_clock=True, with_reset=True)
+    ir = sub.to_ir(f"Sub_{fsa_cls.__name__}_{enc.name}", with_clock=True, with_reset=True)
 
     # subtraction result is always signed (a - b can be negative)
     vecs = SubtractorTestVectors(
@@ -94,7 +94,7 @@ def test_subtractor(fsa_cls, enc):
         y_encoding=Encoding.twos_complement,
     ).generate()
 
-    sim = Simulator(module)
+    sim = Simulator(ir)
     run_vectors_on_simulator(sim, vecs, use_signed=False, with_clk=False)
 
 

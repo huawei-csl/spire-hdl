@@ -9,7 +9,7 @@ import json
 import pytest
 
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, VerificationFailed, check_design, from_design_db,
                              insert_design, register_slot, seed_original)
 from spire.design_db.cli import main as cli_main
@@ -28,11 +28,11 @@ def db(tmp_path, monkeypatch):
 # A structurally distinct correct adder, authored in spire (carry-save first stage).
 CS_ADDER_PY = """\
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 
 
 def build():
-    m = Netlist("cs_adder", with_clock=False, with_reset=False)
+    m = SpireIR("cs_adder", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     s = m.output(UInt(9), "s")
@@ -44,12 +44,12 @@ WRONG_PY = CS_ADDER_PY.replace("(a ^ b) + ((a & b) << 1)", "(a ^ b) + ((a & b) <
 
 MULTIFILE_ENTRY = """\
 from spire import UInt
-from spire.component import Netlist
+from spire.ir import SpireIR
 from cs_helper import carry_save_sum
 
 
 def build():
-    m = Netlist("cs_adder_mf", with_clock=False, with_reset=False)
+    m = SpireIR("cs_adder_mf", with_clock=False, with_reset=False)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     s = m.output(UInt(9), "s")
@@ -182,7 +182,7 @@ def test_seed_copies_starting_point(db):
     def add8(a, b):
         return a + b
 
-    m = Netlist("top", with_clock=False, with_reset=False)
+    m = SpireIR("top", with_clock=False, with_reset=False)
     a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
     y <<= add8(a, b)

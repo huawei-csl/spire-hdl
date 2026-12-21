@@ -57,7 +57,7 @@ class Scratch(Component):
         mem.io.read_addr    <<= self.io.ar
         self.io.dout        <<= mem.io.read_data
 
-module = Scratch().to_netlist(name="scratch")
+ir = Scratch().to_ir(name="scratch")
 ```
 
 ### Constructor
@@ -231,12 +231,12 @@ Connect the address and enable ports separately as shown above.
 
 ## Simulation
 
-Primitives simulate with the built-in `Simulator` — no setup beyond building the module.
+Primitives simulate with the built-in `Simulator` — no setup beyond building the design.
 
 ```python
 from spire.simulator import Simulator
 
-sim = Simulator(module)
+sim = Simulator(ir)
 sim.deassert_reset()
 sim.set("we", 1).set("aw", 3).set("din", 0xAB).step()
 sim.set("we", 0).set("ar", 3).eval()       # async read needs only eval(), no step()
