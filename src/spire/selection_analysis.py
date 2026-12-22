@@ -5,7 +5,7 @@ This is the neutral base layer shared by two consumers with opposite roles:
   * :mod:`spire.control_structures` (language semantics) uses
     :class:`DisjointnessTracker` to skip emitting redundant first-match
     gating (``cond & ~covered``) exactly where it is provably dead;
-  * :mod:`spire.selection_emission` (optional lowering optimization) uses
+  * :mod:`spire.passes.selection_emission` (optional lowering optimization) uses
     :func:`collect_chain` / :func:`analyze_chain` to validate and rebuild
     cascade topologies from the expression graph.
 
@@ -139,7 +139,7 @@ class _SelectorKeys:
     unlimited (analysis-time callers)."""
 
     def __init__(self, budget: Optional[int] = None) -> None:
-        from spire.simplify import _KeyWalker
+        from spire.passes.simplify import _KeyWalker
         self._walker = _KeyWalker()
         self._reps: Dict[tuple, Expr] = {}
         self.budget = budget

@@ -150,7 +150,7 @@ structure. Signals without a cascade are skipped; an if_/elif_ chain may not
 straddle a region boundary (fails loudly). For whole-design automatic
 treatment without annotations, `to_verilog_file(..., selection_emission=True)`
 auto-detects cascades above size thresholds
-(`spire.selection_emission.SelectionEmissionConfig`).
+(`spire.passes.selection_emission.SelectionEmissionConfig`).
 
 ### Worked example: register-file / RAM read mux
 

@@ -20,7 +20,7 @@ from spire.ir import SpireIR  # noqa: E402
 from spire.component import Component, CustomVerilogComponent, ImportedComponent  # noqa: E402
 from spire.component_verified import VerifiedComponent, BuildPolicy, build_context  # noqa: E402
 from spire.simulator import Simulator  # noqa: E402
-from spire.selection_emission import (  # noqa: E402
+from spire.passes.selection_emission import (  # noqa: E402
     SelectionEmissionConfig, selection_topology)
 from spire import reduce  # noqa: E402  # submodule: spire.reduce.max_(...) etc.
 from spire.pipeline import pipeline  # noqa: E402

@@ -31,7 +31,7 @@ from spire.expr import Const, Expr, ExprLike, Signal, as_expr, mux
 from spire.selection_analysis import DisjointnessTracker
 
 if TYPE_CHECKING:
-    from spire.selection_emission import selection_topology
+    from spire.passes.selection_emission import selection_topology
 
 
 class _ConditionState:
@@ -46,7 +46,7 @@ def _claim_or_gate(tracker: DisjointnessTracker, cond: Expr, covered: Expr) -> E
     skip the first-match gating (``& ~covered``) exactly when the arm is
     provably disjoint from every earlier arm (per the tracker). Pure
     semantics-preserving simplification — emission-mode validation happens at
-    region exit in spire.selection_emission, on the finished cascade.
+    region exit in spire.passes.selection_emission, on the finished cascade.
 
     Example::
 
@@ -291,7 +291,7 @@ class switch_:
 
     To emit the resulting selection cascades in a log-depth form (one-hot
     AND-OR, bit-tree, tournament) wrap the switch in a
-    ``with selection_topology("<mode>"):`` region — see spire.selection_emission.
+    ``with selection_topology("<mode>"):`` region — see spire.passes.selection_emission.
     """
 
     def __init__(self, selector: ExprLike):

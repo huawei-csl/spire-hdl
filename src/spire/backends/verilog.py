@@ -21,7 +21,7 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         # afterward. Re-collect signals so auto-shared wires orphaned by guard substitution drop out of _signals
         # (and don't emit as dead `assign sig_N = …` lines).
         if simplify:
-            from spire.simplify import apply_simplify
+            from spire.passes.simplify import apply_simplify
             if apply_simplify(ir):
                 ir.collect_signals()
         # Optional mux-tree balance pass: detect linear cascades of the form
@@ -30,16 +30,16 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         # using BITS of sel. Yosys+abc often fails to tree-balance the linear cascade back, leaving a deep AOI/OAI
         # chain on the critical path (see `benchmarks/dr_rtl_spire/router/_debug/DEBUGGING.md` for the analysis).
         if balance_mux_trees:
-            from spire.simplify import apply_mux_tree_balance
+            from spire.passes.simplify import apply_mux_tree_balance
             if apply_mux_tree_balance(ir, min_n=balance_mux_min_n):
                 ir.collect_signals()
         # Selection-emission auto-detection (opt-in): rewrite mux cascades
         # above the config thresholds into their best legal log-depth form.
         # Scope-level requests (`with selection_topology(...)` / decorator) are
         # eager at construction and independent of this pass. See
-        # spire/selection_emission.py for modes and requirements.
+        # spire/passes/selection_emission.py for modes and requirements.
         if selection_emission or selection_cfg is not None:
-            from spire.selection_emission import (
+            from spire.passes.selection_emission import (
                 SelectionEmissionConfig, apply_selection_emission)
             _sel_cfg = selection_cfg or SelectionEmissionConfig(
                 enabled=bool(selection_emission))
@@ -48,12 +48,12 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         # Post-construction structural CSE (Common Subexpression Elimination): collapse any
         # duplicate subtrees. Then re-collect so the freshly-created shared wires land in ir._signals for emission.
         if cse:
-            from spire.cse import apply_structural_cse
+            from spire.passes.cse import apply_structural_cse
             if apply_structural_cse(ir):
                 ir.collect_signals()
         # Width isolation (always on, last — the passes above want the original nesting): wire every remaining
         # inline compound operand so IEEE context re-sizing cannot diverge from node-width semantics.
-        from spire.width_isolation import apply_width_isolation
+        from spire.passes.width_isolation import apply_width_isolation
         if apply_width_isolation(ir):
             ir.collect_signals()
 

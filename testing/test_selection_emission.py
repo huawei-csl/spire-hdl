@@ -1,4 +1,4 @@
-"""Tests for spire.selection_emission — the `selection_topology` scope object
+"""Tests for spire.passes.selection_emission — the `selection_topology` scope object
 (region context-manager + decorator), the shape-based cascade rewrites
 (chain / tournament / onehot / bittree), the redundant-gating skip in
 _claim_or_gate, and the opt-in whole-design auto pass."""
@@ -13,7 +13,7 @@ from spire.ir import SpireIR
 from spire.control_structures import case_, default, elif_, else_, if_, switch_
 from spire.expr import Const, Ternary, UInt, mux
 from spire.selection_analysis import collect_chain
-from spire.selection_emission import apply_selection_emission
+from spire.passes.selection_emission import apply_selection_emission
 from spire.simulator import _sid
 
 
@@ -434,7 +434,7 @@ def test_reduction_chain_region_skipped():
 
 
 def test_reduction_chain_explicit_rewrite_raises():
-    from spire.selection_emission import rewrite
+    from spire.passes.selection_emission import rewrite
     m = _build_max_chain(None)
     drv = next(s for s in m._ports if s.name == "y")._driver
     with pytest.raises(ValueError, match="reduction"):

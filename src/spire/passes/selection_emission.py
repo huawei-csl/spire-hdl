@@ -162,7 +162,7 @@ def build_bittree(analysis: ChainAnalysis, out_typ,
                   max_sel_bits: int) -> Expr:
     """Balanced mux tree indexed by the selector bits; missing label slots are
     filled with the chain default (or the complement arm's value)."""
-    from spire.simplify import _build_bit_tree
+    from spire.passes.simplify import _build_bit_tree
 
     sel = analysis.selector
     k = analysis.selector_width
