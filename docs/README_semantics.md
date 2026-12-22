@@ -1,8 +1,8 @@
 # Spire semantics: types, evaluation, and backend conformance
 
-Spire designs have three observable backends: the Python simulator, the AIGER export, and the emitted Verilog. This
-document is the normative reference for what a design *means*, so that all three agree by construction and any
-disagreement is unambiguously a bug in a specific backend. Authority order: this document > simulator implementation
+Spire designs have four observable backends: the Python simulator, the AIGER export, the emitted Verilog, and the MLIR
+export. This document is the normative reference for what a design *means*, so that all four agree by construction and
+any disagreement is unambiguously a bug in a specific backend. Authority order: this document > simulator implementation
 > exported artifacts. If the simulator is found to violate a rule here, the simulator is corrected.
 
 ## 1. The two semantic domains
@@ -58,6 +58,8 @@ Backend conformance (Domain A):
   operand whose IEEE evaluation could differ from its spire value: compound operands of operators and comparisons,
   ternary branches, extension-concat payloads, and shift left-operands/amounts. Emission options (sharing,
   `simplify`, `flat_emit`) may change netlist *structure*, never values or declared port types.
+- **MLIR export**: the emitted `comb` ops must equal the simulator on all inputs. CIRCT integers are signless and its
+  ops do not resize, so the emitter extends or truncates every operand explicitly to the width the table gives.
 - **Identifiers**: simulation accepts any Python-legal signal name; emission must produce lexically legal Verilog
   identifiers (keyword-safe, ASCII, non-empty, no leading digit), sanitizing deterministically where needed. Naming
   is presentation, never a semantic input.
@@ -106,3 +108,6 @@ every row of the §2 table in compound positions; and a fixed-seed random-circui
 evaluator, and reloaded AIGER export. Changes to expression construction, typing, simulation, or emission must keep
 this harness green. Domain B is verified by differential simulation against behavioral golden models plus review of
 the emitted always-block templates; the documented divergences (§3.3, §3.4) get doc-tests, not equivalence tests.
+
+`testing/mlir_export/` covers the MLIR export in both domains, by formal equivalence with the emitted Verilog
+([MLIR export](README_mlir_export.md)). It needs the CIRCT tools and runs in its own CI job.

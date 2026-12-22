@@ -52,7 +52,7 @@ import contextlib as _contextlib
 @_contextlib.contextmanager
 def flat_emit(enabled: bool = True):
     """Build without opportunistic subexpression sharing — keeps value-safe (1-bit boolean) logic inline,
-    which can map better on PPA. Emission stays value-conformant: see ``spire.width_isolation``."""
+    which can map better on PPA. Emission stays value-conformant: see ``spire.passes.width_isolation``."""
     old = _SharedCache.opportunistic
     _SharedCache.opportunistic = not enabled
     try:

@@ -1,4 +1,4 @@
-"""Tests for ``spire.simplify.apply_simplify`` — the opt_expr / opt_muxtree analogue.
+"""Tests for ``spire.passes.simplify.apply_simplify`` — the opt_expr / opt_muxtree analogue.
 
 Each test builds a small module, runs the pass directly (rather than going through ``to_verilog_lines``, which would
 also run CSE), and checks the IR via either:
@@ -35,7 +35,7 @@ from spire.expr import (
     reset_shared_cache,
 )
 from spire.ir import SpireIR
-from spire.simplify import apply_simplify
+from spire.passes.simplify import apply_simplify
 
 
 @pytest.fixture(autouse=True)

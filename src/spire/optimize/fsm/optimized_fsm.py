@@ -148,6 +148,6 @@ class optimized_fsm:
         apply_encoding(state_cls, assignment)
 
         # Fold the now-redundant mux branches. apply_simplify is in-place on the SpireIR's signals + their drivers.
-        from spire.simplify import apply_simplify
+        from spire.passes.simplify import apply_simplify
         apply_simplify(self.ir)
         return False
