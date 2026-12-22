@@ -22,7 +22,7 @@ from spire.optimize import abc_optimized, clear_optimization_cache
 
 
 # ---------------------------------------------------------------------------
-# Helpers (same pattern as test_flowy_optimized_decorator.py)
+# Helpers (same pattern as test_optimization_helpers.py)
 # ---------------------------------------------------------------------------
 
 def wrap_in_module(

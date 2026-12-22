@@ -1,18 +1,6 @@
-"""
-Test script for the @flowy_optimized decorator.
-
-Two test modes:
-  1. Unit tests (no flowy needed) — verify arg detection, component building,
-     AAG roundtrip, simulation correctness.
-  2. Integration test (needs flowy / 312_dgfe conda env) — full optimize + compare stats.
-
-Usage:
-    python testing/test_flowy_optimized_decorator.py              # unit tests only
-    python testing/test_flowy_optimized_decorator.py --integration # full flowy test
-"""
+"""Tests of the helpers behind the optimization decorators: component building, AAG round trip, argument handling."""
 from __future__ import annotations
 
-import argparse
 import random
 from typing import Any, Callable, Dict, List, Tuple, Union
 
@@ -20,12 +8,8 @@ from spire.expr import Expr, HDLType, Signal, UInt
 from spire.ir import SpireIR
 from spire.aiger import AigerExporter
 from spire.simulator import Simulator
-from spire.optimize import (
-    flowy_optimized,
-    clear_optimization_cache,
-    _build_component,
-    _instantiate_from_cache,
-)
+from spire.optimize import abc_optimized
+from spire.optimize.optimize import _build_component, _instantiate_from_cache
 
 # ---------------------------------------------------------------------------
 # Helper: build a top-level SpireIR that uses the decorator result, so we can
@@ -128,7 +112,6 @@ def test_single_output_roundtrip() -> None:
     result = _instantiate_from_cache(aag_lines, spec, out_names, {"a": sig_a, "b": sig_b})
     assert isinstance(result, Signal)
     assert result.typ.width == 9  # 8-bit + 8-bit -> 9-bit
-    print("  PASS: single output roundtrip")
 
 
 def test_tuple_output_roundtrip() -> None:
@@ -151,7 +134,6 @@ def test_tuple_output_roundtrip() -> None:
     assert isinstance(result, tuple) and len(result) == 2
     assert result[0].typ.width == 9  # sum
     assert result[1].typ.width == 1  # carry (MSB)
-    print("  PASS: tuple output roundtrip")
 
 
 def test_mixed_args() -> None:
@@ -167,28 +149,26 @@ def test_mixed_args() -> None:
     # Only 2 inputs (a, b), not 3
     assert len(ir._ports_of("input")) == 2
     assert len(ir._ports_of("output")) == 1
-    print("  PASS: mixed logic + non-logic args")
 
 
 def test_decorator_nonexpr_fallthrough() -> None:
     """When called with plain Python values, the original function runs directly."""
-    @flowy_optimized
+    @abc_optimized
     def add(a, b):
         return a + b
 
     assert add(3, 7) == 10
     assert add(0, 0) == 0
 
-    @flowy_optimized(nb_runs=50)
+    @abc_optimized(abc_script="strash")
     def mul(a, b):
         return a * b
 
     assert mul(3, 4) == 12
-    print("  PASS: decorator non-Expr fallthrough")
 
 
 def test_simulation_correctness() -> None:
-    """Build a decorated function's circuit (without flowy optimization),
+    """Build a decorated function's circuit (without optimization),
     simulate it, and verify against Python reference."""
 
     def adder(a, b):
@@ -221,8 +201,6 @@ def test_simulation_correctness() -> None:
         assert orig["y"] == expected, f"Original sim mismatch at {i}: {orig['y']} != {expected}"
         assert rt["y"] == expected, f"Roundtrip sim mismatch at {i}: {rt['y']} != {expected}"
 
-    print(f"  PASS: simulation correctness ({len(vectors)} vectors, original + roundtrip)")
-
 
 def test_aag_roundtrip_preserves_gates() -> None:
     """AAG export -> reimport should produce a circuit with the same gate count."""
@@ -248,27 +226,6 @@ def test_aag_roundtrip_preserves_gates() -> None:
     assert gates_rt <= gates_orig * 1.1, (
         f"Gate count increased too much: {gates_orig} -> {gates_rt}"
     )
-    print(f"  PASS: AAG roundtrip gate count preserved ({gates_orig} -> {gates_rt})")
-
-
-def test_cache_keying() -> None:
-    """Different arg types / non-logic values should produce different cache entries."""
-    clear_optimization_cache()
-
-    from spire.optimize import _cache
-
-    # We don't have flowy, so we test the key computation logic directly
-    # by verifying the wrapper detects different arg configurations.
-
-    @flowy_optimized
-    def shift_fn(a, shift):
-        return a >> shift
-
-    # These are Expr args, so they'd trigger optimization.
-    # Instead, test that non-Expr calls fall through cleanly.
-    assert shift_fn(16, 2) == 4
-    assert shift_fn(255, 1) == 127
-    print("  PASS: cache keying (non-Expr fallthrough with different values)")
 
 
 def test_signed_types() -> None:
@@ -283,92 +240,3 @@ def test_signed_types() -> None:
     for p in ir._ports_of("input"):
         assert p.typ.signed, f"Input {p.name} should be signed"
 
-    print("  PASS: signed types preserved")
-
-
-# ---------------------------------------------------------------------------
-# Integration test (requires flowy)
-# ---------------------------------------------------------------------------
-
-def test_integration_flowy() -> None:
-    """Full end-to-end: decorate a function, call with Expr args,
-    compare original vs optimized circuit stats."""
-    from spire.helpers import get_aig_stats
-
-    print("\n--- Integration test: @flowy_optimized end-to-end ---")
-
-    # Define a non-trivial function to optimize
-    @flowy_optimized(nb_runs=2, nb_workers=5, iterations=1, verbose=False)
-    def my_multiplier(a, b):
-        return a * b
-
-    # Build the original (un-optimized) version for comparison
-    orig_comp, _ = _build_component(lambda a, b: a * b,
-                                     {"a": (8, False), "b": (8, False)}, {})
-    mod_orig: SpireIR = orig_comp.to_ir("orig_mult")
-    stats_orig: dict = get_aig_stats(mod_orig)
-    print(f"  Original:  AIG gates={stats_orig['num_gates']}, depth={stats_orig['depth']}")
-
-    # Now call the decorated version with Expr args — triggers flowy optimization
-    def build_optimized(a, b):
-        return my_multiplier(a, b)
-
-    mod_opt: SpireIR = wrap_in_module("opt_mult", {"a": UInt(8), "b": UInt(8)}, build_optimized)
-    stats_opt: dict = get_aig_stats(mod_opt)
-    print(f"  Optimized: AIG gates={stats_opt['num_gates']}, depth={stats_opt['depth']}")
-
-    reduction: float = 1 - stats_opt["num_gates"] / max(stats_orig["num_gates"], 1)
-    print(f"  Gate reduction: {reduction:.1%}")
-
-    # Verify correctness via simulation
-    random.seed(123)
-    vectors: List[Dict[str, int]] = [{"a": random.randint(0, 255), "b": random.randint(0, 255)} for _ in range(20)]
-
-    orig_results: List[Dict[str, int]] = simulate_module(mod_orig, vectors)
-    opt_results: List[Dict[str, int]] = simulate_module(mod_opt, vectors)
-
-    mismatches: int = 0
-    for vec, orig, opt in zip(vectors, orig_results, opt_results):
-        expected = (vec["a"] * vec["b"]) & 0xFFFF
-        if orig["y"] != opt["y"]:
-            mismatches += 1
-            print(f"    MISMATCH: a={vec['a']}, b={vec['b']}: orig={orig['y']}, opt={opt['y']}, expected={expected}")
-
-    if mismatches == 0:
-        print(f"  Correctness: PASS ({len(vectors)} vectors match)")
-    else:
-        print(f"  Correctness: FAIL ({mismatches}/{len(vectors)} mismatches)")
-
-    assert stats_opt["num_gates"] <= stats_orig["num_gates"], (
-        "Optimized circuit should not have more gates than original"
-    )
-    print("  Integration test PASSED")
-
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Test @flowy_optimized decorator")
-    parser.add_argument("--integration", action="store_true",
-                        help="Run integration test (requires flowy / 312_dgfe env)")
-    args = parser.parse_args()
-
-    print("=== Unit Tests ===")
-    test_single_output_roundtrip()
-    test_tuple_output_roundtrip()
-    test_mixed_args()
-    test_decorator_nonexpr_fallthrough()
-    test_signed_types()
-    test_aag_roundtrip_preserves_gates()
-    test_simulation_correctness()
-    test_cache_keying()
-    print("\nAll unit tests passed!\n")
-
-    if args.integration:
-        test_integration_flowy()
-
-
-if __name__ == "__main__":
-    main()
