@@ -362,6 +362,11 @@ class SpireIR:
         with open(filepath, "w") as f:
             f.write(verilog_str)
 
+    def to_mlir(self) -> str:
+        """Emit the design as MLIR text in CIRCT's hw/comb/seq dialects (see docs/README_mlir_export.md)."""
+        from spire.backends.mlir import ir_to_mlir
+        return ir_to_mlir(self)
+
     def analyze(self: "SpireIR",
                 *,
                 include_wiring: bool = False,
