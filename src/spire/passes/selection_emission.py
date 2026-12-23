@@ -72,6 +72,7 @@ from spire.expr import (
     cat,
     fit_width,
     mux,
+    with_type,
 )
 from spire.selection_analysis import (
     ChainAnalysis,
@@ -210,13 +211,19 @@ def rewrite(head: Expr, mode: Optional[str] = None,
 
     head_e = head if isinstance(head, Expr) else as_expr(head)
     pairs, default = collect_chain(head_e)
+    if not pairs:
+        # Not a cascade itself, but maybe one read as another type: rewrite the cascade below the wire.
+        inner = _deref(head_e)
+        if isinstance(inner, Signal) and getattr(inner, "_auto_generated", False) and inner._driver is not None:
+            new = rewrite(inner._driver, mode, cfg)
+            return head_e if new is inner._driver else with_type(new, head_e.typ)
     if len(pairs) < 2:
         if mode is not None and mode != "chain":
             raise ValueError(f"emission mode {mode!r}: no mux cascade found at this expression")
         return head_e
 
     analysis = analyze_chain(pairs, default)
-    out_typ = _deref(head_e).typ
+    out_typ = head_e.typ
 
     if mode is None:
         mode = choose_mode(analysis, cfg)
@@ -240,10 +247,13 @@ def rewrite(head: Expr, mode: Optional[str] = None,
     if mode == "chain":
         return head_e
     if mode == "tournament":
-        return build_tournament(pairs, default)
-    if mode == "onehot":
-        return build_onehot(analysis, out_typ)
-    return build_bittree(analysis, out_typ, cfg.bittree_max_sel_bits)
+        new = build_tournament(pairs, default)
+    elif mode == "onehot":
+        new = build_onehot(analysis, out_typ)
+    else:
+        new = build_bittree(analysis, out_typ, cfg.bittree_max_sel_bits)
+    # Restore the cascade's type: the AND-OR network is unsigned, and a tree over mixed-sign leaves is a bit wider.
+    return with_type(new, out_typ)
 
 
 # ---------------------------------------------------------------------------

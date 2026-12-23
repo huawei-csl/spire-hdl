@@ -283,7 +283,7 @@ class Const(Expr):
             raise ValueError(f"Const value {self.value} is not representable in {kind}")
 
     def to_verilog(self) -> str:
-        if self.typ.is_bool:
+        if self.typ.is_bool and not self.typ.signed:  # 1'b1 is unsigned, a signed 1-bit "1" is -1
             return "1'b1" if self.value != 0 else "1'b0"
         if self.typ.width == 0:
             raise ValueError("Cannot emit zero-width constants directly; use them only as placeholders in Concat.")
@@ -369,6 +369,19 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
     s._driver = e
     return s
 
+def with_type(e: Expr, t: HDLType) -> Expr:
+    """`e` fitted to the width and signedness of `t`; like `fit_type`, but adds a wire only to change the signedness."""
+    e = fit_width(e, t)
+    return e if e.typ.signed == t.signed else reinterpret(e, t)
+
+def is_transparent_wire(e: Expr) -> bool:
+    """Whether `e` is an auto-generated wire that only names its driver. A `reinterpret` wire is not transparent: it has
+    the driver's bits but gives them another type."""
+    if not (isinstance(e, Signal) and getattr(e, "_auto_generated", False) and e._driver is not None):
+        return False
+    d = e._driver.typ
+    return e.typ.width == d.width and e.typ.signed == d.signed
+
 # explicit register
 class Register(Signal, metaclass=construction.RegisterMeta):
     """A clocked register. Reset loads `init` (default 0). With `reset=False` the reset does not touch it: a
@@ -434,10 +447,8 @@ class Ternary(Expr):
         self.sel = sel
         self.a = a
         self.b = b
-        # widen to max width, signed if either signed
-        w = max(self.a.typ.width, self.b.typ.width)
-        s = self.a.typ.signed or self.b.typ.signed
-        super().__init__(HDLType(w, s, is_bool=False))
+        # wide enough for either branch's value, signed if either is
+        super().__init__(common_type(self.a, self.b))
 
     def to_verilog(self) -> str:
         a = fit_width(self.a, self.typ).to_verilog()
@@ -551,8 +562,21 @@ def bitwise_result_type(a: Expr, b: Expr) -> HDLType:
     return HDLType(max(a.typ.width, b.typ.width), signed=False)
 
 
+def common_type(*exprs: Expr) -> HDLType:
+    """The narrowest type holding every value of all operands: signed if any is, and an unsigned operand then needs one
+    more bit to stay non-negative."""
+    signed = any(e.typ.signed for e in exprs)
+    return HDLType(max(e.typ.width + (signed and not e.typ.signed) for e in exprs), signed=signed)
+
+
 def add_result_type(a: Expr, b: Expr) -> HDLType:
-    return HDLType(max(a.typ.width, b.typ.width) + 1, signed=a.typ.signed or b.typ.signed)
+    t = common_type(a, b)
+    return HDLType(t.width + 1, signed=t.signed)
+
+
+def sub_result_type(a: Expr, b: Expr) -> HDLType:
+    """Always signed: the difference of two unsigned values can be negative."""
+    return HDLType(common_type(a, b).width + 1, signed=True)
 
 
 def mul_result_type(a: Expr, b: Expr) -> HDLType:
@@ -594,7 +618,7 @@ def op_add(a: Expr, b: Expr) -> Expr:
 
 
 def op_sub(a: Expr, b: Expr) -> Expr:
-    t = add_result_type(a, b)
+    t = sub_result_type(a, b)
     a, b = _align_mixed_arith(a, b, t)
     return mark_expr_name(Op2(a, b, "-", t), __file__)
 
@@ -611,7 +635,7 @@ def op_bit(a: Expr, b: Expr, sym: str) -> Expr:
 
 
 def op_not(a: Expr) -> Expr:
-    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=False, is_bool=a.typ.is_bool)), __file__)
+    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=a.typ.signed, is_bool=a.typ.is_bool)), __file__)
 
 
 def op_shift(a: Expr, b: Expr, sym: str) -> Expr:

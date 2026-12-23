@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
+from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, is_transparent_wire
 
 
 # ---------------------------------------------------------------------------
@@ -41,12 +41,12 @@ from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ter
 def _deref(e: Expr, spine: Optional[set] = None) -> Expr:
     """Look through auto-generated wrapper Signals (``_maybe_share``) and
     width-preserving Resize nodes. Without this, chains built through spire's
-    expression API are invisible: every mux is wrapped in a shared wire."""
+    expression API are invisible: every mux is wrapped in a shared wire. Stops
+    at a wire that changes the type: its driver has another value."""
     while True:
         if spine is not None:
             spine.add(id(e))
-        if (isinstance(e, Signal) and getattr(e, "_auto_generated", False)
-                and e._driver is not None):
+        if is_transparent_wire(e):
             e = e._driver
             continue
         if isinstance(e, Resize) and e.typ.width == e.a.typ.width:

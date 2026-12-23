@@ -752,7 +752,8 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
             node_cfg = config
 
         # Structurally infer whether the replacement needs the extra top (carry-out) bit:
-        # spire's Op2<+/-> always produces ``max(a_w, b_w) + 1``, but hand-constructed DAGs may use the truncated width.
+        # spire's Op2<+/-> produces ``max(a_w, b_w) + 1`` for operands of one signedness; mixed operands arrive already
+        # extended to the result width, and hand-constructed DAGs may use the truncated width.
         # Reading it from the node type is always right.
         effective_full_bit = node.typ.width > max(a_w, b_w)
 

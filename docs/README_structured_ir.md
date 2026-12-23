@@ -122,13 +122,13 @@ leaf-level logic of a step is ordinary Spire code.
 - **In Lean:** bits are `Bool` algebra (`xor`, `&&`, `||`, `!`). For words the leaves' values are combined exactly
   in `Nat` (`Int` if the result is signed) and truncated once per `fit_width`:
   `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)`. That is literally what the hardware computes, since Spire's `+`,
-  `*` and signed `-` never wrap before the fit. An inner `fit_width` truncates in the middle,
+  `-` and `*` never wrap before the fit. An inner `fit_width` truncates in the middle,
   `(BitVec.ofNat w' (...)).toNat`; bitwise operations on words print as `bitAnd w` and the like.
 
 Rules: the leaves a step returns must have the accumulator's type (a fold cannot change its width; fit them);
-`-` needs signed words, since Spire's unsigned `-` wraps; only `+ - * & | ^ ~` and `fit_width` may be applied to
-leaves (no comparisons, shifts or muxes); a leaf cannot be used in Python control flow. Violations are refused when
-the fold is built.
+a difference is always signed, so an accumulator updated with `-` must be signed too; only `+ - * & | ^ ~` and
+`fit_width` may be applied to leaves (no comparisons, shifts or muxes); a leaf cannot be used in Python control flow.
+Violations are refused when the fold is built.
 
 A proof about such a fold reasons in `Nat`: `Structured.foldl_ofNat_toNat` says that a `BitVec` accumulator updated
 by `ofNat w (g acc.toNat k)` equals the exact `Nat` fold of `g` as long as every intermediate value stays below

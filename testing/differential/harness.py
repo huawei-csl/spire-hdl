@@ -12,7 +12,7 @@ from collections import OrderedDict
 
 from spire.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
-from spire.expr import Bool, SInt, UInt, cat, mux, reset_shared_cache
+from spire.expr import Bool, Const, HDLType, SInt, UInt, as_expr, cat, mux, reinterpret, reset_shared_cache
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 
@@ -128,8 +128,13 @@ _UNARY = ("not", "neg")
 _BINARY = ("add", "sub", "mul", "and", "or", "xor", "shl_const", "shl_var", "shr", "lt", "eq", "mux", "cat")
 
 
-def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int = 6, signed_ok: bool = True):
-    """Deterministic random combinational design. Returns (ir, input_names)."""
+_REWRITES = ("retype", "slice", "const")
+
+
+def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int = 6, signed_ok: bool = True,
+                      rewrites: bool = False):
+    """Deterministic random combinational design. Returns (ir, input_names). `rewrites` adds shapes that trigger the
+    simplifier: constant operands, retyped expressions and slices."""
     rng = random.Random(seed)
     m = fresh_ir(f"fuzz_{seed}")
     names = [f"i{k}" for k in range(n_inputs)]
@@ -141,13 +146,15 @@ def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int =
     exprs = []
     used_ids = set()
     for _ in range(n_ops):
-        op = rng.choice(_BINARY + _UNARY)
+        op = rng.choice(_BINARY + _UNARY + (_REWRITES if rewrites else ()))
         # Chain bias: prefer the freshest expression as the LEFT operand. A single-use compound left operand is
         # emitted inline (no shared-wire width boundary), which is exactly the nesting the harness must exercise;
         # any additional reference (another operand use, or an output drive) shares the node into a named wire and
         # would mask it.
         a = exprs[-1] if exprs and rng.random() < 0.7 else rng.choice(pool + exprs)
         b = rng.choice(pool + exprs)
+        if rewrites and rng.random() < 0.3:
+            b = as_expr(rng.choice((0, 0, 1, 1, 2, 3, -1) if signed_ok else (0, 0, 1, 1, 2, 3)))
         used_ids.add(id(a))
         used_ids.add(id(b))
         try:
@@ -177,6 +184,13 @@ def gen_random_module(seed: int, n_inputs: int = 3, n_ops: int = 6, max_w: int =
                 e = mux(a < b, a, b)
             elif op == "cat":
                 e = cat(a, b)
+            elif op == "retype":
+                e = reinterpret(a, HDLType(a.typ.width, signed=signed_ok and not a.typ.signed))
+            elif op == "slice":
+                e = a[0 : rng.choice((a.typ.width, rng.randint(1, a.typ.width)))]
+            elif op == "const":
+                w = rng.randint(1, max_w)
+                e = Const(rng.randrange(1 << w), UInt(w))
             elif op == "not":
                 e = ~a
             else:  # neg
