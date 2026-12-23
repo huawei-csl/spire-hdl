@@ -105,7 +105,7 @@ class IRComposite(Concat):
     """Ordered, possibly nested aggregate whose structure survives into the Lean bridge.
 
     To hardware it is a `Concat` (`parts[0]` = LSB). Indexing returns an `NDSlice` node, never a bit
-    `Slice`. Empty sub-arrays are kept — they are structure — and skipped by `to_verilog`.
+    `Slice`. Empty sub-arrays are kept — they are structure — and skipped during Verilog emission.
     """
 
     def __init__(self, parts: Sequence):
@@ -128,12 +128,6 @@ class IRComposite(Concat):
     def depth(self) -> int:
         """Nesting depth; 1 = a list of leaves (a scalar slice or fold is a leaf)."""
         return 1 + max((p.depth() for p in self.parts if isinstance(p, IRComposite)), default=0)
-
-    def to_verilog(self) -> str:
-        live = [p for p in self.parts if p.typ.width > 0]
-        if not live:
-            raise ValueError("cannot emit a zero-width aggregate")
-        return "{" + ", ".join(p.to_verilog() for p in reversed(live)) + "}"
 
     def lean(self, visit: Visit) -> str:
         """This node as a (nested) Lean list."""

@@ -408,7 +408,7 @@ class Simulator(SimulatorBase):
 
     def _resolve_expr(self, what):
         """Resolve string or Signal/Expr into an Expr. Avoid equality tests."""
-        if isinstance(what, Signal):
+        if isinstance(what, Expr):
             return what
         if isinstance(what, str):
             # find by name via identity (no __eq__)
@@ -416,9 +416,6 @@ class Simulator(SimulatorBase):
                 if s.name == what:
                     return s
             raise KeyError(f"No signal named '{what}' in module {self.m.name}.")
-        # treat any Expr-like object (duck-typed)
-        if hasattr(what, "to_verilog"):
-            return what
         raise TypeError(f"peek/watch expects signal name or Expr, got {type(what)}")
 
     # --- public APIs ---

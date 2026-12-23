@@ -114,6 +114,40 @@ def test_model_variant_verifies_the_same_impl_design(db):
     assert model.to_ir().variant == "model" and " * " in model.to_verilog("m")
 
 
+@pytest.mark.parametrize("variant", ["impl", "model"])
+def test_clone_reuses_resolved_configuration_for_verification(db, variant):
+    offsets = iter([3])  # The configuration source can only be read once.
+
+    class Offset(VerifiedComponent):
+        def __init__(self, offset=None):
+            self.offset = next(offsets) if offset is None else offset
+            self.io = IORecord(a=Input(UInt(4)), y=Output(UInt(5)))
+            self.build()
+
+        def clone(self):
+            return type(self)(offset=self.offset)
+
+        def elaborate(self):
+            self.io.y <<= self.io.a + self.offset
+
+        def model(self):
+            self.io.y <<= self.offset + self.io.a
+
+    with build_context(variant, db=db, verify=True):
+        comp = Offset()
+    assert comp.design_db.method == "cec"
+    assert comp.to_ir().variant == variant
+
+
+def test_clone_cannot_verify_a_component_against_itself(db):
+    class InvalidClone(WrongMul4):
+        def clone(self):
+            return self
+
+    with build_context(db=db, verify=True), pytest.raises(DesignDBError, match=r"clone\(\).*fresh"):
+        InvalidClone()
+
+
 def test_wrong_elaborate_is_rejected_and_nothing_is_admitted(db):
     with build_context(db=db):
         key = Mul4().design_db.spec_key                        # same model -> same slot as WrongMul4
