@@ -60,6 +60,9 @@ class Array(HDLComposite[ArrayType]):
         value._elems = [port(layout.element) for _ in range(layout.length)]
         return value
 
+    def _auto_name_stem(self) -> str:
+        return "array"
+
     def __len__(self) -> int:
         return len(self._elems)
 

@@ -190,6 +190,45 @@ assert tx4.data.is_last() is tx4.data.header.last
 assert Packet4.type().width == 28 and Packet.type().width == 16
 ```
 
+### Define your own type
+
+A new composite needs no change inside Spire. Its descriptor names the value class
+through `value_class`, and `Wire`, `Input`, `Output`, `Register`, arrays, records and
+`pipeline` then accept it. For a number format, derive the value class from `Numeric`,
+which stores the packed word in `.bits`:
+
+```python
+from dataclasses import dataclass
+from spire import HDLCompositeType
+from spire.composite.base import Numeric
+
+@dataclass(frozen=True)
+class PositType(HDLCompositeType["Posit"]):
+    width: int
+    es: int
+
+    @property
+    def value_class(self):
+        return Posit
+
+class Posit(Numeric[PositType]):
+    @property
+    def sign(self):
+        return self.bits[self.width - 1]
+
+x = Input(PositType(8, es=1))
+assert isinstance(x, Posit) and x.bits.name == "x"
+assert isinstance(Wire(ArrayType(x.typ, 4))[0], Posit)
+```
+
+Add arithmetic as methods or operators of the value class. Override `to_hdl_type()`
+in the descriptor if the packed word is signed.
+
+Often an existing type is enough: bfloat16 is `FloatingPointType(8, 7)`, and a complex
+number can be a `Record` with two fields. For a value with several children that is
+not a record, derive from `HDLComposite` and implement `to_list_first_level()` and
+`from_layout(layout, port)`, where `port(typ)` creates each child.
+
 ## Ports, channels and storage
 
 [`Shape[T]`](../src/spire/shape.py) is the common annotation for a descriptor

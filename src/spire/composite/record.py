@@ -70,6 +70,9 @@ class CompositeRecord(HDLComposite["RecordType[Any]"]):
             raise AttributeError(f"Cannot delete record field {name!r}")
         super().__delattr__(name)
 
+    def _auto_name_stem(self) -> None:
+        return None   # the fields of an unnamed record keep their own names
+
     def _named_children(self) -> list[tuple[str, HDLValue]]:
         return [(key, getattr(self, key)) for key in self.typ.fields]
 

@@ -60,7 +60,11 @@ def SInt(w: int) -> HDLType:
 
 
 class HDLCompositeType[T](HDLShape[T]):
-    """A structured layout with a packed storage type."""
+    """A structured layout with a packed storage type.
+
+    Every subclass defines ``value_class``, as an attribute or a property: the ``HDLComposite`` class that
+    ``Wire(layout)`` and the other constructors build, through its ``from_layout(layout, port)``.
+    """
 
     def to_hdl_type(self) -> HDLType:
         return UInt(self.width)

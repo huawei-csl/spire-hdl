@@ -29,6 +29,12 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
         HDLComposite.__init__(value, layout)
         return value
 
+    @classmethod
+    def from_layout(cls, layout: Layout, port) -> Self:
+        """Build a fresh value for ``Wire(layout)`` and the other constructors. ``port(typ)`` creates each child with
+        the requested signal kind."""
+        raise TypeError(f"{cls.__name__} must implement from_layout(layout, port) to be built from a descriptor")
+
     @abstractmethod
     def to_list_first_level(self) -> List[HDLValue]:
         """Return this composite's ordered first-level children (leaf ``Expr`` or nested ``HDLComposite``)."""
@@ -94,6 +100,16 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
                 child._assign_port_names(base + (child._given_name or key))
             elif isinstance(child, Signal):
                 child.name = base + (child._given_name or key)
+
+    def _auto_name_stem(self) -> str | None:
+        """First part of the generated name when an unnamed port has no variable to take its name from. ``None`` adds
+        no prefix at all: the children then keep their own names."""
+        return next(self.signals()).kind
+
+    def _name_port(self, name: str | None, prefix: str) -> None:
+        """Name a freshly constructed port: ``name`` as the user gave it, ``prefix`` as resolved."""
+        self._given_name = name
+        self._assign_port_names(prefix)
 
     def flip(self) -> Self:
         """Reverse the direction of every leaf in place (``input``<->``output``; ``wire``/``reg``
@@ -211,6 +227,12 @@ class Numeric[Format: HDLCompositeType](HDLComposite[Format]):
         if isinstance(self._bits, Signal):
             self._given_name = self._bits._given_name
 
+    @classmethod
+    def from_layout(cls, layout: Format, port) -> Self:
+        value = cls._allocate(layout)
+        value._bits = port(layout.to_hdl_type(), name="bits")   # a placeholder: _name_port() sets the real name
+        return value
+
     @property
     def bits(self) -> Expr:
         return self._bits
@@ -227,6 +249,11 @@ class Numeric[Format: HDLCompositeType](HDLComposite[Format]):
         # The packed signal is the port itself, with no extra index.
         if isinstance(self._bits, Signal) and prefix:
             self._bits.name = prefix
+
+    def _name_port(self, name: str | None, prefix: str) -> None:
+        super()._name_port(name, prefix)
+        if isinstance(self._bits, Signal):
+            self._bits._given_name = name
 
 
 # A "Connectable" is anything that can report (leaf, direction) pairs: an HDLComposite or a

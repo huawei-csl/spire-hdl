@@ -9,7 +9,7 @@ from spire import (
     Output, Record, RecordType, Register, SInt, Signal, Simulator, UInt, Wire, connect, pipeline,
 )
 from spire.composite.array import Array
-from spire.composite.base import HDLComposite
+from spire.composite.base import HDLComposite, Numeric
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.floating_point import FloatingPoint, FloatingPointType
 from spire.composite.record import CompositeRecord
@@ -485,3 +485,58 @@ def test_custom_composite_rebuilds_from_its_descriptor():
         assert view.typ is layout and view.width == 7
         assert view.typ.unit == "cycles"
         assert view.word.kind == "wire" and view.word is not source.word
+
+
+@dataclass(frozen=True)
+class PositType(HDLCompositeType["Posit"]):
+    width: int
+    es: int
+
+    @property
+    def value_class(self):
+        return Posit
+
+
+class Posit(Numeric[PositType]):
+    pass
+
+
+@pytest.mark.parametrize("fmt", [PositType(8, es=1), FixedPointType(8, 4), FloatingPointType(5, 2)],
+                         ids=["custom", "fixed", "float"])
+def test_custom_numeric_format_behaves_like_a_built_in_one(fmt):
+    class Pair(Record):
+        a = fmt
+        b = UInt(2)
+
+    source = Input(fmt)
+    named = Output(fmt, name="given")
+    assert (source.bits.name, source.bits.kind, source._given_name) == ("source", "input", None)
+    assert (named.bits.name, named.bits.kind, named._given_name, named.bits._given_name) == (
+        "given", "output", "given", "given")
+    unassigned = [Wire(fmt)][0]
+    assert unassigned.bits.name.startswith("wire_")
+    assert [s.name for s in Wire(ArrayType(fmt, 2), name="v").signals()] == ["v_0", "v_1"]
+    assert [s.name for s in Wire(Pair, name="p").signals()] == ["p_a", "p_b"]
+    assert [s.name for s in Wire(Pair).signals()] == ["a", "b"]
+    for view in (source.get_wire_clone(), Register(fmt).value, pipeline(source), Wire(ArrayType(fmt, 2))[1],
+                 Wire(Pair).a):
+        assert type(view) is fmt.value_class and view.typ is fmt
+        assert view.bits.typ == fmt.to_hdl_type() and view.bits.kind == "wire"
+
+
+def test_incomplete_custom_type_says_what_is_missing():
+    class NoValueClass(HDLCompositeType):
+        width = 4
+
+    class NoFromLayout(HDLComposite):
+        def to_list_first_level(self):
+            return []
+
+    class Unbuildable(HDLCompositeType):
+        width = 4
+        value_class = NoFromLayout
+
+    with pytest.raises(TypeError, match="NoValueClass: it must define value_class"):
+        Wire(NoValueClass())
+    with pytest.raises(TypeError, match="NoFromLayout must implement from_layout"):
+        Wire(Unbuildable())

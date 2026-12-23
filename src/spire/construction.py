@@ -19,27 +19,22 @@ if TYPE_CHECKING:
 
 
 def _build(port, spec, name):
-    """Expand a descriptor with fresh leaves of the requested port kind."""
-    from spire.composite.array import ArrayType
-    from spire.composite.fixed_point import FixedPoint, FixedPointType
-    from spire.composite.floating_point import FloatingPoint, FloatingPointType
+    """Expand a descriptor with fresh leaves of the requested port kind.
+
+    The descriptor names its value class, so new composite types need no change here.
+    """
     from spire.composite.record import layout_of
 
     spec = layout_of(spec)
-    if isinstance(spec, FixedPointType):
-        return FixedPoint(spec, bits=port(spec.to_hdl_type(), name=name))
-    if isinstance(spec, FloatingPointType):
-        return FloatingPoint(spec, bits=port(spec.to_hdl_type(), name=name))
-
     value_class = getattr(spec, "value_class", None)
     if value_class is None:
-        raise TypeError(f"Unsupported descriptor {type(spec).__name__}")
+        raise TypeError(f"Unsupported descriptor {type(spec).__name__}: it must define value_class, the HDLComposite "
+                        f"class to build (see 'Define your own type' in docs/README_type_system.md)")
     value = value_class.from_layout(spec, port)
-    prefix = name or ""
-    if isinstance(spec, ArrayType) and name is None:
-        prefix = infer_signal_name_from_assignment("array", "signal", __file__)
-    value._given_name = name
-    value._assign_port_names(prefix)
+    prefix = name
+    if name is None and (stem := value._auto_name_stem()) is not None:
+        prefix = infer_signal_name_from_assignment(stem, "signal", __file__)
+    value._name_port(name, prefix or "")
     return value
 
 

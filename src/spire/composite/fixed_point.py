@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from enum import Enum
 from typing import Optional
@@ -27,6 +29,10 @@ class FixedPointType(HDLCompositeType["FixedPoint"]):
         if not (0 <= self.width_frac <= self.width_total):
             raise ValueError("FixedPointType.width_frac must be in [0, width_total]")
         object.__setattr__(self, "width", self.width_total)
+
+    @property
+    def value_class(self) -> type[FixedPoint]:
+        return FixedPoint
 
     @property
     def width_int(self) -> int:
