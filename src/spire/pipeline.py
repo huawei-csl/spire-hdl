@@ -27,7 +27,8 @@ from typing import overload
 from spire.composite.base import HDLComposite
 from spire.composite.register import CompositeRegister
 from spire.control_structures import _ConditionalContext
-from spire.expr import Expr, ExprLike, Register, as_expr
+from spire.construction import Register
+from spire.expr import Expr, ExprLike, as_expr
 from spire.signal_name_inference import resolve_name, sanitize_signal_name
 
 __all__ = ["pipeline"]

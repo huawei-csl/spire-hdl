@@ -27,16 +27,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from spire.expr import (
-    Bool,
-    Register,
-    Signal,
-    UInt,
-    Wire,
-    mux,
-)
+from spire.construction import Input, Output, Register, Wire
+from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
 
 

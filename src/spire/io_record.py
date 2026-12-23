@@ -1,8 +1,8 @@
 """Composite-backed IO container for :class:`~spire.component.Component`.
 
 ``IORecord`` is the canonical way to declare a Component's IO. Field names become signal names
-(no name triplication), and direction is given by the :class:`~spire.expr.Input` /
-:class:`~spire.expr.Output` constructors rather than a ``kind=`` string. Because
+(no name triplication), and direction is given by the :class:`~spire.construction.Input` /
+:class:`~spire.construction.Output` constructors rather than a ``kind=`` string. Because
 ``IORecord`` *is* an ``HDLComposite``, IO fields may themselves be nested composites (``Array``,
 records, fixed/float types) and ``to_list()`` flattening, ``width``, ``<<=`` / ``@=`` all come for free.
 
@@ -30,7 +30,8 @@ from __future__ import annotations
 
 from spire.composite.base import Connectable, HDLComposite, T_Comp
 from spire.composite.record import CompositeRecord
-from spire.expr import Input, Output, Signal  # re-exported for `from spire.io_record import ...`
+from spire.construction import Input, Output  # re-exported for `from spire.io_record import ...`
+from spire.expr import Signal
 
 __all__ = ["IORecord", "Input", "Output", "Flipped", "connect", "forward"]
 

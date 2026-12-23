@@ -88,7 +88,12 @@ def test_record_declaration_retains_methods_and_never_shares_hardware():
     assert isinstance(a.header, Header) and isinstance(b.samples, Array)
     assert a.is_last() is a.header.last
     assert a.width == b.width == shape.width == 16
-    assert [s.name for s in a.signals()] == ["header_tag", "header_last", "samples_0", "samples_1"]
+    assert a.header.tag.name != b.header.tag.name
+    for packet in (a, b):
+        root = packet.header.tag.name.removesuffix("_header_tag")
+        assert re.fullmatch(r"wire_\d+_\d+", root)
+        assert [s.name for s in packet.signals()] == [
+            f"{root}_header_tag", f"{root}_header_last", f"{root}_samples_0", f"{root}_samples_1"]
     assert Header.type() is shape.fields["header"]
     assert all(s.kind == "wire" for s in b.signals())
 
@@ -333,7 +338,7 @@ def test_nested_named_record_types_preserve_methods(make):
     assert view.width == layout.width
 
 
-@pytest.mark.parametrize("invalid", [lambda: Wire(Packet), lambda: CompositeRecord, lambda: Wire(UInt(8))])
+@pytest.mark.parametrize("invalid", [lambda: Wire(Packet), lambda: CompositeRecord, lambda: Record, lambda: Wire(UInt(8))])
 def test_storage_rejects_values_and_undeclared_classes(invalid):
     value = invalid()
     for make in (Register, CompositeRegister, lambda s: MemoryPrimitive(s, depth=4),
@@ -523,7 +528,8 @@ def test_custom_numeric_format_behaves_like_a_built_in_one(fmt):
     assert unassigned.bits.name.startswith("wire_")
     assert [s.name for s in Wire(ArrayType(fmt, 2), name="v").signals()] == ["v_0", "v_1"]
     assert [s.name for s in Wire(Pair, name="p").signals()] == ["p_a", "p_b"]
-    assert [s.name for s in Wire(Pair).signals()] == ["a", "b"]
+    pair = Wire(Pair)
+    assert [s.name for s in pair.signals()] == ["pair_a", "pair_b"]
     assert type(Register(fmt)) is fmt.value_class and Register(fmt).bits.kind == "reg"
     for view in (source.get_wire_clone(), CompositeRegister(fmt).value, pipeline(source), Wire(ArrayType(fmt, 2))[1],
                  Wire(Pair).a):
@@ -613,12 +619,9 @@ def test_composites_are_named_after_their_name_or_variable():
         prefixed = [f"bus_{key}" for key in keys]
         assert names(bus) == names(Input(layout, name="bus")) == names(IORecord(bus=Input(layout))) == prefixed
         inline = names(CompositeRecord(bus=Input(layout)))
-        if layout is Header:
-            assert inline == keys
-        else:
-            root = inline[0].rsplit("_", 1)[0]
-            assert re.fullmatch(r"input_\d+_\d+", root)
-            assert inline == [f"{root}_{key}" for key in keys]
+        root = inline[0].rsplit("_", 1)[0]
+        assert re.fullmatch(r"input_\d+_\d+", root)
+        assert inline == [f"{root}_{key}" for key in keys]
     for make in (Wire, Output, Register):    # each passes from_layout the same child constructor
         assert names(make(PairType(("aa", "bb")), name="bus")) == ["bus_aa", "bus_bb"]
     bus = Register(Header)

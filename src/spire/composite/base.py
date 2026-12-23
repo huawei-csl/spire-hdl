@@ -7,7 +7,8 @@ from abc import abstractmethod
 from collections.abc import Iterator
 from typing import List, Self, Tuple, TypeVar, Union, cast
 
-from spire.expr import Const, Expr, ExprLike, Signal, Wire, as_expr, fit_width
+from spire.construction import Wire
+from spire.expr import Const, Expr, ExprLike, Signal, as_expr, fit_width
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
 from spire.shape import HDLCompositeType
 

@@ -65,6 +65,10 @@ A scalar expression such as `a + b` has an `HDLType`. To drive a scalar, use a
 
 ### Concrete types
 
+Import `Wire`, `Input`, `Output` and `Register` from `spire`. The same classes
+are available from `spire.construction` and `spire.expr`. You can also import
+`Input` and `Output` from `spire.io_record`.
+
 The [constructors](../src/spire/construction.py) create fresh hardware from a
 descriptor. `Wire`, `Input`, `Output` and `Register` select the kind of each signal:
 a scalar gives a `Signal`, and a composite keeps its own class with signals of that kind
@@ -232,15 +236,17 @@ Adding an attribute that refers to a child leaves its key unchanged.
 
 ### How signals are named
 
-The constructor uses `name=` or the assignment target as the root name. After allocating
-all children, Spire walks the tree once to name the signals. Each record adds its field
-name, each array adds its index, and a number shares its name with its packed signal.
+The constructor uses `name=`, then the assignment target, then a generated root such as
+`wire_28_0`. After allocating all children, Spire walks the tree once to name the signals.
+Each record adds its field name, each array adds its index, and a number shares its
+name with its packed signal.
 For registers, reset configuration follows naming.
 
 | Code | Signals |
 |---|---|
 | `en = Input(Bool())` | `en` |
 | `rx = Input(Packet)` or `Input(Packet, name="rx")` | `rx_header_tag`, `rx_header_last`, ... |
+| `[Wire(Packet)]` | `wire_28_0_header_tag`, `wire_28_0_header_last`, ... |
 | `lanes = Wire(ArrayType(UInt(8), 2))` | `lanes_0`, `lanes_1` |
 | `IORecord(rx=Input(Packet))` | `rx_header_tag`, `rx_header_last`, ... |
 | `tx = Stream(UInt(8))` | `tx_valid`, `tx_ready`, `tx_data` |
@@ -250,9 +256,8 @@ For registers, reset configuration follows naming.
 | `y = pipeline(x, 2, name="stage")` | `stage_d1`, `stage_d2` |
 
 Spire can infer the variable only when the source line starts with the assignment.
-Without a root name, records use their field names alone. Other values get a generated
-name such as `wire_28_0`. When you group ports in an `IORecord`, its field names replace
-inferred names. An explicit `name=` replaces the corresponding path segment and leaves
+When you group ports in an `IORecord`, its field names replace inferred and generated
+names. An explicit `name=` replaces the corresponding path segment and leaves
 the structural key used by `connect` unchanged.
 
 ## Ports, channels and storage

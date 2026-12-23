@@ -1,8 +1,9 @@
 """Shared layout metadata and scalar types."""
 from __future__ import annotations
 
+from abc import ABCMeta
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Self, overload
+from typing import TYPE_CHECKING, Any, Self, TypeGuard, overload
 
 from spire.hdl_traits import Assignable
 
@@ -15,6 +16,8 @@ class HDLShape[T]:
     """Common base for scalar and structured metadata."""
     width: int
 
+    # An explicit field declaration like data = Field(UInt(8)) could move these
+    # overloads into Field at the cost of more verbose record declarations.
     if TYPE_CHECKING:
         # Record instances shadow field declarations with hardware of type T.
         @overload
@@ -72,3 +75,28 @@ class HDLCompositeType[T](HDLShape[T]):
 
 # Named Record classes and descriptors both declare hardware without allocating it.
 type Shape[T: Assignable] = HDLShape[T] | type[T]
+
+
+class _RecordMeta(ABCMeta):
+    """Identify named record declarations without importing their implementation."""
+
+    if TYPE_CHECKING:
+        # A nested declaration (header = Header) becomes a Header on instances.
+        @overload
+        def __get__[R](cls: type[R], instance: Record, owner: type | None = None) -> R: ...
+        @overload
+        def __get__[R](cls: type[R], instance: object, owner: type | None = None) -> type[R]: ...
+        def __get__(cls: type, instance, owner=None) -> Any: ...
+
+
+def is_record_class(spec: object) -> TypeGuard[type[Record]]:
+    return isinstance(spec, _RecordMeta)
+
+
+def layout_of(spec: Shape) -> HDLShape:
+    """Resolve a descriptor or a named record class without allocating hardware."""
+    if isinstance(spec, HDLShape):
+        return spec
+    if is_record_class(spec) and hasattr(spec, "_declaration"):
+        return spec.type()
+    raise TypeError(f"Expected an HDLShape (HDLType or composite descriptor) or Record class, got {type(spec).__name__}")

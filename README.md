@@ -56,7 +56,9 @@ See [`README_design_db.md`](docs/README_design_db.md).
 
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
-- **[`spire/expr.py`](src/spire/expr.py)** – the expression DSL. It provides bit-precise types such as `Bool`, `UInt`, and `SInt`, shared-expression caching, and the overloaded arithmetic / bitwise operators that make the Python syntax feel like an HDL.
+- **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
+- **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expressions, arithmetic and bitwise operators, and shared-expression caching.
+- **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
 
@@ -146,8 +148,7 @@ print(demo.to_verilog(name="LogicDemo"))
 **Registers** are created with `Register`, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
 
 ```python
-from spire import Component, IORecord, Output
-from spire.expr import Register, UInt
+from spire import Component, IORecord, Output, Register, UInt
 
 class Counter(Component):
     def __init__(self):

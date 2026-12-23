@@ -3,10 +3,10 @@ from __future__ import annotations
 from typing import Generic
 
 from spire.composite.base import HDLComposite, T_Comp
-from spire.composite.record import layout_of
-from spire.expr import Expr, ExprLike, Register, Wire
+from spire.construction import Register, Wire
+from spire.expr import Expr, ExprLike
 from spire.hdl_traits import HDLValue
-from spire.shape import HDLCompositeType, Shape
+from spire.shape import HDLCompositeType, Shape, layout_of
 from spire.signal_name_inference import resolve_name
 
 

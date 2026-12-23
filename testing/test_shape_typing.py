@@ -5,6 +5,7 @@ from spire import (
     ArrayType, Bool, Flipped, FloatingPointType, HDLShape, HDLType, HDLValue, Input,
     IORecord, Output, Record, RecordType, Register, Shape, Signal, UInt, Wire, pipeline,
 )
+from spire import construction, expr, io_record
 from spire.composite.floating_point import FloatingPoint
 from spire.composite.record import CompositeRecord
 from spire.composite.array import Array
@@ -24,6 +25,18 @@ class Packet(Record):
 
     def is_last(self) -> Signal:
         return self.header.last
+
+
+def test_constructor_imports():
+    assert expr.Input is io_record.Input is Input is construction.Input
+    assert expr.Output is io_record.Output is Output is construction.Output
+    assert expr.Register is Register is construction.Register
+    assert expr.Wire is Wire is construction.Wire
+
+    assert_type(expr.Input(Packet), Packet)
+    assert_type(expr.Output(UInt(4)), Signal)
+    assert_type(expr.Register(Packet), Packet)
+    assert_type(expr.Wire(UInt(4)), Signal)
 
 
 def test_descriptor_and_value_types():
