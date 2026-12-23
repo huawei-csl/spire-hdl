@@ -27,7 +27,7 @@ import contextlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Iterable, List, Optional, Tuple
 
-from spire.expr import Const, Expr, ExprLike, Signal, as_expr, mux
+from spire.expr import Const, Expr, ExprLike, Signal, as_expr, common_type, mux, with_type
 from spire.selection_analysis import DisjointnessTracker
 
 if TYPE_CHECKING:
@@ -367,7 +367,12 @@ def _patch_signal_drive() -> None:
             fallback = self._driver
             if fallback is None:
                 fallback = self if self.kind == "reg" else Const(0, self.typ)
-            driver = mux(cond, as_expr(driver), fallback)
+            driver = as_expr(driver)
+            if driver.typ.signed != fallback.typ.signed and common_type(driver, fallback).width > self.typ.width:
+                # A mixed-sign mux would be wider than the signal, and the assignment drops the extra bits anyway.
+                # Dropping them before the mux keeps consecutive assignments one chain for `selection_topology`.
+                driver, fallback = with_type(driver, self.typ), with_type(fallback, self.typ)
+            driver = mux(cond, driver, fallback)
 
         drive(self, driver)
         if _ConditionState.selection_topology_stack:

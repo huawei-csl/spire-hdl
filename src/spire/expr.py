@@ -283,7 +283,7 @@ class Const(Expr):
             raise ValueError(f"Const value {self.value} is not representable in {kind}")
 
     def to_verilog(self) -> str:
-        if self.typ.is_bool:
+        if self.typ.is_bool and not self.typ.signed:  # 1'b1 is unsigned, a signed 1-bit "1" is -1
             return "1'b1" if self.value != 0 else "1'b0"
         if self.typ.width == 0:
             raise ValueError("Cannot emit zero-width constants directly; use them only as placeholders in Concat.")
@@ -368,6 +368,19 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
     s = _create_new_shared_wire(to_type)
     s._driver = e
     return s
+
+def with_type(e: Expr, t: HDLType) -> Expr:
+    """`e` fitted to the width and signedness of `t`; like `fit_type`, but adds a wire only to change the signedness."""
+    e = fit_width(e, t)
+    return e if e.typ.signed == t.signed else reinterpret(e, t)
+
+def is_transparent_wire(e: Expr) -> bool:
+    """Whether `e` is an auto-generated wire that only names its driver. A `reinterpret` wire is not transparent: it has
+    the driver's bits but gives them another type."""
+    if not (isinstance(e, Signal) and getattr(e, "_auto_generated", False) and e._driver is not None):
+        return False
+    d = e._driver.typ
+    return e.typ.width == d.width and e.typ.signed == d.signed
 
 # explicit register
 class Register(Signal, metaclass=construction.RegisterMeta):
@@ -549,11 +562,11 @@ def bitwise_result_type(a: Expr, b: Expr) -> HDLType:
     return HDLType(max(a.typ.width, b.typ.width), signed=False)
 
 
-def common_type(a: Expr, b: Expr) -> HDLType:
-    """The narrowest type holding every value of both operands: signed if either is, and an unsigned operand then needs
-    one more bit to stay non-negative."""
-    signed = a.typ.signed or b.typ.signed
-    return HDLType(max(e.typ.width + (signed and not e.typ.signed) for e in (a, b)), signed=signed)
+def common_type(*exprs: Expr) -> HDLType:
+    """The narrowest type holding every value of all operands: signed if any is, and an unsigned operand then needs one
+    more bit to stay non-negative."""
+    signed = any(e.typ.signed for e in exprs)
+    return HDLType(max(e.typ.width + (signed and not e.typ.signed) for e in exprs), signed=signed)
 
 
 def add_result_type(a: Expr, b: Expr) -> HDLType:

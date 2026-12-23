@@ -8,9 +8,11 @@ import operator
 
 import pytest
 
-from spire.expr import SInt, UInt, as_expr, mux
+from spire.control_structures import case_, default, switch_
+from spire.expr import SInt, UInt, as_expr, mux, reinterpret
 from spire.passes.selection_emission import MODES, selection_topology
 from spire.reduce import max_, min_
+from spire.selection_analysis import collect_chain
 from spire.simulator import Simulator
 
 from .harness import diff_sim_vs_aiger, diff_sim_vs_verilog, exhaustive, fresh_ir, output_like
@@ -120,3 +122,66 @@ def test_matrix_max_min_of_signed_and_mixed_items():
         types = [("u", 3), ("u", 3)]
         check(types, lambda a, b: max_([a - b, b - a, -a], topology), lambda a, b: max(a - b, b - a, -a))
         check(types, lambda a, b: min_([a - b, b, a], topology), lambda a, b: min(a - b, b, a))
+
+
+def as_signed(e):
+    return reinterpret(e, SInt(e.typ.width))
+
+
+def pick(sel, arms):
+    e = arms[-1]
+    for i in reversed(range(len(arms) - 1)):
+        e = mux(sel == i, arms[i], e)
+    return e
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_selection_modes_with_retyped_expressions(mode):
+    """A `reinterpret` on top of a cascade, on its arms, on its default or inside its tail keeps its meaning."""
+    s3 = lambda v: v - 8 if v & 4 else v
+    types = [("u", 2), ("u", 3), ("u", 3)]
+    topology = selection_topology(mode)
+    check(types, topology(lambda s, a, b: as_signed(pick(s, [a, b, a ^ b, a & b]))),
+          lambda s, a, b: s3([a, b, a ^ b, a & b][s]))
+    check(types, topology(lambda s, a, b: pick(s, [as_signed(a), b, a, as_signed(a ^ b)])),
+          lambda s, a, b: [s3(a), b, a, s3(a ^ b)][s])
+    check(types, topology(lambda s, a, b: pick(s, [as_signed(e) for e in (a, b, a, a ^ b)])),
+          lambda s, a, b: s3([a, b, a, a ^ b][s]))
+    check(types, topology(lambda s, a, b: mux(s == 0, a, mux(s == 1, b, as_signed(pick(s - 2, [a, b, a]))))),
+          lambda s, a, b: [a, b, s3(a), s3(b)][s])
+    inner = selection_topology("onehot")(pick)                      # a rewritten cascade as another one's default
+    check(types, topology(lambda s, a, b: pick(s, [as_signed(a), as_signed(b), inner(s - 2, [a - b, b - a, a])])),
+          lambda s, a, b: [s3(a), s3(b), a - b, b - a][s])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("typ", [UInt(3), SInt(4), SInt(8)], ids=["u3", "s4", "s8"])
+def test_mixed_sign_conditional_assignments(mode, typ):
+    """Arms of different signedness stay one chain, so the requested topology applies, and values are only wrapped by
+    the assigned signal."""
+    m = fresh_ir("cond")
+    s, a, b = m.input(UInt(2), "s"), m.input(UInt(3), "a"), m.input(SInt(3), "b")
+    y, z = m.output(typ, "y"), m.output(typ, "z")
+
+    def assign(out):
+        with switch_(s):
+            with case_(0):
+                out <<= a
+            with case_(1):
+                out <<= b
+            with case_(2):
+                out <<= a - 1
+            with default():
+                out <<= 1
+
+    assign(z)
+    if typ.width > 3:                                # narrower signals truncate `a - 1`: not a single chain
+        assert len(collect_chain(z._driver)[0]) >= 3
+    with selection_topology(mode):
+        assign(y)
+    sim = Simulator(m)
+    for sv, av, bv in itertools.product(range(4), range(8), range(-4, 4)):
+        sim.set("s", sv).set("a", av).set("b", bv).eval()
+        want = [av, bv, av - 1, 1][sv] % (1 << typ.width)
+        assert [sim.get(n) % (1 << typ.width) for n in "yz"] == [want, want]
+    assert not diff_sim_vs_verilog(m, "sab", exhaustive(2, 3, 3))[0]

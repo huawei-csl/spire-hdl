@@ -22,11 +22,15 @@ constant-folding through a substituted guard (only fires if the inner guard's op
 collapse. For the case where the inner guard is a syntactically different expression but provably the same value
 under the outer guard, the user (or a fixed-point loop) can repeat the pass.
 
+Every rewrite keeps the node's type (``_type_preserving``): a parent extends, slices and compares by its operand's
+width and signedness, so ``x+0→x`` really yields ``x`` widened by the carry bit.
+
 Returns the number of nodes rewritten — useful for callers that want to know whether this pass changed the design.
 """
 
 from __future__ import annotations
 
+import functools
 from typing import Callable, Dict, List
 
 from spire.expr import (
@@ -40,6 +44,8 @@ from spire.expr import (
     Signal,
     Slice,
     Ternary,
+    is_transparent_wire,
+    with_type,
 )
 from spire.memory import _ArrayIndex
 from spire.visitor import ExprVisitor
@@ -64,10 +70,12 @@ class _KeyWalker(ExprVisitor[tuple]):
 
     def visit_signal(self, e: Signal) -> tuple:
         # Auto-shared wires (created by ``_maybe_share``) are transparent for the purposes of structural equality —
-        # their key is the key of their driver. User-named Signals stay opaque (keyed by Python id) so that the pass
-        # never equates e.g. two distinct user inputs that happen to be wired to the same expression elsewhere.
+        # their key is the key of their driver, plus the new type if the wire changes it. User-named Signals stay
+        # opaque (keyed by Python id) so that the pass never equates e.g. two distinct user inputs that happen to be
+        # wired to the same expression elsewhere.
         if getattr(e, "_auto_generated", False) and e._driver is not None:
-            return self.visit(e._driver)
+            key = self.visit(e._driver)
+            return key if is_transparent_wire(e) else ("retype", key, e.typ.width, e.typ.signed)
         return ("sig", id(e))
 
     def visit_op1(self, e: Op1) -> tuple:
@@ -106,7 +114,7 @@ def _mask(width: int) -> int:
 
 
 def _through(e: Expr) -> Expr:
-    """Follow auto-shared (sig_N) wires to their driver. Stops at user-named Signals.
+    """Follow auto-shared (sig_N) wires to their driver. Stops at user-named Signals and at wires that change the type.
 
     ``_maybe_share`` wraps every fresh ``Op``-typed expression in an auto-generated wire on first use, so by the time
     our peepholes see a tree node's children most non-leaf expressions are actually ``Signal(_auto_generated=True)``
@@ -114,8 +122,7 @@ def _through(e: Expr) -> Expr:
     ``Resize(sig_0)`` where ``sig_0._driver`` simplified to a ``Const``, without us having to worry about iteration
     order or run a fixed-point loop.
     """
-    while isinstance(e, Signal) and getattr(e, "_auto_generated", False) \
-            and e._driver is not None:
+    while is_transparent_wire(e):
         e = e._driver
     return e
 
@@ -152,8 +159,11 @@ def _fold_op2(a: Const, b: Const, op: str, typ: HDLType) -> Expr:
     if op == "<=":  return Const(1 if av <= bv else 0, typ)
     if op == ">":   return Const(1 if av >  bv else 0, typ)
     if op == ">=":  return Const(1 if av >= bv else 0, typ)
-    if op == "<<":  return _wrapped_const(av << bv, typ)
-    if op == ">>":  return _wrapped_const((av & _mask(a.typ.width)) >> bv, typ)   # logical, also for signed operands
+    if op in ("<<", ">>"):   # the amount is an unsigned pattern, and `>>` is logical, also for signed operands
+        amount = bv & _mask(b.typ.width)
+        if amount >= max(typ.width, a.typ.width):
+            return Const(0, typ)
+        return _wrapped_const(av << amount if op == "<<" else (av & _mask(a.typ.width)) >> amount, typ)
     return Op2(a, b, op, typ)
 
 
@@ -161,6 +171,19 @@ def _fold_op2(a: Const, b: Const, op: str, typ: HDLType) -> Expr:
 # Per-node simplifiers
 # ---------------------------------------------------------------------------
 
+def _type_preserving(rule: Callable) -> Callable:
+    """Give the result of a rewrite of node ``e`` the type of ``e``, so that no parent reads it differently."""
+    @functools.wraps(rule)
+    def wrapper(e: Expr, *args) -> Expr:
+        new = rule(e, *args)
+        if (new.typ.width, new.typ.signed) != (e.typ.width, e.typ.signed):
+            new = _wrapped_const(new.value, e.typ) if isinstance(new, Const) else with_type(new, e.typ)
+        assert (new.typ.width, new.typ.signed) == (e.typ.width, e.typ.signed)
+        return new
+    return wrapper
+
+
+@_type_preserving
 def _simplify_op1(e: Op1) -> Expr:
     """Op1 peepholes: const fold, double-negation."""
     a = _through(e.a)
@@ -171,6 +194,7 @@ def _simplify_op1(e: Op1) -> Expr:
     return e
 
 
+@_type_preserving
 def _simplify_op2(e: Op2, key_of: Callable[[Expr], tuple]) -> Expr:
     """Op2 peepholes: const fold + boolean/arithmetic identity rules.
 
@@ -219,6 +243,7 @@ def _simplify_op2(e: Op2, key_of: Callable[[Expr], tuple]) -> Expr:
     return e
 
 
+@_type_preserving
 def _simplify_resize(e: Resize) -> Expr:
     """Resize peepholes: no-op resize is identity, Const operand re-types in place."""
     a_t = _through(e.a)
@@ -231,10 +256,11 @@ def _simplify_resize(e: Resize) -> Expr:
     return e
 
 
+@_type_preserving
 def _simplify_slice(e: Slice) -> Expr:
-    """Slice peepholes: full-width slice is identity, Const operand evaluates the bit-select."""
+    """Slice peepholes: full-width slice of an unsigned value is identity, Const operand evaluates the bit-select."""
     a_t = _through(e.a)
-    if e.start == 0 and e.typ.width == a_t.typ.width:
+    if e.start == 0 and e.typ.width == a_t.typ.width and not a_t.typ.signed:
         return a_t
     if isinstance(a_t, Const):
         extracted = (a_t.value >> e.start) & _mask(e.typ.width)
@@ -242,6 +268,7 @@ def _simplify_slice(e: Slice) -> Expr:
     return e
 
 
+@_type_preserving
 def _substitute(expr: Expr, key_to_val: Dict[tuple, Const],
                 key_of: Callable[[Expr], tuple]) -> Expr:
     """Return a tree with all subtrees whose canonical key is in ``key_to_val`` replaced by the corresponding
@@ -310,6 +337,7 @@ def _substitute(expr: Expr, key_to_val: Dict[tuple, Const],
     return expr
 
 
+@_type_preserving
 def _simplify_ternary(e: Ternary, key_of: Callable[[Expr], tuple]) -> Expr:
     """Ternary peepholes: const selector, equal branches, mux-tree guard substitution.
 
@@ -349,7 +377,7 @@ def _simplify_ternary(e: Ternary, key_of: Callable[[Expr], tuple]) -> Expr:
     # unambiguous regardless of signed/unsigned interpretation).
     if e.sel.typ.width == 1:
         if isinstance(a_t, Ternary):
-            sub_a = _substitute(new_a, {sel_key: Const(1, e.sel.typ)}, key_of)
+            sub_a = _substitute(new_a, {sel_key: _wrapped_const(1, e.sel.typ)}, key_of)
             if sub_a is not new_a:
                 new_a = sub_a
         if isinstance(b_t, Ternary):
@@ -552,8 +580,8 @@ def _build_bit_tree(sel: Expr, leaves: List[Expr]) -> Expr:
     return layer[0]
 
 
-def _try_balance_cascade(root: Expr, key_of: Callable[[Expr], tuple],
-                          min_n: int) -> Expr:
+@_type_preserving
+def _try_balance_cascade(root: Expr, key_of: Callable[[Expr], tuple], min_n: int) -> Expr:
     """If `root` heads a cascade of length M = 2^K-1 or M = 2^K with the keys
     {0, 1, ..., M-1} and the SAME sel signal at every level, return a balanced
     bit-tree replacement. Else return `root` unchanged.
