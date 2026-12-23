@@ -63,6 +63,6 @@ def forward(parent: HDLComposite, child: HDLComposite) -> None:
 class IORecord(CompositeRecord):
     """Declare a port hierarchy. Plain CompositeRecord only groups existing values."""
 
-    def __init__(self, **ports: object) -> None:
+    def __init__(self, *, _prefix: str = "", **ports: object) -> None:
         super().__init__(**ports)
-        self._assign_port_names()
+        self._assign_port_names(_prefix)

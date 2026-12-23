@@ -60,12 +60,6 @@ class Array(HDLComposite[ArrayType]):
         value._elems = [port(layout.element) for _ in range(layout.length)]
         return value
 
-    def _named_children(self) -> list[tuple[str, HDLValue]]:
-        return [(str(i), child) for i, child in enumerate(self._elems)]   # positions, whatever other attributes exist
-
-    def _fallback_stem(self) -> str:
-        return "array"
-
     def __len__(self) -> int:
         return len(self._elems)
 

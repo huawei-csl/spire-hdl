@@ -4,7 +4,7 @@ from __future__ import annotations
 import itertools
 from typing import TYPE_CHECKING, Generic, Optional, TypeVar, Union, Sequence
 from spire.signal_name_inference import (
-    infer_signal_name_from_assignment,
+    resolve_name,
     mark_expr_name,
     sanitize_signal_name,
 )
@@ -303,7 +303,8 @@ class Const(Expr):
 
 
 class Signal(Expr, Assignable):
-    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None):
+    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None,
+                 *, _infer_name: bool = True):
         if isinstance(typ, str):
             # Guard against the old argument order Signal(name, typ, kind) — `name` is now last.
             raise TypeError("Signal(typ, kind, name=None): argument order changed — 'name' is now last (pass name= or reorder).")
@@ -311,10 +312,8 @@ class Signal(Expr, Assignable):
             raise TypeError("Signal requires an HDLType and a kind, e.g. Signal(UInt(8), 'input')")
         super().__init__(typ)
         self._given_name = name  # or None ⇒ record machinery may (re)name this leaf from its field path
-        if name is None:
-            # Infer from the assignment target, e.g. ``clk = Signal(UInt(8), "input")`` → ``"clk"``.
-            name = infer_signal_name_from_assignment(kind, "signal", __file__, construction.__file__)
-        self.name = name
+        # A composite supplies the full path after allocating all its children.
+        self.name = resolve_name(name, kind, __file__, construction.__file__) if _infer_name else name or ""
         self.kind = kind  # 'input' | 'output' | 'wire' | 'reg'
         self._driver: Optional[Expr] = None  # for wire/output
         self._init: Optional[Expr] = None  # for reg

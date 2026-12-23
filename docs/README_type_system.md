@@ -225,13 +225,17 @@ in the descriptor if the packed word is signed.
 Often an existing type is enough: bfloat16 is `FloatingPointType(8, 7)`, and a complex
 number can be a `Record` with two fields. For a value with several children that is
 not a record, derive from `HDLComposite` and implement `to_list_first_level()` and
-`from_layout(layout, port)`, where `port(typ, name=None)` creates each child. Store each child in a
-public attribute and it is named after it, so children need no `name=`.
+`from_layout(layout, port)`, where `port(typ, name=None)` creates each child. The default
+structural keys are positions. To give children field names, override `_named_children()`
+and return pairs in packing order, for example `[("a", self.a), ("b", self.b)]`.
+Adding an attribute that refers to a child leaves its key unchanged.
 
 ### How signals are named
 
-A value is called after its `name=`, or else the variable it is assigned to. The signals of
-a composite add their field or attribute name, and arrays add the position:
+The constructor uses `name=` or the assignment target as the root name. After allocating
+all children, Spire walks the tree once to name the signals. Each record adds its field
+name, each array adds its index, and a number shares its name with its packed signal.
+For registers, reset configuration follows naming.
 
 | Code | Signals |
 |---|---|
@@ -239,11 +243,17 @@ a composite add their field or attribute name, and arrays add the position:
 | `rx = Input(Packet)` or `Input(Packet, name="rx")` | `rx_header_tag`, `rx_header_last`, ... |
 | `lanes = Wire(ArrayType(UInt(8), 2))` | `lanes_0`, `lanes_1` |
 | `IORecord(rx=Input(Packet))` | `rx_header_tag`, `rx_header_last`, ... |
+| `tx = Stream(UInt(8))` | `tx_valid`, `tx_ready`, `tx_data` |
+| `rx = Flipped(Flow(Packet))` | `rx_valid`, `rx_data_header_tag`, ... |
+| `port = MemPort(4, 8)` | `port_addr`, `port_wdata`, `port_wen`, `port_rdata` |
+| `y = pipeline(x, 2)` | `y_d1`, `y_d2` |
+| `y = pipeline(x, 2, name="stage")` | `stage_d1`, `stage_d2` |
 
-The variable is only found when the source line starts with the assignment. Otherwise a record
-uses its field names alone, and a scalar, number or array gets a generated name such as
-`wire_28_0`. An `IORecord` names its ports after their fields, whatever variable they had, and
-an explicit `name=` replaces the field name.
+Spire can infer the variable only when the source line starts with the assignment.
+Without a root name, records use their field names alone. Other values get a generated
+name such as `wire_28_0`. When you group ports in an `IORecord`, its field names replace
+inferred names. An explicit `name=` replaces the corresponding path segment and leaves
+the structural key used by `connect` unchanged.
 
 ## Ports, channels and storage
 

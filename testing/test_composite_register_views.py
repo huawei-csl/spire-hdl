@@ -37,6 +37,12 @@ def test_register_view_replaces_explicit_names_without_renaming_the_template():
     assert packet.header.tag.name == "header_id"
 
 
+def test_register_view_keeps_its_storage_name_when_grouped():
+    held = CompositeRegister(_Packet().typ)
+    io = IORecord(payload=held.value)
+    assert [s.name for s in io.signals()] == ["held_valid", "held_data"]
+
+
 def test_register_from_an_array_value():
     reset_shared_cache()
     a = Array([Wire(SInt(6)), Wire(SInt(6))])

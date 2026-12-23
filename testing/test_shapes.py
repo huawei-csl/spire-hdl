@@ -228,7 +228,8 @@ def test_memory_port_uses_the_same_layout_in_both_directions():
     assert isinstance(master.wdata, Packet) and isinstance(master.rdata, Packet)
     assert slave.wdata.header.tag._driver is master.wdata.header.tag
     assert master.rdata.samples[1]._driver is slave.rdata.samples[1]
-    assert master.wdata.header.tag.name == "wdata_header_tag"
+    assert "master_wdata_header_tag" in [s.name for s in master.signals()]
+    assert "slave_rdata_header_tag" in [s.name for s in slave.signals()]
 
 
 def test_record_construction_preserves_order_and_requires_complete_fields():
@@ -579,18 +580,26 @@ class PairType(HDLCompositeType["Pair"]):
 
 
 class Pair(HDLComposite[PairType]):
+    items: list[HDLValue]
+    alias: HDLValue
+    a: HDLValue
+    b: HDLValue
+
     @classmethod
     def from_layout(cls, layout, port):
         value = cls._allocate(layout)
-        value._items = [port(UInt(4), name) for name in layout.names]
-        if layout.listed:
-            value.items = list(value._items)
-        else:
-            value.a, value.b = value._items
+        value.items = [port(UInt(4), name) for name in layout.names]
+        if not layout.listed:
+            value.a, value.b = value.items
         return value
 
     def to_list_first_level(self):
-        return self._items
+        return self.items
+
+    def _named_children(self):
+        if self.typ.listed:
+            return super()._named_children()
+        return [("a", self.a), ("b", self.b)]
 
 
 def test_composites_are_named_after_their_name_or_variable():
@@ -604,11 +613,12 @@ def test_composites_are_named_after_their_name_or_variable():
         prefixed = [f"bus_{key}" for key in keys]
         assert names(bus) == names(Input(layout, name="bus")) == names(IORecord(bus=Input(layout))) == prefixed
         inline = names(CompositeRecord(bus=Input(layout)))
-        if keys == ["0", "1"]:      # positions alone are no names, so a generated prefix is added
-            assert [re.sub(r"_\d+_\d+_", "_N_", name) for name in inline] in (["array_N_0", "array_N_1"],
-                                                                            ["input_N_0", "input_N_1"])
-        else:
+        if layout is Header:
             assert inline == keys
+        else:
+            root = inline[0].rsplit("_", 1)[0]
+            assert re.fullmatch(r"input_\d+_\d+", root)
+            assert inline == [f"{root}_{key}" for key in keys]
     for make in (Wire, Output, Register):    # each passes from_layout the same child constructor
         assert names(make(PairType(("aa", "bb")), name="bus")) == ["bus_aa", "bus_bb"]
     bus = Register(Header)
@@ -623,3 +633,33 @@ def test_array_paths_stay_positional_when_an_attribute_refers_to_an_element():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         connect(other, lanes)
+
+
+def test_nested_construction_resolves_only_the_root_name():
+    layout = ArrayType(Packet, 2, 2)
+    with patch("spire.signal_name_inference._user_frame", return_value=None) as lookup:
+        stage = Register(layout, name="stage", init=5)
+        lookup.assert_not_called()
+        assert "stage_1_0_samples_1" in [s.name for s in stage.signals()]
+        Input(layout)
+        lookup.assert_called_once()
+        lookup.reset_mock()
+        view = CompositeRegister(layout, name="word").value
+        lookup.assert_not_called()
+        assert "word_1_0_header_last" in [s.name for s in view.signals()]
+
+
+def test_named_stream_prefix_survives_grouping_with_nested_payload():
+    tx = Stream(ArrayType(Packet, 2, 2), name="tx")
+    assert "tx_data_1_0_header_last" in [s.name for s in tx.signals()]
+    io = IORecord(bus=IORecord(link=tx))
+    assert "bus_tx_data_1_0_header_last" in [s.name for s in io.signals()]
+
+
+def test_custom_keys_are_independent_of_aliases_and_explicit_names():
+    layout = PairType(("left", "right"), listed=True)
+    pair = Input(layout, name="pair")
+    pair.alias = pair.items[0]
+    assert pair._leaf_paths() == ["0", "1"]
+    assert [s.name for s in IORecord(bus=pair).signals()] == ["pair_left", "pair_right"]
+    assert Input(PairType())._leaf_paths() == ["a", "b"]

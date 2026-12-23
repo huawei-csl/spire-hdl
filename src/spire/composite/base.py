@@ -32,7 +32,7 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
     @classmethod
     def from_layout(cls, layout: Layout, port) -> Self:
         """Build a fresh value for ``Wire(layout)`` and the other constructors. ``port(typ, name=None)``
-        creates each child with the requested signal kind."""
+        creates each child with the requested signal kind. Full names are assigned after construction."""
         raise TypeError(f"{cls.__name__} must implement from_layout(layout, port) to be built from a descriptor")
 
     @abstractmethod
@@ -93,12 +93,8 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
                 child._copy_name_from(original)
 
     def _named_children(self) -> List[Tuple[str, HDLValue]]:
-        """(local_key, child) pairs for one structural level. The key is the public attribute that holds the child, else
-        its position (``Array`` and friends); records override this with field names."""
-        def key(i: int, child: HDLValue) -> str:
-            # `is`, because == on signals builds hardware
-            return next((k for k, v in vars(self).items() if v is child and not k.startswith("_")), str(i))
-        return [(key(i, child), child) for i, child in enumerate(self.to_list_first_level())]
+        """Structural keys in packing order. Override for named fields, otherwise use positions."""
+        return [(str(i), child) for i, child in enumerate(self.to_list_first_level())]
 
     def _leaf_paths(self, prefix: str = "") -> List[str]:
         """Structural field/index path per leaf, in ``to_list()`` order (``bus.hdr.addr``)."""
@@ -112,26 +108,16 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
         return paths
 
     def _assign_port_names(self, prefix: str = "") -> None:
-        """Name every leaf ``<prefix>_<field/index path>``, with an explicit user-chosen name as
-        the last segment. Rebuilt from scratch each call, so outer re-walks never duplicate segments."""
-        base = f"{prefix}_" if prefix else ""
+        """Assign paths from local keys. Only an explicit name survives regrouping."""
         for key, child in self._named_children():
-            if isinstance(child, HDLComposite):
-                child._assign_port_names(base + (child._given_name or key))
-            elif isinstance(child, Signal):
-                child.name = base + (child._given_name or key)
-
-    def _fallback_stem(self) -> str | None:
-        """First part of a generated name, for a port with neither a name nor a variable. ``None`` when every child has
-        a name of its own, so that no prefix is needed."""
-        needs_prefix = any(key.isdigit() and not getattr(child, "_given_name", None)
-                           for key, child in self._named_children())
-        return next(self.signals()).kind if needs_prefix else None
-
-    def _name_port(self, name: str | None, prefix: str) -> None:
-        """Name a freshly constructed port: ``name`` as the user gave it, ``prefix`` as resolved."""
-        self._given_name = name
-        self._assign_port_names(prefix)
+            if not isinstance(child, (HDLComposite, Signal)):
+                continue
+            local = child._given_name if child._given_name is not None else key
+            path = f"{prefix}_{local}" if prefix else local
+            if isinstance(child, Signal):
+                child.name = path
+            else:
+                child._assign_port_names(path)
 
     def flip(self) -> Self:
         """Reverse the direction of every leaf in place (``input``<->``output``; ``wire``/``reg``
@@ -252,7 +238,7 @@ class Numeric[Format: HDLCompositeType](HDLComposite[Format]):
     @classmethod
     def from_layout(cls, layout: Format, port) -> Self:
         value = cls._allocate(layout)
-        value._bits = port(layout.to_hdl_type(), name="bits")   # a placeholder: _name_port() sets the real name
+        value._bits = port(layout.to_hdl_type())
         return value
 
     @property
@@ -268,19 +254,10 @@ class Numeric[Format: HDLCompositeType](HDLComposite[Format]):
         self._bits.assign(bits)
 
     def _assign_port_names(self, prefix: str = "") -> None:
-        # The packed signal is the port itself, with no extra index.
-        if isinstance(self._bits, Signal) and prefix:
-            self._bits.name = prefix
-
-    def _fallback_stem(self) -> str:
-        return next(self.signals()).kind
-
-    def _name_port(self, name: str | None, prefix: str) -> None:
-        super()._name_port(name, prefix)
+        # A number and its packed signal share a name, with no extra path segment.
         if isinstance(self._bits, Signal):
-            self._bits._given_name = name
-            if name is not None:
-                self._bits.name = name   # even an empty one, so that emission rejects it
+            self._bits.name = prefix
+            self._bits._given_name = self._given_name
 
 
 # A "Connectable" is anything that can report (leaf, direction) pairs: an HDLComposite or a

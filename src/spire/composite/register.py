@@ -7,7 +7,7 @@ from spire.composite.record import layout_of
 from spire.expr import Expr, ExprLike, Register, Wire
 from spire.hdl_traits import HDLValue
 from spire.shape import HDLCompositeType, Shape
-from spire.signal_name_inference import infer_signal_name_from_assignment
+from spire.signal_name_inference import resolve_name
 
 
 class CompositeRegister(HDLComposite[HDLCompositeType[T_Comp]], Generic[T_Comp]):
@@ -41,8 +41,7 @@ class CompositeRegister(HDLComposite[HDLCompositeType[T_Comp]], Generic[T_Comp])
         if isinstance(init, HDLComposite):
             raise ValueError("CompositeRegister init must be a constant packed value (int), not a composite instance")
         super().__init__(layout)
-        if name is None:
-            name = infer_signal_name_from_assignment("reg", "signal", __file__)
+        name = resolve_name(name, "reg", __file__)
         self._reg = Register(layout.to_hdl_type(), name=name, init=init, reset=reset)
         self.name = self._reg.name
 
@@ -63,12 +62,10 @@ class CompositeRegister(HDLComposite[HDLCompositeType[T_Comp]], Generic[T_Comp])
     @property
     def value(self) -> T_Comp:
         """A structured view of the register contents (a new view on every read)."""
-        view = Wire(self.typ)
+        view = Wire(self.typ, name=self.name)
         leaves = list(view.signals())
         if len(leaves) == 1:
             leaves[0].name = f"{self.name}_q"
-        else:
-            view._assign_port_names(self.name)
         view <<= self._reg
         return view
 

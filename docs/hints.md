@@ -87,8 +87,8 @@ it returns the same type as its input, so aggregates come back as aggregates:
 ```python
 from spire import pipeline
 
-y  = pipeline(x)                        # 1 cycle (default), stages named x_d1 …
-y  = pipeline(x, 3)                     # 3 chained registers
+y  = pipeline(x)                        # 1 cycle (default), register y_d1
+y  = pipeline(x, 3)                     # 3 chained registers y_d1, y_d2, y_d3
 y  = pipeline(x, 2, enable=fire)        # holds while `enable` is low
 vd = pipeline(vec, 2)                   # Array/record/FixedPoint → same shape, delayed
 ```

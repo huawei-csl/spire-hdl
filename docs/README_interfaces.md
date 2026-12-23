@@ -24,8 +24,21 @@ the data). From that single definition you get the rest:
 - **behaviour as methods** — because an interface *is* a class, helpers like `Stream.fire()` live on
   it.
 
-Nesting an interface inside a Component's `IORecord` gives **hierarchical port names**
-(`out_valid`, `out_ready`, `out_data`), so multiple instances never collide.
+## Interface names
+
+`Stream`, `Flow` and `MemPort` use the explicit `name=` or the Python assignment target as
+their prefix. This works through `Flipped` too. If neither is available, Spire generates a
+prefix such as `stream_42_0`.
+
+| Construction | Port names |
+|---|---|
+| `tx = Stream(UInt(8))` | `tx_valid`, `tx_ready`, `tx_data` |
+| `rx = Flipped(Flow(UInt(8)))` | `rx_valid`, `rx_data` |
+| `bus = MemPort(4, 8, name="ram")` | `ram_addr`, `ram_wdata`, `ram_wen`, `ram_rdata` |
+
+An enclosing `IORecord` replaces an inferred or generated prefix with the field name.
+For example, `self.io = IORecord(out=tx, port=bus)` gives `out_valid` and `ram_addr`.
+The explicit `ram` survives grouping, and `self.io` adds no prefix.
 
 ## The built-in interfaces
 

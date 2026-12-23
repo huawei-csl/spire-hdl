@@ -264,10 +264,11 @@ word <<= a
 b = word.value          # a's type, one cycle later
 ```
 
-The register is named `name`; the view's leaves are named after it — `a_reg_valid`, `a_reg_data`
-for a record, `a_reg_0`, `a_reg_1` for an array, `a_reg_q` for a single-leaf composite. `.value`
-builds a new view on every read, so bind it once. The view is for reading: assign the next state
-to the register itself.
+The view uses the register name as its explicit prefix. For example, a record has wires
+`a_reg_valid` and `a_reg_data`, an array has `a_reg_0` and `a_reg_1`, and a single-leaf
+composite has `a_reg_q`. Grouping the view in an `IORecord` preserves the register prefix.
+Each read of `.value` builds a fresh view, so bind it once and assign the next state to
+the register itself.
 
 ---
 
@@ -280,18 +281,21 @@ same composite type, so field access, indexing and arithmetic keep working on th
 ```python
 from spire import pipeline
 
-vec_d  = pipeline(vec, 2)                  # Array  -> Array,  2 cycles later
-pkt_d  = pipeline(pkt)                      # record -> record, 1 cycle (default)
-acc_d  = pipeline(acc, 2)                   # CompositeRegister -> its .value type, delayed
-fp_d   = pipeline(fp, 2, enable=fire)       # stalls while `enable` is low
+lanes = pipeline(vec, 2)                 # Array, two cycles later
+held = pipeline(pkt)                     # record, one cycle later
+result = pipeline(acc, 2)                # CompositeRegister, read as its .value type
+sample = pipeline(fp, 2, enable=fire)    # stalls while enable is low
 ```
 
-Each stage is one packed `CompositeRegister`. Stage names end in `_d1`, `_d2` and so on.
+Each composite stage is one packed `CompositeRegister`. For any input type, `pipeline`
+uses `name=`, then the result variable, then a generated prefix such as `pipe_42_0`.
+For example, `lanes` above uses `lanes_d1` and `lanes_d2`.
+
 For a payload with a separate valid bit, use `pipeline(pkt, 2, reset=False)`
 and `pipeline(valid, 2, init=0)`. Give both pipelines the same enable signal.
 Only read the delayed payload when its delayed valid bit is high.
-The result is the last stage's `.value`, with leaf names such as `pkt_d2_valid`,
-`vec_d2_0` or `fp_d2_q`. Passing a `CompositeRegister` delays its contents.
+The result is the last stage's `.value`, with leaf names such as `held_d1_valid`,
+`lanes_d2_0` or `sample_d2_q`. Passing a `CompositeRegister` delays its contents.
 See [`testing/test_pipeline.py`](../testing/test_pipeline.py).
 
 ---
