@@ -367,9 +367,10 @@ with build_context(variant="model", verify=True):
 defines `model()` must call `build()`; a plain `Component` (whose `build()` is `elaborate()`) is unaffected.
 `VerifiedComponent` mixes into an existing component: `class Fast(Existing, VerifiedComponent)`.
 
-**What the DB does, in `spire.design_db.build.admit()`.** The instance holds one graph; the other comes from
-re-constructing the class with the same arguments under the flipped variant (no DB there, so no recursion) — the
-constructor arguments must therefore be plain configuration, not live signals. `register_slot(model)` keys the slot by
+**How the second graph is built.** By default, `clone()` reruns the constructor with the original arguments
+to build the other variant. Override `clone()` to reuse configuration generated during construction.
+
+**What the DB does, in `spire.design_db.build.admit()`.** `register_slot(model)` keys the slot by
 the model's IR and ports. With `verify`, `ensure_verification` settles the oracle where the DB itself refuses to
 choose: a combinational slot keeps the CEC default; `lean_proof()` defined on the class selects the Lean tier (fresh
 slot or CEC default; a slot frozen with another method raises); `tier="sim"` freezes the auto simulation harness on a
@@ -712,6 +713,7 @@ supported. For efficiency, run one filler per slot at a time when possible.
 | `@from_design_db(objective=, metric=, pin=, fill=, name=, db=)` | Register, select, and splice. Misses use the original logic. |
 | `register_slot(ir_or_component, db=None, *, name=None, params=None) -> spec_key` | Register a slot idempotently. `params`: slot parameters, part of the key. |
 | `VerifiedComponent` — `model()`, `lean_proof()`, `slot_name`, `build()` | Class-level slot: `model()` is the golden, `elaborate()` the design; `build()` constructs one graph per instance. |
+| `VerifiedComponent.clone()` | Builds a fresh instance under the active build context. Override to reuse resolved configuration. |
 | `build_context(variant="impl"\|"model", *, db=, verify=, tier=, source=, budget_s=, workspace=)` / `BuildPolicy` | Scoped policy for `build()`; nested constructions inherit it. |
 | `admit(model_ir, impl_ir, *, name=, name_prefix=, proof=NO_PROOF, tier=, verify=, source=, budget_s=, workspace=, provenance=, db=) -> AdmitResult` | Register the golden, settle the oracle, gate the design (what `build()` calls). |
 | `ensure_verification(spec_key, *, lean=False, tier=None, db=None) -> method` | Freeze an oracle where the slot has none and the caller chose (`lean`, or `tier="sim"`); returns the method. |

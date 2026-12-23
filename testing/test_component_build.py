@@ -63,6 +63,49 @@ def test_default_build_is_impl_and_rtl_is_identical_with_and_without_model():
     assert "impl_acc4" in modelled and "model_prod" not in modelled and " * " not in modelled
 
 
+def test_component_forwards_constructor_arguments_and_finalizes_once():
+    events = []
+
+    class Tagged(ShiftAdd):
+        def __new__(cls, *, tag):
+            events.append(("new", tag))
+            return super().__new__(cls)
+
+        def __init__(self, *, tag):
+            super().__init__()
+            events.append(("init", tag))
+
+        def _finalize(self):
+            events.append(("finalize", self.io.p.name))
+            super()._finalize()
+
+    comp = Tagged(tag="mul")
+    assert events == [("new", "mul"), ("init", "mul"), ("finalize", "p")]
+    assert comp.io.p._owning_component is comp
+    assert not hasattr(comp, "_ctor_args")
+
+
+def test_clone_replays_positional_and_keyword_arguments_in_active_context():
+    class Offset(VerifiedComponent):
+        def __init__(self, width, *, offset):
+            self.io = IORecord(a=Input(UInt(width)), y=Output(UInt(width)))
+            self.offset = offset
+            self.build()
+
+        def elaborate(self):
+            self.io.y <<= self.io.a + self.offset
+
+        def model(self):
+            self.io.y <<= self.offset + self.io.a
+
+    original = Offset(8, offset=3)
+    with build_context("model"):
+        twin = original.clone()
+    assert original.to_ir().variant == "impl" and twin.to_ir().variant == "model"
+    assert twin.io.a is not original.io.a and twin.io.y is not original.io.y
+    assert Simulator(twin).set("a", 100).eval().get("y") == 103
+
+
 def test_model_variant_builds_only_the_model_graph():
     reset_shared_cache()
     impl = ShiftAddMul()

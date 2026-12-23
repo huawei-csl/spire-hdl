@@ -27,21 +27,13 @@ from spire.composite.record import CompositeRecord, _to_composite, iter_values
 
 
 class _ComponentMeta(abc.ABCMeta):
-    """Run ``_finalize()`` once, right after a Component is fully constructed.
-
-    Hooking the metaclass ``__call__`` (instead of wrapping ``__init__`` in ``__init_subclass__``)
-    fires the hook exactly once for the outermost ``Cls(...)``: a subclass ``__init__`` that calls
-    ``super().__init__()`` does NOT re-trigger it, so no re-entrancy bookkeeping is needed and the
-    user's ``__init__`` is left untouched (clean tracebacks; works with ``@dataclass`` IO).
-    """
+    """Finalize each component once, after the outermost ``__init__`` returns."""
 
     def __call__(cls, *args, **kwargs):
         # Construction always elaborates with clean condition state: an enclosing if_ gates assignments, not
         # elaboration, and pending if-chains cannot leak in either direction across the component boundary.
         with fresh_condition_scope():
-            obj = cls.__new__(cls)                    # ABCMeta enforces abstractness here
-            obj._ctor_args = (args, kwargs)           # component_verified: build() re-constructs a twin from these
-            obj.__init__(*args, **kwargs)             # the full __init__ chain
+            obj = super().__call__(*args, **kwargs)
             obj._finalize()
         return obj
 
