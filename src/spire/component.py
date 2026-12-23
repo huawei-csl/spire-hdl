@@ -272,8 +272,7 @@ class CustomVerilogComponent(Component):
           is part of the simulation model and is absorbed like any other internal signal;
         - stops at this component's own *input* leaves: external values enter only through the IO boundary
           (a signal captured directly at construction and used by ``elaborate`` would be absorbed as internal);
-        - for blackboxes, sets ``self._is_blackbox`` when no output had an elaborate driver — the cue the
-          collector uses to peer-seed the inputs.
+        - sets ``self._is_blackbox`` when no output had an elaborate driver, so MLIR can reject a missing model.
         """
         ports = list(self.get_ios().signals())
         io_ids = {id(s) for s in ports}

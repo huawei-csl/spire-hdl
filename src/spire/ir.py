@@ -214,7 +214,8 @@ class SpireIR:
         Depth model:
           - Op1/Op2/Ternary each add 1 level
           - Concat/Slice/Resize add 0 (transparent wiring)
-          - Signals: inputs/regs are sources (depth=0); wires/outputs inline their driver
+          - Top-level inputs and registers start at depth zero.
+          - Subcomponent ports behave like internal wires and inherit the depth of their drivers.
           - Const: depth=0
         """
         return _Analyzer(include_wiring, include_consts, include_reg_cones).run(self)
@@ -271,6 +272,7 @@ class _SignalCollector(ExprVisitor[None]):
         self.m = ir
         self.port_ids = {id(p) for p in ir._ports}
         self.in_list = set(self.port_ids)
+        self._seen_custom: set[int] = set()
         self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
         self._auto_ix = 0  # per-design counter for the auto-wire naming scheme
         # Next-free-suffix memo per base name: keeps _uniquify's collision probing O(1) amortized
@@ -283,6 +285,14 @@ class _SignalCollector(ExprVisitor[None]):
 
     def visit_signal(self, s: Signal) -> None:
         sid = id(s)
+        # A custom block can reference every port, even if the parent uses only one model output.
+        # get_ios() can reset port names when wrapping a dataclass or dict in a CompositeRecord.
+        # Call it once per custom component in this pass, before resolving name collisions.
+        owner = getattr(s, "_owning_component", None)
+        peers = ()
+        if owner is not None and id(owner) not in self._seen_custom and hasattr(owner, "custom_verilog"):
+            self._seen_custom.add(id(owner))
+            peers = owner.get_ios().signals()
         if sid not in self.port_ids:
             if getattr(s, "_auto_generated", False) and getattr(s, "_anonymous_name", False):
                 # Canonical per-design numbering in traversal order: emission output is a pure function of
@@ -307,14 +317,8 @@ class _SignalCollector(ExprVisitor[None]):
             if s._driver is not None and not (sid in self.port_ids and s.kind == "input"):
                 # Never cross this design's own input ports: their drivers belong to an enclosing design.
                 self.visit(s._driver)
-        # Blackbox support: visiting any IO wire of a blackbox triggers seeding from the peer IO wires too.
-        # Without this, the parent's input-side wiring wouldn't be reached (blackbox outputs have no driver chain
-        # back to inputs).
-        owner = getattr(s, "_owning_component", None)
-        if owner is not None and getattr(owner, "_is_blackbox", False):
-            for peer in owner.get_ios().signals():
-                if peer is not s:
-                    self.visit(peer)
+        for peer in peers:
+            self.visit(peer)
 
     # Default-recurse for non-Signal nodes via expr_children.
     def _walk(self, e: Expr) -> None:

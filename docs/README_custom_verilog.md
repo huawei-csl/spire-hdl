@@ -178,9 +178,8 @@ When `CustomVerilogComponent` finalizes after `elaborate()`, it runs
    the emitted Verilog entirely).
 3. Tags IO outputs with only `_no_emit_drive` — their declaration stays so
    parent code can reference them, but their `assign` is suppressed.
-4. Sets `self._is_blackbox = True` iff *no* output had an elaborate-set
-   driver — used by the collector to decide whether the parent's
-   input-side wiring needs explicit peer-seeding.
+4. Sets `self._is_blackbox = True` if no output has a driver from `elaborate()`.
+   The MLIR exporter uses this to detect a missing model.
 
 At emit time, `SpireIR.to_verilog_lines`:
 
@@ -193,13 +192,10 @@ At emit time, `SpireIR.to_verilog_lines`:
   finalized port-wire names because `custom_verilog()` is called at emit
   time, after `collect_signals` has uniquified everything.
 
-For **blackboxes specifically**, one extra mechanism is needed: the
-collector's `visit_signal` seeds from peer IO wires when visiting any IO
-wire of a blackbox Component. Without this, the parent's logic feeding
-the blackbox's inputs would be unreachable (the blackbox's outputs have
-no driver chain back to its inputs). The check is one attribute read —
-`getattr(owner, "_is_blackbox", False)` — set by the tag function at
-construction time.
+When the collector reaches any port of a custom Verilog component, it visits
+all of that component's ports once. This keeps the parent's input wiring
+and every output declaration available to the custom block, even when the
+parent reads only one output or the component has no simulation model.
 
 For **simulation of blackbox outputs**, `_eval_signal_bits` recognises the
 signature `_no_emit_drive=True AND _driver=None` and returns 0 instead of

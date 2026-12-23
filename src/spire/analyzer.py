@@ -55,9 +55,10 @@ class _Analyzer:
         return True  # Op1/Op2/Ternary
 
     # ---- structural children (transparent through wiring) ----
-    @staticmethod
-    def _children(e: Expr) -> Iterable[Expr]:
-        """Return structural children of e. For Signals, dive into driver if it's a comb signal."""
+    def _children(self, e: Expr) -> Iterable[Expr]:
+        # Embedded inputs retain their port kind but act as wires in this design.
+        if isinstance(e, Signal) and e.kind == "input" and id(e) not in self._input_ids:
+            return (e._driver,) if e._driver is not None else ()
         return expr_children(e)
 
     # ---- counting (unique nodes) ----
@@ -98,7 +99,7 @@ class _Analyzer:
         if isinstance(e, Const):
             d = 0
         elif isinstance(e, Signal):
-            if e.kind in ("input", "reg") or e._driver is None:
+            if e.kind == "reg" or eid in self._input_ids or e._driver is None:
                 d = 0
             else:
                 d = self._depth(e._driver, visiting)
@@ -117,6 +118,7 @@ class _Analyzer:
 
     # ---- public entry ----
     def run(self, m: "SpireIR") -> GraphReport:
+        self._input_ids = {id(p) for p in m._ports_of("input")}
         # Roots: all outputs with drivers; optionally register driver cones
         out_depth: Dict[str, int] = {}
         for s in m._ports_of("output"):
