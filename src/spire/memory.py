@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional, Sequence
 
-from spire.signal_name_inference import infer_signal_name_from_assignment
+from spire.signal_name_inference import resolve_name
 from spire.expr import Bool, Const, Expr, HDLType, Signal, UInt
 
 
@@ -79,8 +79,7 @@ class _MemoryArray(Signal):
     def __init__(self, elem_type: HDLType, depth: int, *,
                  init: Optional[Sequence[int]] = None,
                  name: Optional[str] = None):
-        if name is None:
-            name = infer_signal_name_from_assignment("mem", "mem", __file__)
+        name = resolve_name(name, "mem", __file__, constructor="_MemoryArray")
         if depth <= 0:
             raise ValueError(f"_MemoryArray depth must be > 0; got {depth}")
         if init is not None and len(init) != depth:

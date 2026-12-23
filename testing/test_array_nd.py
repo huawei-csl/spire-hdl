@@ -1,7 +1,7 @@
 """Dimensions, indexing, replacement and hardware assignment for nested arrays."""
 import pytest
 
-from spire import ArrayType, Bool, Component, IORecord, Input, Output, Record, Register, SInt, Simulator, UInt, Wire
+from spire import ArrayType, Bool, Component, CompositeRegister, IORecord, Input, Output, Record, SInt, Signal, Simulator, UInt, Wire
 from spire.composite.array import Array
 from spire.expr import Const, reset_shared_cache
 from spire.interfaces import Stream
@@ -27,7 +27,7 @@ def test_variadic_dimensions_normalize_to_nested_arrays():
     row = plane[2]
     assert isinstance(row, Array)
     cell = tensor[1, 2, 3]
-    assert isinstance(cell, Wire) and cell is row[3]
+    assert isinstance(cell, Signal) and cell.kind == "wire" and cell is row[3]
     assert cell.name == "tensor_1_2_3"
     for view, shape in ((tensor[:, -1, 1::2], (2, 2)),
                         (tensor[::-1, 0, :], (2, 4)),
@@ -58,7 +58,7 @@ def test_named_record_arrays_keep_methods_and_port_paths():
     assert isinstance(outgoing, Packet)
     assert outgoing.is_last().name == "tx_data_1_2_last"
     assert data[0, 0] is not data[1, 2]
-    held = Register(packets, name="held")
+    held = CompositeRegister(packets, name="held")
     assert held.bits.width == 24
     q = held.value
     assert q.shape == (2, 3)

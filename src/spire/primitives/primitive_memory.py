@@ -43,18 +43,11 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from spire.expr import (
-    Bool,
-    Const,
-    Register,
-    Signal,
-    UInt,
-    mux,
-)
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, Const, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
-from spire.composite.record import layout_of
-from spire.shape import Shape
+from spire.io_record import IORecord
+from spire.shape import Shape, layout_of
 from spire.primitives._ram_template import check_ruw_mask, norm_elem_values, ram_block
 
 

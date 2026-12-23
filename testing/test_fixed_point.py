@@ -1,5 +1,5 @@
 from __future__ import annotations
-from spire import Register
+from spire import CompositeRegister
 from spire.composite.fixed_point import ARITHQuant, FixedPoint, FixedPointType
 from spire.expr import HDLType, UInt, as_expr, fit_width
 from spire.ir import SpireIR
@@ -28,7 +28,7 @@ def test_sim_composite_register():
     acc_ftype = FixedPointType(width_total=16, width_frac=8, signed=False)
 
     # Composite register that stores a FixedPoint(acc_ftype)
-    acc = Register(acc_ftype, name="acc_reg", init=0)
+    acc = CompositeRegister(acc_ftype, name="acc_reg", init=0)
 
     # Ensure the underlying reg is visible to the module/simulator
     # (until CompositeRegister integrates with SpireIR more tightly)

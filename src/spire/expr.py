@@ -2,15 +2,18 @@
 # A tiny, SpinalHDL-inspired EDSL for Python → Verilog
 from __future__ import annotations
 import itertools
-from typing import Optional, Union, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence, Union
 from spire.signal_name_inference import (
-    infer_signal_name_from_assignment,
+    resolve_name,
     mark_expr_name,
     sanitize_signal_name,
 )
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
-from spire import construction
-from spire.shape import Bool, HDLType, SInt, UInt
+from spire.shape import Bool, HDLType, Shape, SInt, UInt
+
+if TYPE_CHECKING:
+    # The package exports these legacy aliases at runtime after loading the constructors.
+    from spire import Input as Input, Output as Output, Register as Register, Wire as Wire
 
 
 # -----------------------------
@@ -303,7 +306,8 @@ class Const(Expr):
 
 
 class Signal(Expr, Assignable):
-    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None):
+    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None,
+                 *, _infer_name: bool = True):
         if isinstance(typ, str):
             # Guard against the old argument order Signal(name, typ, kind) — `name` is now last.
             raise TypeError("Signal(typ, kind, name=None): argument order changed — 'name' is now last (pass name= or reorder).")
@@ -311,10 +315,8 @@ class Signal(Expr, Assignable):
             raise TypeError("Signal requires an HDLType and a kind, e.g. Signal(UInt(8), 'input')")
         super().__init__(typ)
         self._given_name = name  # or None ⇒ record machinery may (re)name this leaf from its field path
-        if name is None:
-            # Infer from the assignment target, e.g. ``clk = Signal(UInt(8), "input")`` → ``"clk"``.
-            name = infer_signal_name_from_assignment(kind, "signal", __file__, construction.__file__)
-        self.name = name
+        # A composite supplies the full path after allocating all its children.
+        self.name = resolve_name(name, kind, __file__) if _infer_name else name or ""
         self.kind = kind  # 'input' | 'output' | 'wire' | 'reg'
         self._driver: Optional[Expr] = None  # for wire/output
         self._init: Optional[Expr] = None  # for reg
@@ -336,6 +338,11 @@ class Signal(Expr, Assignable):
 
     def _drive(self, driver: ExprLike) -> None:
         self._driver = fit_width(as_expr(driver), self.typ)
+
+    def _set_reset(self, init: Optional[ExprLike], reset: bool) -> None:
+        self._no_reset = not reset
+        if init is not None:
+            self.set_init(init)
 
     def set_init(self, init: ExprLike):
         if self.kind != "reg":
@@ -381,36 +388,6 @@ def is_transparent_wire(e: Expr) -> bool:
         return False
     d = e._driver.typ
     return e.typ.width == d.width and e.typ.signed == d.signed
-
-# explicit register
-class Register(Signal, metaclass=construction.RegisterMeta):
-    """A clocked register. Reset loads `init` (default 0). With `reset=False` the reset does not touch it: a
-    cheaper flop whose value after reset is unknown, so the design must write it before using it (no `init`)."""
-
-    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None, *,
-                 reset: bool = True):
-        super().__init__(typ, kind="reg", name=name)   # name inferred by Signal when None
-        self._no_reset = not reset
-        if init is not None:
-            self.set_init(init)
-
-# explicit wire
-class Wire(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="wire", name=name)   # name inferred by Signal when None
-
-# explicit IO ports — Signal with a preset direction (siblings of Wire/Register).
-# Used as IORecord fields; standalone `x = Input(UInt(8))` self-names via the same inference
-# as Wire/Register. Inside a record, a leaf without an explicit name (`_given_name is None`) is
-# named from its field path (the robust source inside an `IORecord(a=Input(...))` call); an
-# explicit name= survives record wraps as the last path segment.
-class Input(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="input", name=name)   # name inferred by Signal when None
-
-class Output(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="output", name=name)  # name inferred by Signal when None
 
 
 # -----------------------------

@@ -14,7 +14,8 @@ from spire.arithmetic.int_arithmetic_config import (
     build_multiplier,
 )
 from spire.arithmetic.int_multipliers.eval.testvector_generation import is_signed
-from spire.expr import Expr, Input, SInt, Signal, UInt
+from spire.construction import Input
+from spire.expr import Expr, SInt, Signal, UInt
 from spire.component import Component
 from spire.ir import SpireIR
 

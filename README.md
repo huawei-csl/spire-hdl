@@ -56,7 +56,9 @@ See [`README_design_db.md`](docs/README_design_db.md).
 
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
-- **[`spire/expr.py`](src/spire/expr.py)** – the expression DSL. It provides bit-precise types such as `Bool`, `UInt`, and `SInt`, shared-expression caching, and the overloaded arithmetic / bitwise operators that make the Python syntax feel like an HDL.
+- **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
+- **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expressions, arithmetic and bitwise operators, and shared-expression caching.
+- **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
 
@@ -143,11 +145,10 @@ print(demo.to_verilog(name="LogicDemo"))
 
 **Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
-**Registers** are created via the standalone `Register` class, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
+**Registers** are created with `Register`, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
 
 ```python
-from spire import Component, IORecord, Output
-from spire.expr import Register, UInt
+from spire import Component, IORecord, Output, Register, UInt
 
 class Counter(Component):
     def __init__(self):
@@ -263,12 +264,12 @@ The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_mul
 Spire includes structured, bit-packable composites for cleaner interfaces and bulk assignments ([`composite/`](src/spire/composite)). See [`README_composite_types.md`](docs/README_composite_types.md) for the full reference with an example for every type:
 
 - `HDLShape` describes a layout. Declare a `Record` with fields such as `tag = UInt(4)` and `samples = ArrayType(SInt(8), 2)`. For a record called `Packet`, `Packet.type()` gives its descriptor, `Wire(Packet)` builds wires and `Stream(Packet)` carries a complete packet with its methods.
-- Every composite stores a [layout descriptor](docs/README_type_system.md) in `.typ`. Both `Wire(value.typ)` and `Register(value.typ).value` preserve named records and their methods.
+- Every composite stores a [layout descriptor](docs/README_type_system.md) in `.typ`. Both `Wire(value.typ)` and `Register(value.typ)` preserve named records and their methods.
 - `Array` groups values of one type in a rectangular shape and offers N-dimensional indexing, packed assignment (`<<=`), and element-wise assignment (`@=`) for nested vectors or composites ([`array.py`](src/spire/composite/array.py)).
 - [`CompositeRecord`](src/spire/composite/record.py) groups existing hardware without renaming it. Use `IORecord` to give ports hierarchical names.
-- `FixedPoint` wraps a `Wire` or view with explicit total/frac widths and quantization helpers, keeping arithmetic readable while staying hardware-friendly ([`fixed_point.py`](src/spire/composite/fixed_point.py)).
+- `FixedPoint` wraps a signal or view with explicit total/frac widths and quantization helpers, keeping arithmetic readable while staying hardware-friendly ([`fixed_point.py`](src/spire/composite/fixed_point.py)).
 - `FloatingPoint` provides an IEEE-style view with `add`/`mul` helpers parameterized by exponent / fraction widths ([`floating_point.py`](src/spire/composite/floating_point.py)).
-- `CompositeRegister` stores any composite in a single register while preserving a structured view via `.value` ([`register.py`](src/spire/composite/register.py)).
+- `Register(Packet)` is a `Packet` whose fields are registers. `CompositeRegister(Packet)` keeps the bits in one packed register instead, with a structured view in `.value` ([`register.py`](src/spire/composite/register.py)).
 
 Example:
 
@@ -284,7 +285,7 @@ q8_8 = FixedPointType(width_total=16, width_frac=8)
 acc = Wire(q8_8)
 acc_reg = Register(q8_8, name="acc_reg")
 
-acc_reg <<= acc            # packed register write
+acc_reg <<= acc            # register write
 payload[1] @= payload[0]   # element-wise copy between bundles
 ```
 

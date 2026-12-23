@@ -1,23 +1,13 @@
 from __future__ import annotations
 
-from abc import ABCMeta
 from dataclasses import dataclass, fields, is_dataclass
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, Self, overload
+from typing import Any, Iterable, Mapping, Self
 
 from spire.composite.base import HDLComposite
 from spire.expr import Expr
 from spire.hdl_traits import HDLValue
-from spire.shape import HDLCompositeType, HDLShape, Shape
-
-
-def layout_of(spec: Shape) -> HDLShape:
-    """Resolve a declared type without allocating hardware."""
-    if isinstance(spec, HDLShape):
-        return spec
-    if isinstance(spec, type) and issubclass(spec, Record) and spec is not Record:
-        return spec.type()
-    raise TypeError(f"Expected an HDLShape (HDLType or composite descriptor) or Record class, got {type(spec).__name__}")
+from spire.shape import HDLCompositeType, HDLShape, Shape, _RecordMeta, is_record_class, layout_of
 
 
 def _check_value(name: str, expected: HDLShape, value: object) -> Expr | HDLComposite:
@@ -104,16 +94,6 @@ class RecordType[R: CompositeRecord](HDLCompositeType[R]):
         )
 
 
-class _RecordMeta(ABCMeta):
-    if TYPE_CHECKING:
-        # A nested declaration (header = Header) becomes a Header on instances.
-        @overload
-        def __get__[R](cls: type[R], instance: Record, owner: type | None = None) -> R: ...
-        @overload
-        def __get__[R](cls: type[R], instance: object, owner: type | None = None) -> type[R]: ...
-        def __get__(cls: type, instance, owner=None) -> Any: ...
-
-
 class Record(CompositeRecord, metaclass=_RecordMeta):
     """A named declaration. Each instance shares its class's descriptor."""
 
@@ -128,7 +108,7 @@ class Record(CompositeRecord, metaclass=_RecordMeta):
         for name, value in vars(cls).items():
             if isinstance(value, HDLValue):
                 raise TypeError(f"{cls.__name__}.{name} must be a shape, e.g. UInt(8) instead of Wire(UInt(8))")
-            if isinstance(value, HDLShape) or (isinstance(value, type) and issubclass(value, Record)):
+            if isinstance(value, HDLShape) or is_record_class(value):
                 if hasattr(Record, name):
                     raise ValueError(f"Reserved record field {name!r}")
                 fields[name] = value

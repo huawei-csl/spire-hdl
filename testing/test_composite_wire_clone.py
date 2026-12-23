@@ -9,8 +9,8 @@ from spire.composite.base import HDLComposite
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.floating_point import FloatingPoint, FloatingPointType
 from spire.composite.record import CompositeRecord
-from spire import IORecord, Register, pipeline
-from spire.expr import Bool, Const, Input, Output, SInt, UInt, Wire, reset_shared_cache
+from spire import CompositeRegister, IORecord, pipeline
+from spire.expr import Bool, Const, Input, Output, Signal, SInt, UInt, Wire, reset_shared_cache
 from spire.hdl_traits import HDLValue
 
 Q8_8 = FixedPointType(width_total=16, width_frac=8, signed=True)
@@ -68,7 +68,7 @@ def test_local_attributes_do_not_affect_layout_or_follow_rebuilt_values():
     assert a.label != b.label and a.row.index != b.row.index
     assert a.typ == b.typ
     assert Array([a, b]).width == 16
-    for view in (Wire(a.typ), a.get_wire_clone(), Register(a.typ).value, pipeline(a)):
+    for view in (Wire(a.typ), a.get_wire_clone(), CompositeRegister(a.typ).value, pipeline(a)):
         assert isinstance(view, Frame) and isinstance(view.row, Row)
         assert view.typ is a.typ and view.row.typ is a.row.typ
         assert not hasattr(view, "debug") and not hasattr(view, "label")
@@ -117,7 +117,7 @@ def test_clone_of_a_view_owns_its_bits():
     view = FixedPoint(Q8_8, bits=Const(0x0180, Q8_8.to_hdl_type()))
     clone = view.get_wire_clone()
 
-    assert isinstance(clone.bits, Wire) and clone.bits.kind == "wire"
+    assert isinstance(clone.bits, Signal) and clone.bits.kind == "wire"
     assert clone.bits._driver is None
     assert clone.typ is view.typ
 
@@ -162,7 +162,7 @@ def test_floating_point_clone_carries_arithmetic_configs():
     src = FloatingPoint(FT16, name="fp", adder_cfg=add_cfg, mult_cfg=mul_cfg)
 
     clone = src.get_wire_clone()
-    for rebuilt in (clone, Wire(src.typ), Register(src.typ).value):
+    for rebuilt in (clone, Wire(src.typ), CompositeRegister(src.typ).value):
         assert rebuilt.adder_cfg is add_cfg and rebuilt.mult_cfg is mul_cfg
 
     assert src.typ.same_format(FT16)
@@ -178,7 +178,7 @@ def test_named_wire_preserves_numeric_format():
 
 def test_composite_register_refuses_to_be_cloned():
     reset_shared_cache()
-    creg = Register(Q8_8, name="acc")
+    creg = CompositeRegister(Q8_8, name="acc")
 
     with pytest.raises(TypeError, match="is storage, not a shape"):
         creg.get_wire_clone()
