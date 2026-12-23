@@ -202,7 +202,12 @@ def _check_leaves(t, typ: HDLType) -> None:
     """Every leaf expression in the step's body has the accumulator's type: a fold cannot change its width."""
     if isinstance(t, Term) and t.op == "expr":
         e = t.args[0]
-        if (e.typ.width, bool(e.typ.signed)) != (typ.width, bool(typ.signed)):
+        if bool(e.typ.signed) != bool(typ.signed):
+            kind = {True: "signed", False: "unsigned"}
+            raise TypeError(f"the step returns {'a' if e.typ.signed else 'an'} {kind[bool(e.typ.signed)]} leaf for "
+                            f"{'a' if typ.signed else 'an'} {kind[bool(typ.signed)]} accumulator (a difference is "
+                            "always signed)")
+        if e.typ.width != typ.width:
             raise TypeError(f"the step returns a {e.typ.width}-bit leaf for a {typ.width}-bit accumulator; fit it "
                             "with fit_width")
     elif isinstance(t, Term):

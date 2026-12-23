@@ -130,25 +130,30 @@ def _is_const_all_ones(e: Expr) -> bool:
     return isinstance(e, Const) and e.value == _mask(e.typ.width)
 
 
+def _wrapped_const(value: int, typ: HDLType) -> Const:
+    """`value` wrapped into `typ`, as a node of that type would hold it."""
+    v = value & _mask(typ.width)
+    return Const(v - (1 << typ.width) if typ.signed and v >> (typ.width - 1) else v, typ)
+
+
 def _fold_op2(a: Const, b: Const, op: str, typ: HDLType) -> Expr:
     """Constant-fold a binary op. Returns a Const, or the original Op2 if op is unhandled."""
     av, bv = a.value, b.value
-    m = _mask(typ.width)
-    if op == "&":   return Const(av & bv, typ)
-    if op == "|":   return Const(av | bv, typ)
-    if op == "^":   return Const(av ^ bv, typ)
-    if op == "nand": return Const(m ^ (av & bv), typ)
-    if op == "+":   return Const((av + bv) & m, typ)
-    if op == "-":   return Const((av - bv) & m, typ)
-    if op == "*":   return Const((av * bv) & m, typ)
+    if op == "&":   return _wrapped_const(av & bv, typ)
+    if op == "|":   return _wrapped_const(av | bv, typ)
+    if op == "^":   return _wrapped_const(av ^ bv, typ)
+    if op == "nand": return _wrapped_const(~(av & bv), typ)
+    if op == "+":   return _wrapped_const(av + bv, typ)
+    if op == "-":   return _wrapped_const(av - bv, typ)
+    if op == "*":   return _wrapped_const(av * bv, typ)
     if op == "==":  return Const(1 if av == bv else 0, typ)
     if op == "!=":  return Const(0 if av == bv else 1, typ)
     if op == "<":   return Const(1 if av <  bv else 0, typ)
     if op == "<=":  return Const(1 if av <= bv else 0, typ)
     if op == ">":   return Const(1 if av >  bv else 0, typ)
     if op == ">=":  return Const(1 if av >= bv else 0, typ)
-    if op == "<<":  return Const((av << bv) & m, typ)
-    if op == ">>":  return Const((av >> bv) & m, typ)
+    if op == "<<":  return _wrapped_const(av << bv, typ)
+    if op == ">>":  return _wrapped_const((av & _mask(a.typ.width)) >> bv, typ)   # logical, also for signed operands
     return Op2(a, b, op, typ)
 
 
@@ -160,7 +165,7 @@ def _simplify_op1(e: Op1) -> Expr:
     """Op1 peepholes: const fold, double-negation."""
     a = _through(e.a)
     if isinstance(a, Const) and e.op == "~":
-        return Const(_mask(e.typ.width) ^ a.value, e.typ)
+        return _wrapped_const(~a.value, e.typ)
     if e.op == "~" and isinstance(a, Op1) and a.op == "~":
         return _through(a.a)
     return e
@@ -222,7 +227,7 @@ def _simplify_resize(e: Resize) -> Expr:
     if isinstance(a_t, Const):
         new_typ = HDLType(e.to_width, signed=a_t.typ.signed,
                           is_bool=(e.to_width == 1))
-        return Const(a_t.value & _mask(e.to_width), new_typ)
+        return _wrapped_const(a_t.value, new_typ)
     return e
 
 

@@ -114,6 +114,18 @@ def test_signed_multiply_subtract_fold(tmp_path):
         assert out == -sum(signed(v[f"a{l}"], 6) * signed(v[f"b{l}"], 6) for l in range(K)) % 2 ** 14
 
 
+def test_subtracting_unsigned_leaves(tmp_path):
+    """The difference of two unsigned leaves is exact, also when negative."""
+    ir = SpireIR("ud", with_clock=False, with_reset=False)
+    f = Fold(lambda acc, e: cons(fit_width(head(acc) + (head(e) - head(tail(e))), SInt(12)), []),
+             IRComposite([Const(0, SInt(12))]), _pairs(ir, K=2))
+    s = ir.output(SInt(12), "s")
+    s <<= f[0]
+    vectors = [{"a0": 3, "b0": 5, "a1": 0, "b1": 255}, {"a0": 255, "b0": 0, "a1": 7, "b1": 7}]
+    _, got = _check_lean(tmp_path, ir, "UdCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    assert got == [[-257 % 2 ** 12], [255]]
+
+
 def test_shared_subexpression_is_one_gate(tmp_path):
     """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
     ir = SpireIR("sh", with_clock=False, with_reset=False)
@@ -136,7 +148,7 @@ def test_misuse_is_refused():
     over, init = _pairs(ir), IRComposite([Const(0, UInt(18))])
     with pytest.raises(TypeError, match="fit it with fit_width"):               # the sum is 19 bits wide
         Fold(lambda acc, e: cons(head(acc) + head(e) * head(tail(e)), []), init, over)
-    with pytest.raises(TypeError, match="- on signed words"):                   # Spire's unsigned - wraps
+    with pytest.raises(TypeError, match="signed leaf for an unsigned"):         # a difference is always signed
         Fold(lambda acc, e: cons(fit_width(head(acc) - head(e), UInt(18)), []), init, over)
     with pytest.raises(TypeError, match="not Op2 =="):                          # no comparisons in a step
         Fold(lambda acc, e: cons(fit_width(head(acc) == head(e), UInt(18)), []), init, over)

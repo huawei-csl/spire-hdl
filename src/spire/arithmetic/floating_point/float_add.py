@@ -117,7 +117,7 @@ class FpAdd(Component):
     def _combine_mantissas(self, m_big_ext: Expr, m_small_shift: Expr, s_big: Expr, s_small: Expr) -> Tuple[Expr, Expr, Expr]:
         same_sign = s_big == s_small
         mant_add = build_adder(m_big_ext, m_small_shift, self.adder_cfg) if self.adder_cfg is not None else m_big_ext + m_small_shift
-        mant_sub = m_big_ext - m_small_shift
+        mant_sub = (m_big_ext - m_small_shift)[0 : self.FW + 3]  # never negative: big >= small
         mant_mag = mux(same_sign, mant_add, mant_sub)
         zero_mag = mant_mag == 0
         sign_out = mux(zero_mag, s_big & s_small, s_big)
@@ -275,8 +275,7 @@ class FpAdd(Component):
 
         is_zero_res = mant_mag == 0
         # Priority: zero > subnormal > overflow > normal.
-        # is_subnormal_out must be checked before overflow_exp because negative exp_pre
-        # wraps to a large unsigned value that incorrectly triggers overflow_exp.
+        # A subnormal result has exp_pre <= 0, so its exponent field must not come from exp_final.
         if self.subnormals:
             sub_frac = self._subnormal_frac(mant_mag, e_big)
             exp_out = mux(is_zero_res, 0,

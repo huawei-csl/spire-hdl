@@ -4,8 +4,9 @@ from __future__ import annotations
 import pytest
 
 from spire.optimize.fsm._evaluator import eval_with
-from spire.expr import Bool, Const, UInt, cat, mux
+from spire.expr import Bool, Const, SInt, UInt, cat, fit_width, mux
 from spire.ir import SpireIR
+from spire.simulator import Simulator
 
 
 def test_const_returns_value():
@@ -105,3 +106,15 @@ def test_concat_lsb_first():
     expr = cat(a, b)                          # 4-bit, a is low
     assert eval_with(expr, [(a, 0b01), (b, 0b10)]) == 0b1001
     assert eval_with(expr, [(a, 0b11), (b, 0b00)]) == 0b0011
+
+
+def test_signed_intermediates_keep_their_value():
+    """A difference is signed, so a wider parent, a comparison and a mux must read it as negative."""
+    m = SpireIR("t", with_clock=False, with_reset=False)
+    a, b = m.input(UInt(3), "a"), m.input(UInt(3), "b")
+    exprs = [fit_width(a - b, SInt(8)), (a - b) < 0, (a - b) * 3, mux(a < b, a - b, b), (a - b) >> 1]
+    sim = Simulator(m)
+    for x in range(8):
+        for y in range(8):
+            sim.set("a", x).set("b", y).eval()
+            assert [eval_with(e, [(a, x), (b, y)]) for e in exprs] == [sim.peek(e) for e in exprs]

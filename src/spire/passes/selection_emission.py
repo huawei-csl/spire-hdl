@@ -72,6 +72,7 @@ from spire.expr import (
     cat,
     fit_width,
     mux,
+    reinterpret,
 )
 from spire.selection_analysis import (
     ChainAnalysis,
@@ -241,9 +242,13 @@ def rewrite(head: Expr, mode: Optional[str] = None,
         return head_e
     if mode == "tournament":
         return build_tournament(pairs, default)
+    # Restore the cascade's type: the AND-OR network is unsigned, and a tree over mixed-sign leaves is a bit wider.
     if mode == "onehot":
-        return build_onehot(analysis, out_typ)
-    return build_bittree(analysis, out_typ, cfg.bittree_max_sel_bits)
+        new = build_onehot(analysis, out_typ)
+    else:
+        new = build_bittree(analysis, out_typ, cfg.bittree_max_sel_bits)
+    new = fit_width(new, out_typ)
+    return new if new.typ.signed == out_typ.signed else reinterpret(new, out_typ)
 
 
 # ---------------------------------------------------------------------------

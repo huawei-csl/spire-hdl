@@ -434,10 +434,8 @@ class Ternary(Expr):
         self.sel = sel
         self.a = a
         self.b = b
-        # widen to max width, signed if either signed
-        w = max(self.a.typ.width, self.b.typ.width)
-        s = self.a.typ.signed or self.b.typ.signed
-        super().__init__(HDLType(w, s, is_bool=False))
+        # wide enough for either branch's value, signed if either is
+        super().__init__(common_type(self.a, self.b))
 
     def to_verilog(self) -> str:
         a = fit_width(self.a, self.typ).to_verilog()
@@ -551,8 +549,21 @@ def bitwise_result_type(a: Expr, b: Expr) -> HDLType:
     return HDLType(max(a.typ.width, b.typ.width), signed=False)
 
 
+def common_type(a: Expr, b: Expr) -> HDLType:
+    """The narrowest type holding every value of both operands: signed if either is, and an unsigned operand then needs
+    one more bit to stay non-negative."""
+    signed = a.typ.signed or b.typ.signed
+    return HDLType(max(e.typ.width + (signed and not e.typ.signed) for e in (a, b)), signed=signed)
+
+
 def add_result_type(a: Expr, b: Expr) -> HDLType:
-    return HDLType(max(a.typ.width, b.typ.width) + 1, signed=a.typ.signed or b.typ.signed)
+    t = common_type(a, b)
+    return HDLType(t.width + 1, signed=t.signed)
+
+
+def sub_result_type(a: Expr, b: Expr) -> HDLType:
+    """Always signed: the difference of two unsigned values can be negative."""
+    return HDLType(common_type(a, b).width + 1, signed=True)
 
 
 def mul_result_type(a: Expr, b: Expr) -> HDLType:
@@ -594,7 +605,7 @@ def op_add(a: Expr, b: Expr) -> Expr:
 
 
 def op_sub(a: Expr, b: Expr) -> Expr:
-    t = add_result_type(a, b)
+    t = sub_result_type(a, b)
     a, b = _align_mixed_arith(a, b, t)
     return mark_expr_name(Op2(a, b, "-", t), __file__)
 
@@ -611,7 +622,7 @@ def op_bit(a: Expr, b: Expr, sym: str) -> Expr:
 
 
 def op_not(a: Expr) -> Expr:
-    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=False, is_bool=a.typ.is_bool)), __file__)
+    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=a.typ.signed, is_bool=a.typ.is_bool)), __file__)
 
 
 def op_shift(a: Expr, b: Expr, sym: str) -> Expr:
