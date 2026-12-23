@@ -9,7 +9,7 @@ import operator
 import pytest
 
 from spire.control_structures import case_, default, switch_
-from spire.expr import SInt, UInt, as_expr, mux, reinterpret
+from spire.expr import SInt, UInt, as_expr, fit_width, mux, reinterpret
 from spire.passes.selection_emission import MODES, selection_topology
 from spire.reduce import max_, min_
 from spire.selection_analysis import collect_chain
@@ -24,6 +24,10 @@ WIDTHS = [(1, 1), (3, 3), (4, 2), (2, 4)]
 
 def values(kind, w):
     return range(1 << w) if kind == "u" else range(-(1 << (w - 1)), 1 << (w - 1))
+
+
+def signed(pattern, w):
+    return pattern - (1 << w) if pattern >> (w - 1) else pattern
 
 
 def check(types, build, exact, name="v"):
@@ -67,6 +71,21 @@ def test_invert_and_negate():
             check([(k, w)], lambda a: ~a + 1, (lambda a: -a) if k == "s" else (lambda a: ~a % (1 << w) + 1))
 
 
+@pytest.mark.parametrize("op", [operator.and_, operator.or_, operator.xor], ids=["and", "or", "xor"])
+def test_bitwise(op):
+    for wa, wb in WIDTHS:
+        w = max(wa, wb)
+        ss = [("s", wa), ("s", wb)]
+        assert check(ss, op, op) == SInt(w)
+        check(ss, lambda a, b: fit_width(op(a, b), SInt(w + 3)), op)            # parents see the signed value
+        check(ss, lambda a, b: op(a, b) + a, lambda a, b: op(a, b) + a)
+        check(ss, lambda a, b: op(a, b) < b, lambda a, b: op(a, b) < b)
+        check(ss, lambda a, b: op(a, b) >> 1, lambda a, b: signed((op(a, b) % (1 << w)) >> 1, w))   # logical shift
+        for signs in ("uu", "us", "su"):                                        # any unsigned operand: the bit pattern
+            check([(signs[0], wa), (signs[1], wb)], op, lambda a, b: op(a, b) % (1 << w))
+    check([("s", 3)], lambda a: a ^ -1, operator.invert)
+
+
 def test_result_types():
     m = fresh_ir("t")
     u, s, u9 = m.input(UInt(8), "u"), m.input(SInt(8), "s"), m.input(UInt(9), "u9")
@@ -74,7 +93,8 @@ def test_result_types():
     for e, t in [(u + u, UInt(9)), (s + s, SInt(9)), (u + s, SInt(10)), (s + u, SInt(10)), (u9 + s, SInt(11)),
                  (u - u, SInt(9)), (s - s, SInt(9)), (u - s, SInt(10)), (u - 1, SInt(9)), (s + 1, SInt(9)),
                  (-u, SInt(9)), (~s, SInt(8)), (~u, UInt(8)), (u * s, SInt(16)), (mux(sel, u, u9), UInt(9)),
-                 (mux(sel, u, s), SInt(9)), (mux(sel, s, 1), SInt(8))]:
+                 (mux(sel, u, s), SInt(9)), (mux(sel, s, 1), SInt(8)), (s & s, SInt(8)),
+                 (s | u, UInt(8)), (s ^ -1, SInt(8)), (u & u9, UInt(9)), (s & 0xFF, UInt(8))]:
         assert (e.typ.width, e.typ.signed) == (t.width, t.signed)
 
 
@@ -95,7 +115,7 @@ def test_constant_folding_of_negative_results():
         output_like(m, mux(sel, e, 0), f"y{i}")
     sim = Simulator(m)
     want = [sim.set("a", 1).eval().get(f"y{i}") for i in range(4)]
-    assert want[:2] == [-2, 2]
+    assert want[:3] == [-2, 2, -4]
     m.to_verilog(simplify=True)   # rewrites the design in place
     assert [sim.set("a", 1).eval().get(f"y{i}") for i in range(4)] == want
 

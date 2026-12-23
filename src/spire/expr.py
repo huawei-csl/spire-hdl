@@ -559,7 +559,8 @@ def as_expr(x: ExprLike) -> Expr:
 
 
 def bitwise_result_type(a: Expr, b: Expr) -> HDLType:
-    return HDLType(max(a.typ.width, b.typ.width), signed=False)
+    """Signed only if both operands are: `signed & mask` with an unsigned mask reads as the masked bits."""
+    return HDLType(max(a.typ.width, b.typ.width), signed=a.typ.signed and b.typ.signed)
 
 
 def common_type(*exprs: Expr) -> HDLType:

@@ -74,6 +74,11 @@ SHAPES = {
     "mul1_cat": lambda a, b, s: cat(a * 1, b),
     "signed_add0_shr": lambda a, b, s: (_s(a) + 0) >> 1,
     "signed_and_self": lambda a, b, s: fit_width(_s(a) & _s(a), UInt(8)),
+    "signed_or_const": lambda a, b, s: (_s(a) | -2) + b,
+    "signed_xor0": lambda a, b, s: (_s(a) ^ (as_expr(-1) - as_expr(-1))) + b,
+    "signed_and_all_ones": lambda a, b, s: (_s(a) & -1) + b,
+    "mixed_and_all_ones": lambda a, b, s: (_s(a) & 7) + b,
+    "signed_xor_shr": lambda a, b, s: ((_s(a) ^ _s(b)) >> 1) + b,
     "const_selector_cat": lambda a, b, s: cat(mux(as_expr(1), a, a + b), b),
     "const_selector_signed": lambda a, b, s: ~mux(as_expr(0), a - b, a),
     # shift amounts are unsigned patterns

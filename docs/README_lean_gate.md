@@ -262,7 +262,7 @@ corner vectors.
 | Spire | Lean | Note |
 |---|---|---|
 | `+ - *` (any signedness mix) | `addSS/SU/US/UU`, `sub…`, `mul…` | each operand extended to the result width by its own signedness, then the operation mod 2^w |
-| `& \| ^ nand` | `bitAnd bitOr bitXor bitNand` | operands zero-extended; result unsigned |
+| `& \| ^ nand` | `bitAnd bitOr bitXor bitNand` | on patterns; operands are first resized to the result width by their own signedness |
 | `~` | `bitNot` | |
 | `<<` | `shl` | `a` widened/truncated to the result width, shifted by `b.toNat`; ≥ width gives 0 |
 | `>>` | `shr` | logical shift of the pattern, also for signed `a` (as in Verilog `>>`) |
