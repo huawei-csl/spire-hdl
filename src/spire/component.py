@@ -1,29 +1,22 @@
 import abc
 import warnings
-
-from spire.expr import HDLType, Signal, UInt
-from spire.memory import _MemoryArray
-
-
-from typing import Any, Dict, List, Optional
-
-from spire.aig.aig_yosys import verilog_to_aag_lines_via_yosys
+from typing import Dict, List, Optional
 
 try:  # Python 3.10 compatibility
     from typing import Self  # type: ignore
 except ImportError:
     from typing_extensions import Self  # type: ignore
 
+from spire.aig.aig_yosys import verilog_to_aag_lines_via_yosys
 from spire.analyzer import GraphReport
+from spire.composite.record import CompositeRecord
 from spire.control_structures import fresh_condition_scope
+from spire.expr import HDLType, Signal, UInt
+from spire.memory import _MemoryArray
 from spire.visitor import expr_children
-
 
 # Re-exported here so existing `from spire.component import IOCollector/...` keep working.
 from spire.ir import (SpireIR, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
-# IO normalization helpers live in the composite layer; re-exported here for back-compat
-# (e.g. `from spire.component import iter_values`).
-from spire.composite.record import CompositeRecord, _to_composite, iter_values
 
 
 class _ComponentMeta(abc.ABCMeta):
@@ -40,19 +33,16 @@ class _ComponentMeta(abc.ABCMeta):
 
 class Component(abc.ABC, metaclass=_ComponentMeta):
 
-    io: "CompositeRecord | Any"
+    io: CompositeRecord
 
     def _finalize(self) -> None:
-        """Tag each IO leaf with its owning Component once construction is complete.
-
-        Ownership lets the IR attribute IO leaves by identity (membership in ``_ports`` decides
-        global-vs-internal) with no destructive ``kind`` mutation — this replaced the old ``inline()``.
-        Subclasses extend it (see ``CustomVerilogComponent``).
-
-        Contract: ``_ComponentMeta`` calls this the moment ``__init__`` returns, so every subclass must
-        have ``self.io`` set — or ``get_ios()`` overridden — by then, else construction fails fast here.
-        """
-        for sig in self.get_ios().signals():
+        """Validate the port record and tag each leaf with its owner after construction."""
+        io = self.get_ios()
+        if not isinstance(io, CompositeRecord):
+            raise TypeError(
+                f"{type(self).__name__}.io must be an IORecord or CompositeRecord, got {type(io).__name__}"
+            )
+        for sig in io.signals():
             sig._owning_component = self
 
     # define attribute name
@@ -74,14 +64,9 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         is the hook :class:`VerifiedComponent` overrides to choose between ``elaborate()`` and ``model()``."""
         self.elaborate()
 
-    def get_ios(self) -> "CompositeRecord":
-        """Return this component's IO as a composite record — the single IO normalization point.
-
-        Default: normalize ``self.io`` (dataclass / dict / namedtuple / ``IORecord``) via
-        ``_to_composite``. Override for components whose IO is not a simple stored ``self.io``
-        (e.g. generated or imported wrappers that build their ports dynamically).
-        """
-        return _to_composite(self.io)
+    def get_ios(self) -> CompositeRecord:
+        """Return the component's declared port record."""
+        return self.io
 
     # convenience helpers -------------------------------------------------------
 
@@ -236,7 +221,7 @@ class ImportedComponent(Component):
     ``from_verilog``) rather than ``elaborate()``. Satisfies the (now abstract) ``elaborate()``
     with a no-op — its logic is reinjected by ``load_ir`` at import time, not built here."""
 
-    def __init__(self, io: "CompositeRecord | Any") -> None:
+    def __init__(self, io: CompositeRecord) -> None:
         self.io = io
 
     def elaborate(self) -> None:

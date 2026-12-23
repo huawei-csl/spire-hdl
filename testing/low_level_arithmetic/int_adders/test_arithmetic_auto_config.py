@@ -1,6 +1,6 @@
 import pytest
-from dataclasses import dataclass
 
+from spire import Component, IORecord, Input, Output, Simulator, UInt
 from spire.arithmetic.int_arithmetic_config import (
     ArithmeticAutoConfig,
     replace_arithmetic_ops,
@@ -11,35 +11,23 @@ from spire.arithmetic.int_multipliers.eval.testvector_generation import (
     MultiplierTestVectors,
     SubtractorTestVectors,
 )
-from spire.arithmetic.int_multipliers.multipliers.multiplier_stage_core import StageBasedMultiplierIO
 from spire.helpers import get_yosys_metrics, get_aig_stats, run_vectors_on_simulator
-from spire.expr import Signal, UInt, reset_shared_cache
-from spire.component import Component
-from spire.simulator import Simulator
+from spire.expr import reset_shared_cache
 
 
 # ---------------------------------------------------------------------------
 # ALU component using plain operators
 # ---------------------------------------------------------------------------
 
-@dataclass
-class _ALUIO:
-    a: Signal
-    b: Signal
-    y_add: Signal
-    y_sub: Signal
-    y_mul: Signal
-
-
 class _ALU(Component):
     def __init__(self, w: int):
         self.w = w
-        self.io = _ALUIO(
-            a=Signal(typ=UInt(w), kind="input"),
-            b=Signal(typ=UInt(w), kind="input"),
-            y_add=Signal(typ=UInt(w + 1), kind="output"),
-            y_sub=Signal(typ=UInt(w + 1), kind="output"),
-            y_mul=Signal(typ=UInt(2 * w), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(w)),
+            b=Input(UInt(w)),
+            y_add=Output(UInt(w + 1)),
+            y_sub=Output(UInt(w + 1)),
+            y_mul=Output(UInt(2 * w)),
         )
         self.elaborate()
 
@@ -268,26 +256,17 @@ A_W = 4
 B_W = 8
 
 
-@dataclass
-class _AsymALUIO:
-    a: Signal
-    b: Signal
-    y_add: Signal
-    y_sub: Signal
-    y_mul: Signal
-
-
 class _AsymALU(Component):
     def __init__(self, a_w: int, b_w: int):
         self.a_w = a_w
         self.b_w = b_w
         max_w = max(a_w, b_w)
-        self.io = _AsymALUIO(
-            a=Signal(typ=UInt(a_w), kind="input"),
-            b=Signal(typ=UInt(b_w), kind="input"),
-            y_add=Signal(typ=UInt(max_w + 1), kind="output"),
-            y_sub=Signal(typ=UInt(max_w + 1), kind="output"),
-            y_mul=Signal(typ=UInt(a_w + b_w), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(a_w)),
+            b=Input(UInt(b_w)),
+            y_add=Output(UInt(max_w + 1)),
+            y_sub=Output(UInt(max_w + 1)),
+            y_mul=Output(UInt(a_w + b_w)),
         )
         self.elaborate()
 
@@ -401,22 +380,14 @@ def test_asymmetric_transistor_comparison():
 # MAC (fused multiply-accumulate) tests
 # ---------------------------------------------------------------------------
 
-@dataclass
-class _MacIO:
-    a: Signal
-    b: Signal
-    c: Signal
-    y: Signal
-
-
 class _Mac(Component):
     def __init__(self, w: int):
         self.w = w
-        self.io = _MacIO(
-            a=Signal(typ=UInt(w), kind="input"),
-            b=Signal(typ=UInt(w), kind="input"),
-            c=Signal(typ=UInt(2 * w), kind="input"),
-            y=Signal(typ=UInt(2 * w + 1), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(w)),
+            b=Input(UInt(w)),
+            c=Input(UInt(2 * w)),
+            y=Output(UInt(2 * w + 1)),
         )
         self.elaborate()
 
@@ -490,27 +461,20 @@ def test_mac_depth_improvement():
 # Inner product tests
 # ---------------------------------------------------------------------------
 
-@dataclass
-class _DotIO:
-    x0: Signal; x1: Signal; x2: Signal; x3: Signal
-    c0: Signal; c1: Signal; c2: Signal; c3: Signal
-    y: Signal
-
-
 class _Dot4(Component):
     """4-term inner product: y = c0*x0 + c1*x1 + c2*x2 + c3*x3"""
     def __init__(self, w: int):
         self.w = w
-        self.io = _DotIO(
-            x0=Signal(typ=UInt(w), kind="input"),
-            x1=Signal(typ=UInt(w), kind="input"),
-            x2=Signal(typ=UInt(w), kind="input"),
-            x3=Signal(typ=UInt(w), kind="input"),
-            c0=Signal(typ=UInt(w), kind="input"),
-            c1=Signal(typ=UInt(w), kind="input"),
-            c2=Signal(typ=UInt(w), kind="input"),
-            c3=Signal(typ=UInt(w), kind="input"),
-            y=Signal(typ=UInt(2 * w + 2), kind="output"),
+        self.io = IORecord(
+            x0=Input(UInt(w)),
+            x1=Input(UInt(w)),
+            x2=Input(UInt(w)),
+            x3=Input(UInt(w)),
+            c0=Input(UInt(w)),
+            c1=Input(UInt(w)),
+            c2=Input(UInt(w)),
+            c3=Input(UInt(w)),
+            y=Output(UInt(2 * w + 2)),
         )
         self.elaborate()
 

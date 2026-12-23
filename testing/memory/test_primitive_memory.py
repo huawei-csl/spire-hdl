@@ -7,23 +7,11 @@ cannot express.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
-from spire.expr import (
-    Bool,
-    Const,
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component
-from spire.ir import SpireIR
-from spire.simulator import Simulator
+from spire import Bool, Component, IORecord, Input, Output, Record, Simulator, UInt, Wire
+from spire.expr import Const, reset_shared_cache
 from spire.primitives import MemoryPrimitive
-from spire.composite.record import Record
 
 
 # ---------------------------------------------------------------------------
@@ -39,21 +27,13 @@ def _build_fifo16(*, registered_read: bool = False, with_reset_arm: bool = True,
 
     class TopRam(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                we: Signal
-                clr: Signal
-                addr_w: Signal
-                addr_r: Signal
-                din: Signal
-                dout: Signal
-            self.io = IO(
-                we     = Signal(typ=Bool(), kind="input"),
-                clr    = Signal(typ=Bool(), kind="input"),
-                addr_w = Signal(typ=UInt(4), kind="input"),
-                addr_r = Signal(typ=UInt(4), kind="input"),
-                din    = Signal(typ=UInt(9), kind="input"),
-                dout   = Signal(typ=UInt(9), kind="output"),
+            self.io = IORecord(
+                we=Input(Bool()),
+                clr=Input(Bool()),
+                addr_w=Input(UInt(4)),
+                addr_r=Input(UInt(4)),
+                din=Input(UInt(9)),
+                dout=Output(UInt(9)),
             )
             self.elaborate()
 
@@ -82,15 +62,10 @@ def _build_rom8(init):
 
     class TopRom(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                addr: Signal
-                re: Signal
-                dout: Signal
-            self.io = IO(
-                addr = Signal(typ=UInt(3), kind="input"),
-                re   = Signal(typ=Bool(), kind="input"),
-                dout = Signal(typ=UInt(8), kind="output"),
+            self.io = IORecord(
+                addr=Input(UInt(3)),
+                re=Input(Bool()),
+                dout=Output(UInt(8)),
             )
             self.elaborate()
 
@@ -236,23 +211,14 @@ def test_sim_composite_elem_type():
 
     class TopAgg(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                we: Signal
-                addr_w: Signal
-                addr_r: Signal
-                din_data: Signal
-                din_valid: Signal
-                dout_data: Signal
-                dout_valid: Signal
-            self.io = IO(
-                we         = Signal(typ=Bool(), kind="input"),
-                addr_w     = Signal(typ=UInt(2), kind="input"),
-                addr_r     = Signal(typ=UInt(2), kind="input"),
-                din_data   = Signal(typ=UInt(8), kind="input"),
-                din_valid  = Signal(typ=Bool(), kind="input"),
-                dout_data  = Signal(typ=UInt(8), kind="output"),
-                dout_valid = Signal(typ=Bool(), kind="output"),
+            self.io = IORecord(
+                we=Input(Bool()),
+                addr_w=Input(UInt(2)),
+                addr_r=Input(UInt(2)),
+                din_data=Input(UInt(8)),
+                din_valid=Input(Bool()),
+                dout_data=Output(UInt(8)),
+                dout_valid=Output(Bool()),
             )
             self.elaborate()
 

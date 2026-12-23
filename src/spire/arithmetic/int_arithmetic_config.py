@@ -371,11 +371,7 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
 
     Modifies the expression graph in-place. Call before to_ir().
     """
-    from spire.component import iter_values
-
-    # Collect output signals as walk starting points
-    outputs = [sig for sig in iter_values(component.io)
-               if isinstance(sig, Signal) and sig.kind == "output"]
+    outputs = [sig for sig in component.get_ios().signals() if sig.kind == "output"]
 
     # Post-order DFS: children appear before parents in `order`
     visited: set[int] = set()

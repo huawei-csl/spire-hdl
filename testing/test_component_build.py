@@ -5,12 +5,27 @@ defines one. ``to_ir()`` and ``Simulator`` lower and run whatever was built — 
 """
 from __future__ import annotations
 
+from collections import namedtuple
+from dataclasses import dataclass
+from types import SimpleNamespace
+
 import pytest
 
-from spire import (Component, IORecord, Input, Output, Register, Simulator, UInt, VerifiedComponent, Wire,
-                   build_context)
+from spire import (Component, IORecord, ImportedComponent, Input, Output, Register, Signal, Simulator, UInt,
+                   VerifiedComponent, Wire, build_context)
 from spire.control_structures import else_, if_
 from spire.expr import mux, reset_shared_cache
+
+
+@dataclass
+class _PlainPorts:
+    x: Signal
+
+
+@pytest.mark.parametrize("container", [dict, _PlainPorts, namedtuple("Ports", "x"), SimpleNamespace])
+def test_component_rejects_implicit_port_containers(container):
+    with pytest.raises(TypeError, match="io must be an IORecord or CompositeRecord"):
+        ImportedComponent(container(x=Input(UInt(4))))
 
 
 class ShiftAdd(Component):

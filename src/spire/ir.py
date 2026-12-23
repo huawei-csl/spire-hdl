@@ -286,8 +286,6 @@ class _SignalCollector(ExprVisitor[None]):
     def visit_signal(self, s: Signal) -> None:
         sid = id(s)
         # A custom block can reference every port, even if the parent uses only one model output.
-        # get_ios() can reset port names when wrapping a dataclass or dict in a CompositeRecord.
-        # Call it once per custom component in this pass, before resolving name collisions.
         owner = getattr(s, "_owning_component", None)
         peers = ()
         if owner is not None and id(owner) not in self._seen_custom and hasattr(owner, "custom_verilog"):
@@ -471,10 +469,6 @@ class _PortGrouper:
         parts_lsb_to_msb = [bits[i] for i in range(typ.width)]
         agg <<= cat(*parts_lsb_to_msb)
         return agg
-
-
-# `_to_composite` / `iter_values` live in spire.composite.record (the layer that owns
-# CompositeRecord); IO is read here via `Component.get_ios()` rather than those helpers directly.
 
 
 IOCollector = _PortGrouper  # `IOCollector` was renamed to `_PortGrouper`

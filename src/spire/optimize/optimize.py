@@ -27,7 +27,7 @@ from spire._eda_tools import find_yosys_abc
 from spire.expr import Expr, HDLType, Signal
 from spire.component import Component, ImportedComponent
 from spire.ir import SpireIR
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 
 
 # ---------------------------------------------------------------------------
@@ -298,18 +298,7 @@ def _build_component(
         out_sig <<= expr
         output_sigs[out_name] = out_sig
 
-    # Build a concrete Component whose IO is an IORecord (logic arrives via from_*; an import shell).
-    all_sigs: Dict[str, Signal] = {}
-    all_sigs.update(input_sigs)
-    all_sigs.update(output_sigs)
-
-    io: Any = IORecord(**all_sigs)
-
-    class _GeneratedComponent(ImportedComponent):
-        def __init__(self, io_obj: Any) -> None:
-            self.io = io_obj
-
-    comp: Component = _GeneratedComponent(io)
+    comp = ImportedComponent(IORecord(**(input_sigs | output_sigs)))
     output_names = [name for name, _ in outputs]
 
     # Pop back to the caller's shared-wire context so the outer circuit
@@ -414,13 +403,7 @@ def _instantiate_from_cache(
         else:
             io_sigs[name] = Signal(name=name, typ=typ, kind="output")
 
-    io: Any = IORecord(**io_sigs)
-
-    class _CachedComponent(ImportedComponent):
-        def __init__(self, io_obj: Any) -> None:
-            self.io = io_obj
-
-    comp: Component = _CachedComponent(io)
+    comp = ImportedComponent(IORecord(**io_sigs))
     comp.from_aag_lines(aag_lines, group=True)
 
     # Wire actual Expr args to the (now internal wire) inputs

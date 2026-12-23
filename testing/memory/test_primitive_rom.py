@@ -7,15 +7,11 @@ clock-only rdata capture.
 
 from __future__ import annotations
 
-from dataclasses import make_dataclass
-
 import pytest
 
-from spire.expr import Bool, Signal, UInt, Wire, reset_shared_cache
-from spire.component import Component
-from spire.simulator import Simulator
+from spire import Bool, Component, IORecord, Input, Output, Record, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
 from spire.primitives import RomPrimitive
-from spire.composite.record import Record
 
 
 def _build_rom(init, *, depth, width, registered=False, name="rom"):
@@ -24,13 +20,12 @@ def _build_rom(init, *, depth, width, registered=False, name="rom"):
     class Top(Component):
         def __init__(self):
             fields = {
-                "addr": Signal(typ=UInt(addr_w), kind="input", name="addr"),
-                "dout": Signal(typ=UInt(width), kind="output", name="dout"),
+                "addr": Input(UInt(addr_w)),
+                "dout": Output(UInt(width)),
             }
             if registered:
-                fields["re"] = Signal(typ=Bool(), kind="input", name="re")
-            IO = make_dataclass("TopIO", [(k, Signal) for k in fields])
-            self.io = IO(**fields)
+                fields["re"] = Input(Bool())
+            self.io = IORecord(**fields)
             self.elaborate()
 
         def elaborate(self):
@@ -150,13 +145,7 @@ def test_composite_rom():
 
     class Top(Component):
         def __init__(self):
-            fields = {
-                "addr": Signal(typ=UInt(2), kind="input", name="addr"),
-                "dout_data": Signal(typ=UInt(8), kind="output", name="dout_data"),
-                "dout_valid": Signal(typ=Bool(), kind="output", name="dout_valid"),
-            }
-            IO = make_dataclass("TopAggIO", [(k, Signal) for k in fields])
-            self.io = IO(**fields)
+            self.io = IORecord(addr=Input(UInt(2)), dout_data=Output(UInt(8)), dout_valid=Output(Bool()))
             self.elaborate()
 
         def elaborate(self):

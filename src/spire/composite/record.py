@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
 from types import MappingProxyType
-from typing import Any, Iterable, Mapping, Self
+from typing import Any, Mapping, Self
 
 from spire.composite.base import HDLComposite
 from spire.expr import Expr
@@ -130,32 +130,3 @@ class Record(CompositeRecord, metaclass=_RecordMeta):
         HDLComposite.__init__(self, layout)
         for name, value in values.items():
             setattr(self, name, value)
-
-
-# IO normalization — lives here (the composite layer) so the dependency points one way:
-# ir.py / component.py import these downward instead of importing the composite inside a
-# function body. ``_to_composite`` references CompositeRecord directly (same module, no import).
-def _to_composite(obj: Any) -> "CompositeRecord":
-    """Convert any IO container into a CompositeRecord for uniform handling.
-
-    Accepts an existing composite (returned as-is), a ``@dataclass``, a namedtuple, a plain dict,
-    or a plain object with ``__dict__``. Single IO-normalization point behind ``Component.get_ios()``.
-    """
-    if isinstance(obj, CompositeRecord):  # already a composite — no conversion needed
-        return obj
-    if is_dataclass(obj):  # @dataclass IO
-        pairs = [(f.name, getattr(obj, f.name)) for f in fields(obj)]
-    elif hasattr(obj, "_fields"):  # namedtuple IO
-        pairs = [(n, getattr(obj, n)) for n in obj._fields]
-    elif isinstance(obj, dict):  # plain dict IO
-        pairs = list(obj.items())
-    else:  # plain object with __dict__
-        pairs = list(vars(obj).items())
-    io = CompositeRecord(**dict(pairs))
-    io._assign_port_names()
-    return io
-
-
-def iter_values(obj: Any) -> Iterable[Any]:
-    """Flatten an IO container (dataclass, namedtuple, dict, or HDLComposite) into leaf Signals."""
-    return _to_composite(obj).to_list()
