@@ -15,6 +15,7 @@ from spire.composite.array import ArrayType  # noqa: E402
 from spire.composite.fixed_point import FixedPointType  # noqa: E402
 from spire.composite.floating_point import FloatingPointType  # noqa: E402
 from spire.composite.record import Record, RecordType  # noqa: E402
+from spire.composite.register import CompositeRegister  # noqa: E402
 from spire.io_record import IORecord, Flipped, connect, forward  # noqa: E402
 from spire.ir import SpireIR  # noqa: E402
 from spire.component import Component, CustomVerilogComponent, ImportedComponent  # noqa: E402
@@ -29,7 +30,7 @@ __all__ = [
     "Component", "SpireIR", "CustomVerilogComponent", "ImportedComponent", "VerifiedComponent",
     "BuildPolicy", "build_context",
     "IORecord", "Input", "Output", "Flipped", "connect", "forward",
-    "HDLValue", "Signal", "Wire", "Register", "pipeline",
+    "HDLValue", "Signal", "Wire", "Register", "CompositeRegister", "pipeline",
     "Shape", "HDLShape", "HDLType", "HDLCompositeType", "Record", "RecordType", "ArrayType", "FixedPointType", "FloatingPointType",
     "Bool", "UInt", "SInt",
     "Simulator",

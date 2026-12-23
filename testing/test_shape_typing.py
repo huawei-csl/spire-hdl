@@ -3,7 +3,7 @@ from typing import assert_type
 
 from spire import (
     ArrayType, Bool, Flipped, FloatingPointType, HDLShape, HDLType, HDLValue, Input,
-    Output, Record, RecordType, Register, Shape, Signal, UInt, Wire, pipeline,
+    IORecord, Output, Record, RecordType, Register, Shape, Signal, UInt, Wire, pipeline,
 )
 from spire.composite.floating_point import FloatingPoint
 from spire.composite.record import CompositeRecord
@@ -30,19 +30,20 @@ def test_descriptor_and_value_types():
     shape = assert_type(Packet.type(), RecordType[Packet])
     assert_type(Header.tag, HDLType)
     assert_type(Packet.header, type[Header])
-    assert_type(Input(UInt(8)), Input)
+    assert_type(Input(UInt(8)), Signal)
     assert_type(Wire(FloatingPointType(5, 10)), FloatingPoint)
     assert_type(Wire(FloatingPointType(5, 10)).typ, FloatingPointType)
     assert_type(Wire(FloatingPointType(5, 10)).bits.typ, HDLType)
     assert_type(shape.value_class, type[Packet])
     assert_type(Input(shape), Packet)
     assert_type(Output(Packet), Packet)
-    assert_type(Register(UInt(8)), Register)
-    assert_type(Register(Packet), CompositeRegister[Packet])
-    assert_type(Register(shape), CompositeRegister[Packet])
-    assert_type(Register(ArrayType(Packet, 3)), CompositeRegister[Array])
-    assert_type(Register(FloatingPointType(5, 10)), CompositeRegister[FloatingPoint])
-    assert_type(Register(Packet).value, Packet)
+    assert_type(Register(UInt(8)), Signal)
+    assert_type(Register(Packet), Packet)
+    assert_type(Register(shape, init=0, reset=True), Packet)
+    assert_type(Register(ArrayType(Packet, 3)), Array)
+    assert_type(Register(FloatingPointType(5, 10)), FloatingPoint)
+    assert_type(CompositeRegister(Packet), CompositeRegister[Packet])
+    assert_type(CompositeRegister(ArrayType(Packet, 3)).value, Array)
     assert_type(Stream(UInt(8)).data, Signal)
     assert_type(Flow(UInt(8)).data, Signal)
     assert_type(Stream(ArrayType(UInt(4), 2)).data, Array)
@@ -58,7 +59,7 @@ def test_descriptor_and_value_types():
     assert_type(packet.typ, RecordType[Packet])
     assert_type(Stream(packet.typ).data, Packet)
     assert_type(Flow(shape).data, Packet)
-    assert_type(Register(shape).value, Packet)
+    assert_type(CompositeRegister(shape).value, Packet)
     assert_type(Wire(shape).is_last(), Signal)
     assert_type(Stream(RecordType(tag=UInt(4))).data, CompositeRecord)
     assert_type(packet.samples, Array)
@@ -80,11 +81,32 @@ def test_value_layout_and_pipeline_types():
     assert_type(pipeline(scalar, 0), Expr)
     assert_type(pipeline(1), Expr)
     assert_type(pipeline(Wire(Packet)), Packet)
-    reg = Register(Packet)
+    assert_type(pipeline(Register(Packet)), Packet)
+    reg = CompositeRegister(Packet)
     assert_type(pipeline(reg), Packet)
     assert_type(pipeline(reg).typ, RecordType[Packet])
     current = assert_type(pipeline(reg, 0), Packet)
     assert isinstance(current, Packet) and current.typ is reg.typ
+
+
+def test_annotated_port_fields_have_their_value_type():
+    class Ports(IORecord):
+        enable: Input
+        packet: Input[Packet]
+        result: Output[FloatingPoint]
+
+        def __init__(self):
+            super().__init__(enable=Input(Bool()), packet=Input(Packet), result=Output(FloatingPointType(5, 10)))
+            self.packet = Input(Packet, name="rx")   # an annotated field accepts its value type
+
+    io = Ports()
+    assert_type(io.enable, Signal)
+    assert_type(io.packet, Packet)
+    assert_type(io.packet.header.tag, Signal)
+    assert_type(io.result, FloatingPoint)
+    assert [io.enable.kind, io.packet.header.tag.kind] == ["input", "input"]
+    assert [signal.kind for signal in io.result.signals()] == ["output"]
+    assert io.packet.is_last() is io.packet.header.last
 
 
 def test_shared_channel_shape():

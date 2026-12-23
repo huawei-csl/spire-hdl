@@ -19,7 +19,7 @@ Source: [`src/spire/composite/`](../src/spire/composite).
 | [`CompositeRecord`](#compositerecord) | Bundle of named fields — inline, subclass `__init__`, or `@dataclass` | [`record.py`](../src/spire/composite/record.py) |
 | [`FixedPoint`](#fixedpoint) | Fixed-point view of a bitvector with arithmetic + quantization | [`fixed_point.py`](../src/spire/composite/fixed_point.py) |
 | [`FloatingPoint`](#floatingpoint) | Floating-point view with `add` / `mul` helpers | [`floating_point.py`](../src/spire/composite/floating_point.py) |
-| [`CompositeRegister`](#compositeregister) | Single register holding any packed composite | [`register.py`](../src/spire/composite/register.py) |
+| [`CompositeRegister`](#registers-of-composites) | One packed register holding any composite | [`register.py`](../src/spire/composite/register.py) |
 
 ## Common API
 
@@ -207,23 +207,27 @@ y_add = a + b
 
 ---
 
-## `CompositeRegister`
+## Registers of composites
 
-Use `Register(shape)` to store a composite in one packed register. Read
-`.value` for a structured view and `.bits` for the storage signal. For an
-existing value, pass its descriptor directly.
+`Register(shape)` returns a value of the shape's own class in which every signal is a register.
+Read its fields and call its methods directly:
 
 ```python
 from spire import Register
 
-pipr = Register(a.typ, name="a_reg")
-pipr <<= a
-b = pipr.value  # a's type, one cycle later
+stage = Register(a.typ, name="stage")
+stage <<= a             # next state of every field
+b = stage               # a's type, one cycle later
 ```
 
-The register is named `name`; the view's leaves are named after it — `a_reg_valid`, `a_reg_data`
-for a record, `a_reg_0`, `a_reg_1` for an array, `a_reg_q` for a single-leaf composite. `.value`
-builds a new view on every read, so bind it once.
+The registers are named after `name`, such as `stage_valid` and `stage_data` for a record or
+`stage_0` and `stage_1` for an array. A `FixedPoint` or `FloatingPoint` is one register called `stage`.
+Without `name`, the variable name is used, as with `Wire`.
+
+- `init=` takes one packed constant, with the first field in the low bits.
+- `reset=False` leaves every field out of the reset.
+- Every field needs a next state. After assigning the whole value you can override one field, as
+  in `stage.valid <<= 0`.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
@@ -240,18 +244,36 @@ class AccDemo(Component):
 
     def elaborate(self):
         acc = Register(q8_8, name="acc_reg", init=0)
-        acc_val = acc.value           # FixedPoint view on the register
-        x_q     = FixedPoint(q8_8, bits=as_expr(self.io.x) << q8_8.width_frac)
+        x_q = FixedPoint(q8_8, bits=as_expr(self.io.x) << q8_8.width_frac)
 
-        acc <<= acc_val.add(x_q, out_type=q8_8)   # next-state assignment
+        acc <<= acc.add(x_q, out_type=q8_8)   # next-state assignment
         self.io.y <<= acc.bits        # driving an output collects the register automatically
 ```
+
+### `CompositeRegister`
+
+Use `CompositeRegister(shape)` to keep the whole composite in one packed register, for example to
+have a single storage signal to inspect. Read `.value` for a structured view and `.bits` for the
+storage signal. It takes the same `init`, `reset` and `name`.
+
+```python
+from spire import CompositeRegister
+
+word = CompositeRegister(a.typ, name="a_reg")
+word <<= a
+b = word.value          # a's type, one cycle later
+```
+
+The register is named `name`; the view's leaves are named after it — `a_reg_valid`, `a_reg_data`
+for a record, `a_reg_0`, `a_reg_1` for an array, `a_reg_q` for a single-leaf composite. `.value`
+builds a new view on every read, so bind it once. The view is for reading: assign the next state
+to the register itself.
 
 ---
 
 ## Delaying a composite
 
-`CompositeRegister` is for state you read and write. To simply *delay* a composite — retiming a
+Registers are for state you read and write. To simply *delay* a composite — retiming a
 datapath, matching latency across two paths — use `pipeline`: it returns a new instance of the
 same composite type, so field access, indexing and arithmetic keep working on the delayed value.
 
@@ -264,7 +286,7 @@ acc_d  = pipeline(acc, 2)                   # CompositeRegister -> its .value ty
 fp_d   = pipeline(fp, 2, enable=fire)       # stalls while `enable` is low
 ```
 
-Each stage uses `Register(value.typ)`. Stage names end in `_d1`, `_d2` and so on.
+Each stage is one packed `CompositeRegister`. Stage names end in `_d1`, `_d2` and so on.
 For a payload with a separate valid bit, use `pipeline(pkt, 2, reset=False)`
 and `pipeline(valid, 2, init=0)`. Give both pipelines the same enable signal.
 Only read the delayed payload when its delayed valid bit is high.

@@ -11,7 +11,7 @@ Change the cycle count to add or remove stages::
 
 It accepts any leaf ``Expr``/``Signal`` and any :class:`~spire.composite.base.HDLComposite`
 (``Array``, records/interfaces, ``FixedPoint``, ``FloatingPoint``). Each composite stage is a
-:class:`CompositeRegister` built with ``Register(value.typ)``, and the result is the
+:class:`CompositeRegister`, one packed word, and the result is the
 last stage's ``.value`` view, so ``.bits`` / field access / arithmetic all keep working on the
 delayed value. A ``CompositeRegister`` input is delayed as the value it holds and comes back as
 its ``.value`` type.
@@ -107,7 +107,8 @@ def pipeline(
     prev = source
     for stage in range(1, cycles + 1):
         stage_name = f"{base}_d{stage}"
-        r = Register(source.typ, init=init, reset=reset, name=stage_name)
+        storage = CompositeRegister if isinstance(source, HDLComposite) else Register
+        r = storage(source.typ, init=init, reset=reset, name=stage_name)
         if en is None:
             r <<= prev
         else:

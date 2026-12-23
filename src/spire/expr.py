@@ -2,7 +2,7 @@
 # A tiny, SpinalHDL-inspired EDSL for Python → Verilog
 from __future__ import annotations
 import itertools
-from typing import Optional, Union, Sequence
+from typing import TYPE_CHECKING, Generic, Optional, TypeVar, Union, Sequence
 from spire.signal_name_inference import (
     infer_signal_name_from_assignment,
     mark_expr_name,
@@ -10,7 +10,7 @@ from spire.signal_name_inference import (
 )
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
 from spire import construction
-from spire.shape import Bool, HDLType, SInt, UInt
+from spire.shape import Bool, HDLType, Shape, SInt, UInt
 
 
 # -----------------------------
@@ -337,6 +337,11 @@ class Signal(Expr, Assignable):
     def _drive(self, driver: ExprLike) -> None:
         self._driver = fit_width(as_expr(driver), self.typ)
 
+    def _set_reset(self, init: Optional[ExprLike], reset: bool) -> None:
+        self._no_reset = not reset
+        if init is not None:
+            self.set_init(init)
+
     def set_init(self, init: ExprLike):
         if self.kind != "reg":
             raise TypeError("init can only be set on registers")
@@ -369,35 +374,57 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
     s._driver = e
     return s
 
-# explicit register
-class Register(Signal, metaclass=construction.RegisterMeta):
-    """A clocked register. Reset loads `init` (default 0). With `reset=False` the reset does not touch it: a
-    cheaper flop whose value after reset is unknown, so the design must write it before using it (no `init`)."""
 
-    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None, *,
-                 reset: bool = True):
-        super().__init__(typ, kind="reg", name=name)   # name inferred by Signal when None
-        self._no_reset = not reset
-        if init is not None:
-            self.set_init(init)
+# Once Python 3.13 is the minimum, drop this block and write `class _Port[T: Assignable = Signal]:`, and the same for
+# Wire, Input, Output and Register. Python 3.12 has no type parameter defaults, so only the type checker sees this one.
+if TYPE_CHECKING:
+    from typing_extensions import TypeVar as _TypeVar
+    T = _TypeVar("T", bound=Assignable, default=Signal)   # `Input` alone means `Input[Signal]`
+else:
+    T = TypeVar("T")
 
-# explicit wire
-class Wire(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="wire", name=name)   # name inferred by Signal when None
 
-# explicit IO ports — Signal with a preset direction (siblings of Wire/Register).
-# Used as IORecord fields; standalone `x = Input(UInt(8))` self-names via the same inference
-# as Wire/Register. Inside a record, a leaf without an explicit name (`_given_name is None`) is
-# named from its field path (the robust source inside an `IORecord(a=Input(...))` call); an
-# explicit name= survives record wraps as the last path segment.
-class Input(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="input", name=name)   # name inferred by Signal when None
+class _Port(Generic[T]):
+    """Base of Wire, Input, Output and Register, with two uses (check a kind with ``signal.kind``, not ``isinstance``):
+    - create hardware: ``Input(UInt(8))`` returns a Signal, ``Input(Packet)`` a Packet
+    - annotate a record field: ``rx: Input[Packet]`` holds a Packet, ``en: Input`` a Signal"""
+    _kind: str
 
-class Output(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="output", name=name)  # name inferred by Signal when None
+    # Returns the hardware value, not an instance of cls, so Python never runs __init__.
+    def __new__(cls, typ: Shape[T], name: str | None = None) -> T:
+        return construction.build(cls._kind, typ, name)
+
+    if TYPE_CHECKING:
+        # Reading or assigning an annotated field uses the hardware type T, as for the fields of a Record.
+        def __get__(self, instance: object, owner: type | None = None) -> T: ...
+        def __set__(self, instance: object, value: T) -> None: ...
+
+
+class Wire(_Port[T]):
+    """An internal combinational signal, or a composite made of them."""
+    _kind = "wire"
+
+
+class Input(_Port[T]):
+    """An input port, or a composite made of them."""
+    _kind = "input"
+
+
+class Output(_Port[T]):
+    """An output port, or a composite made of them."""
+    _kind = "output"
+
+
+class Register(_Port[T]):
+    """A clocked register, or a composite made of them. Reset loads `init` (default 0; one packed constant for a
+    composite). With `reset=False` the reset does not touch it: a cheaper flop whose value after reset is unknown, so
+    the design must write it before using it (no `init`). CompositeRegister stores a composite in one packed word."""
+    _kind = "reg"
+
+    def __new__(cls, typ: Shape[T], init: ExprLike | None = None, name: str | None = None, *, reset: bool = True) -> T:
+        value: T = construction.build(cls._kind, typ, name)   # a Signal, or the composite typ describes
+        value._set_reset(init, reset)
+        return value
 
 
 # -----------------------------

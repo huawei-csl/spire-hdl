@@ -61,19 +61,21 @@ describe opposite directions of the same relationship.
 | Composite | `HDLCompositeType[T]` | `HDLComposite` | `HDLComposite` |
 
 A scalar expression such as `a + b` has an `HDLType`. To drive a scalar, use a
-`Signal` such as a `Wire`. A composite can be driven when its leaves are assignable.
+`Signal`, such as the one `Wire(UInt(8))` creates. A composite can be driven when its leaves are assignable.
 
 ### Concrete types
 
 The [constructors](../src/spire/construction.py) create fresh hardware from a
-descriptor. For a composite, `Wire`, `Input` and `Output` select the kind of each
-signal leaf. The outer value keeps its composite class.
+descriptor. `Wire`, `Input`, `Output` and `Register` select the kind of each signal:
+a scalar gives a `Signal`, and a composite keeps its own class with signals of that kind
+inside. Check a direction with `signal.kind`, which is `"wire"`, `"input"`, `"output"` or
+`"reg"`. `isinstance(signal, Input)` is always `False`.
 
 | Family | Descriptor class | Example descriptor `T` | Construction | Value class |
 |---|---|---|---|---|
-| Boolean | `HDLType` | `Bool()` | `Wire(T)` | `Wire` |
-| Unsigned integer | `HDLType` | `UInt(8)` | `Input(T)` | `Input` |
-| Signed integer | `HDLType` | `SInt(8)` | `Output(T)` | `Output` |
+| Boolean | `HDLType` | `Bool()` | `Wire(T)` | `Signal` |
+| Unsigned integer | `HDLType` | `UInt(8)` | `Input(T)` | `Signal` |
+| Signed integer | `HDLType` | `SInt(8)` | `Output(T)` | `Signal` |
 | Named record | `RecordType[Packet]` | `Packet.type()` | `Input(T)` or `Input(Packet)` | `Packet` |
 | Inline record | `RecordType[CompositeRecord]` | `RecordType(addr=UInt(8), last=Bool())` | `Output(T)` | `CompositeRecord` |
 | Array | `ArrayType` | `ArrayType(Packet, 3, 4)` | `Wire(T)` | `Array` |
@@ -98,10 +100,6 @@ HDLShape[T]                         HDLValue[Layout]
 ├── HDLType                         ├── Expr (Layout = HDLType)
 │                                   │   ├── Const
 │                                   │   ├── Signal
-│                                   │   │   ├── Wire
-│                                   │   │   ├── Input
-│                                   │   │   ├── Output
-│                                   │   │   └── Register
 │                                   │   └── Other expressions
 └── HDLCompositeType                └── HDLComposite[Layout]
     ├── RecordType                      ├── CompositeRecord
@@ -227,7 +225,25 @@ in the descriptor if the packed word is signed.
 Often an existing type is enough: bfloat16 is `FloatingPointType(8, 7)`, and a complex
 number can be a `Record` with two fields. For a value with several children that is
 not a record, derive from `HDLComposite` and implement `to_list_first_level()` and
-`from_layout(layout, port)`, where `port(typ)` creates each child.
+`from_layout(layout, port)`, where `port(typ, name=None)` creates each child. Store each child in a
+public attribute and it is named after it, so children need no `name=`.
+
+### How signals are named
+
+A value is called after its `name=`, or else the variable it is assigned to. The signals of
+a composite add their field or attribute name, and arrays add the position:
+
+| Code | Signals |
+|---|---|
+| `en = Input(Bool())` | `en` |
+| `rx = Input(Packet)` or `Input(Packet, name="rx")` | `rx_header_tag`, `rx_header_last`, ... |
+| `lanes = Wire(ArrayType(UInt(8), 2))` | `lanes_0`, `lanes_1` |
+| `IORecord(rx=Input(Packet))` | `rx_header_tag`, `rx_header_last`, ... |
+
+The variable is only found when the source line starts with the assignment. Otherwise a record
+uses its field names alone, and a scalar, number or array gets a generated name such as
+`wire_28_0`. An `IORecord` names its ports after their fields, whatever variable they had, and
+an explicit `name=` replaces the field name.
 
 ## Ports, channels and storage
 
@@ -236,6 +252,37 @@ or a named `Record` class that produces values of type `T`. The same declaration
 works in `Wire`, `Input`, `Output`, `Register`, `Stream`, `Flow` and memory primitives.
 Use `HDLShape[T]` for descriptor objects alone.
 
+### Annotate the fields of an `IORecord`
+
+`IORecord(a=Input(UInt(8)))` needs no annotations. In a named subclass you can add them, so
+that editors and type checkers know each field. Brackets describe a field, parentheses
+create the port:
+
+```python
+from spire import Bool, FixedPointType, IORecord, Input, Output, Record, UInt
+from spire.composite.fixed_point import FixedPoint
+
+class Sample(Record):
+    tag = UInt(4)
+    value = FixedPointType(16, 8)
+
+class FilterIO(IORecord):
+    enable: Input                # the same as Input[Signal]
+    sample: Input[Sample]
+    result: Output[FixedPoint]
+
+    def __init__(self):
+        super().__init__(enable=Input(Bool()), sample=Input(Sample), result=Output(FixedPointType(16, 8)))
+
+ports = FilterIO()
+assert isinstance(ports.sample, Sample)       # a type checker also sees a Sample
+assert ports.enable.kind == "input"
+```
+
+The name in brackets is the value class from the table above. Widths belong in the call.
+The direction in an annotation is not checked against the call. For parameters and
+variables, use the value type itself, such as `x: Signal` or `x: Sample`.
+
 ### Scalar and composite construction
 
 The table shows the Python type inferred for each expression. In both examples,
@@ -243,10 +290,11 @@ The table shows the Python type inferred for each expression. In both examples,
 
 | Operation | Expression | Scalar example (`T = UInt(8)`) | Record example (`T = Packet.type()`) |
 |---|---|---|---|
-| Create a wire | `Wire(T)` | `Wire` | `Packet` |
-| Create an input | `Input(T)` | `Input` | `Packet` |
-| Create an output | `Output(T)` | `Output` | `Packet` |
-| Create a register | `Register(T)` | `Register` | `CompositeRegister[Packet]` |
+| Create a wire | `Wire(T)` | `Signal` | `Packet` |
+| Create an input | `Input(T)` | `Signal` | `Packet` |
+| Create an output | `Output(T)` | `Signal` | `Packet` |
+| Create a register | `Register(T)` | `Signal` | `Packet` |
+| Store in one packed register | `CompositeRegister(T)` | not available | `CompositeRegister[Packet]` |
 | Create a stream | `Stream(T)` | `Stream[Signal]` | `Stream[Packet]` |
 | Create a flow | `Flow(T)` | `Flow[Signal]` | `Flow[Packet]` |
 | Read the descriptor | `value.typ` | `HDLType` | `RecordType[Packet]` |
@@ -254,13 +302,13 @@ The table shows the Python type inferred for each expression. In both examples,
 | Pack to bits | `value.to_bits()` | `Expr` | `Expr` |
 | Delay a value | `pipeline(value)` | `Expr` | `Packet` |
 
-The scalar packs into 8 bits and the record into 16 bits. `Wire`, `Input` and
-`Output` each produce a `Packet` whose leaves have the requested signal kind.
+The scalar packs into 8 bits and the record into 16 bits. `Wire`, `Input`,
+`Output` and `Register` each produce a `Packet` whose leaves have the requested signal kind.
 
-At runtime, a one-cycle scalar delay returns a `Register`. The inferred type is
+At runtime, a one-cycle scalar delay returns a `Signal`. The inferred type is
 `Expr` because a zero-cycle delay can return the original expression.
 Both `pipeline(Wire(Packet))` and
-`pipeline(Register(Packet))` return a `Packet`, even with zero cycles.
+`pipeline(CompositeRegister(Packet))` return a `Packet`, even with zero cycles.
 
 For a channel, the type parameter tells you the type of `.data`. Both
 `Stream(Packet)` and `Stream(Packet.type())` expose a `Packet`. For an existing
@@ -268,7 +316,7 @@ hardware value, pass `value.typ` to the constructor. Passing the live value
 itself raises `TypeError`.
 
 ```python
-from spire import Flipped, Register, connect
+from spire import CompositeRegister, Flipped, Register, connect
 from spire.interfaces import MemPort
 from spire.primitives import MemoryPrimitive
 
@@ -280,9 +328,12 @@ assert isinstance(tx.data, Packet) and isinstance(rx.data, Packet)
 
 held = Register(Packet, name="held", init=0)
 held <<= tx.data
-q = held.value
-assert q.width == held.bits.width == 16
-assert q.is_last() is q.header.last
+assert held.is_last() is held.header.last
+
+word = CompositeRegister(Packet, name="word", init=0)
+word <<= tx.data
+q = word.value
+assert q.width == word.bits.width == 16
 
 port = MemPort(4, Packet)
 memory = MemoryPrimitive(Packet, depth=16)
@@ -292,10 +343,11 @@ port.rdata <<= memory.io.read_data
 
 - `Stream` and `Flow` build a fresh output payload.
   `Flipped` reverses port directions and preserves the Python type.
-- A scalar register participates directly in expressions. A
+- `Register(Packet)` is a `Packet` with one register per field, so you read it directly. A
   [`CompositeRegister`](../src/spire/composite/register.py) stores one packed word
-  in `held.bits`. Each read of `held.value` constructs a fresh structured view, so
-  bind the view once when reusing it. `reset=False` omits reset and disallows `init`.
+  in `word.bits`. Each read of `word.value` constructs a fresh structured view, so
+  bind the view once when reusing it. In both, `init` is one packed constant, and
+  `reset=False` omits reset and disallows `init`.
 - `MemPort` accepts a bit width, a descriptor or a record class. It gives `wdata`
   and `rdata` the same structure with opposite directions. `MemoryPrimitive`,
   `RamPrimitive`, `RomPrimitive` and `FIFOPrimitive` accept descriptors as element
@@ -370,10 +422,6 @@ classDiagram
     Expr <|-- Resize
     Expr <|-- Signal
 
-    Signal <|-- Wire
-    Signal <|-- Register
-    Signal <|-- Input
-    Signal <|-- Output
 
     HDLComposite <|-- CompositeRecord
     HDLComposite <|-- Array
@@ -395,7 +443,7 @@ classDiagram
 **`Expr` (`spire/expr.py`)** — a scalar bit-vector node; `to_list()` is `[self]`. Carries the
 operators (`+ & | ^ == < << …`, slicing). Computed nodes (`Const`, `Op1/Op2`, `Ternary`, `Concat`,
 `Slice`, `Resize`) are values only. **`Signal`** adds `Assignable` + a `name`, a `kind`, and a
-`_driver`; its subclasses are `Wire`, `Register`, `Input`, `Output`.
+`_driver`. `Wire(...)`, `Input(...)`, `Output(...)` and `Register(...)` create signals of that kind.
 
 **`HDLComposite` (`spire/composite/base.py`)** — a structured value built from `to_list_first_level()`
 (its bit-serializable children). Supports packed assignment (`<<=`, flatten-and-slice), element-wise

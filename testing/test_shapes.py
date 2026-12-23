@@ -1,4 +1,6 @@
 """A descriptor holds layout information. Values own all signals and drivers."""
+import re
+import warnings
 from dataclasses import dataclass
 from unittest.mock import patch
 
@@ -88,7 +90,7 @@ def test_record_declaration_retains_methods_and_never_shares_hardware():
     assert a.width == b.width == shape.width == 16
     assert [s.name for s in a.signals()] == ["header_tag", "header_last", "samples_0", "samples_1"]
     assert Header.type() is shape.fields["header"]
-    assert all(isinstance(s, Wire) for s in b.signals())
+    assert all(s.kind == "wire" for s in b.signals())
 
 
 def test_parameterized_and_inline_layouts():
@@ -102,7 +104,8 @@ def test_parameterized_and_inline_layouts():
     assert shape.width == 16
     view = Input(shape)
     assert isinstance(view, CompositeRecord)
-    assert [s.name for s in view.signals()] == ["v_mask", "v_lanes_0", "v_lanes_1", "v_lanes_2", "busy"]
+    assert [s.name for s in view.signals()] == [
+        "view_v_mask", "view_v_lanes_0", "view_v_lanes_1", "view_v_lanes_2", "view_busy"]
 
 
 def test_record_subclass_changes_one_field_and_preserves_methods():
@@ -125,41 +128,43 @@ def test_record_subclass_changes_one_field_and_preserves_methods():
 def test_descriptor_constructors(shape, cls, width):
     wire, source, sink = Wire(shape), Output(shape), Input(shape)
     assert all(isinstance(v, cls) and v.width == shape.width == width for v in (wire, source, sink))
-    assert all(isinstance(s, Wire) for s in wire.signals())
-    assert all(isinstance(s, Output) for s in source.signals())
-    assert all(isinstance(s, Input) for s in sink.signals())
+    assert all(s.kind == "wire" for s in wire.signals())
+    assert all(s.kind == "output" for s in source.signals())
+    assert all(s.kind == "input" for s in sink.signals())
     connect(source, sink)
     for a, b in zip(source.signals(), sink.signals(), strict=True):
         assert b._driver is a
-    assert all(isinstance(s, Output) for s in Stream(shape).data.signals())
-    assert isinstance(Register(shape, name="r").value, cls)
+    assert all(s.kind == "output" for s in Stream(shape).data.signals())
+    register = Register(shape, name="r")
+    assert isinstance(register, cls) and all(s.kind == "reg" for s in register.signals())
+    assert isinstance(CompositeRegister(shape, name="r").value, cls)
 
 
 def test_scalar_and_composite_registers():
     signed = SInt(8)
     assert isinstance(signed, HDLShape)
-    assert isinstance(Input(signed), Input)
-    assert isinstance(Output(signed), Output)
-    assert isinstance(Wire(signed), Wire)
-    assert isinstance(Register(signed), Register)
+    assert Input(signed).kind == "input"
+    assert Output(signed).kind == "output"
+    assert Wire(signed).kind == "wire"
+    assert Register(signed).kind == "reg"
     assert Register(signed, init=-2)._init.value == -2
     assert Register(FixedPointType(8, 4), init=-1).bits.typ.signed
     shape = Packet.type()
     with patch.object(Packet, "__init__", side_effect=AssertionError("created a template")):
-        reg = Register(Packet, name="pkt", reset=False)
+        reg = CompositeRegister(Packet, name="pkt", reset=False)
     assert isinstance(reg, CompositeRegister)
     assert reg.bits._no_reset
     assert reg.bits.typ == UInt(16)
     assert reg.value.header.last.name == "pkt_header_last"
     assert reg.value.header.last is not reg.value.header.last
     with pytest.raises(ValueError, match="reset"):
-        Register(shape, init=3, reset=False)
+        CompositeRegister(shape, init=3, reset=False)
 
 
 @pytest.mark.parametrize("make_register, view_type", [
-    (lambda: Register(Header, name="held"), Header),
-    (lambda: Register(Header.type(), name="held"), Header),
-    (lambda: Register(RecordType(tag=UInt(3), last=Bool()), name="held"), CompositeRecord),
+    (lambda: CompositeRegister(Header, name="held"), Header),
+    (lambda: CompositeRegister(Header.type(), name="held"), Header),
+    (lambda: CompositeRegister(RecordType(tag=UInt(3), last=Bool()), name="held"), CompositeRecord),
 ], ids=["record", "layout", "inline"])
 def test_register_reads_build_independent_views_of_the_same_storage(make_register, view_type):
     reg = make_register()
@@ -184,7 +189,7 @@ def test_packet_through_packed_register_and_channel(channel):
             self.elaborate()
 
         def elaborate(self):
-            reg = Register(Packet, name="held", init=0)
+            reg = CompositeRegister(Packet, name="held", init=0)
             reg <<= self.io.word
             q = reg.value
             self.io.tx.valid <<= 1
@@ -258,7 +263,7 @@ def test_record_class_and_descriptor_preserve_the_same_methods():
     port = Input(Packet, name="rx")
     assert isinstance(port, Packet) and isinstance(port.header, Header)
     assert port.is_last().name == "rx_header_last"
-    assert all(isinstance(s, Input) for s in port.signals())
+    assert all(s.kind == "input" for s in port.signals())
     rebuilt = Input(port.typ)
     assert isinstance(rebuilt, Packet) and isinstance(rebuilt.header, Header)
     assert rebuilt.is_last() is rebuilt.header.last
@@ -299,7 +304,7 @@ def test_structured_memory_port_round_trip():
 def test_constructor_names_survive_dispatch_and_nesting():
     request = Input(UInt(4))
     lanes = Wire(ArrayType(UInt(4), 2))
-    held = Register(Packet)
+    held = CompositeRegister(Packet)
     assert request.name == "request"
     assert [leaf.name for leaf in lanes.signals()] == ["lanes_0", "lanes_1"]
     assert held.bits.name == "held"
@@ -307,7 +312,7 @@ def test_constructor_names_survive_dispatch_and_nesting():
     assert io.bus.payload.header.tag.name == "bus_rx_header_tag"
 
 
-@pytest.mark.parametrize("make", [Wire, Input, Output, lambda spec: Register(spec).value])
+@pytest.mark.parametrize("make", [Wire, Input, Output, Register, lambda spec: CompositeRegister(spec).value])
 def test_nested_named_record_types_preserve_methods(make):
     class Batch(Record):
         packets = ArrayType(Packet, 2)
@@ -344,7 +349,7 @@ def test_storage_rejects_values_and_undeclared_classes(invalid):
 def test_declared_values_share_the_layout_but_own_fresh_hardware(layout):
     value = Wire(layout)
     clone = value.get_wire_clone()
-    reg = Register(layout)
+    reg = CompositeRegister(layout)
     for other in (Input(layout), Output(layout), Stream(layout).data, clone, reg.value):
         assert other.typ is layout
         assert all(a is not b for a, b in zip(value.signals(), other.signals(), strict=True))
@@ -362,7 +367,7 @@ def test_record_layout_controls_traversal_and_register_storage():
     assert value._leaf_paths() == ["header.tag", "header.last", "samples.0", "samples.1"]
     with patch.object(Packet, "to_list", side_effect=AssertionError("flattened to discover layout")):
         clone = value.get_wire_clone()
-        reg = Register(value.typ)
+        reg = CompositeRegister(value.typ)
         assert clone.width == reg.width == 16
     assert reg.typ is clone.typ is Packet.type()
     assert isinstance(reg.value, Packet)
@@ -411,7 +416,7 @@ def test_dynamic_groups_keep_a_stable_layout_through_nested_updates():
     row[1] = port()
     assert group.typ is layout
     assert group.width == group.to_bits().width == 6
-    reg = Register(group.typ)
+    reg = CompositeRegister(group.typ)
     assert reg.typ is layout and reg.bits.width == 6
     assert isinstance(reg.value.row[0], IORecord)
 
@@ -420,7 +425,7 @@ def test_slices_and_registers_preserve_named_elements():
     source = Array([Wire(Packet), Wire(Packet)])
     view = source[::-1]
     assert source.typ == view.typ == ArrayType(Packet, 2)
-    for value in (Wire(view.typ), Register(view.typ).value):
+    for value in (Wire(view.typ), Register(view.typ), CompositeRegister(view.typ).value):
         assert isinstance(value[0], Packet)
         assert value[0].is_last() is value[0].header.last
 
@@ -428,7 +433,7 @@ def test_slices_and_registers_preserve_named_elements():
 def test_register_does_not_allocate_a_temporary_clone():
     source = Wire(Packet)
     with patch.object(Packet, "get_wire_clone", side_effect=AssertionError("allocated a clone")):
-        reg = Register(source.typ)
+        reg = CompositeRegister(source.typ)
     assert reg.typ is source.typ
     assert isinstance(reg.value, Packet)
 
@@ -480,7 +485,7 @@ def test_custom_composite_rebuilds_from_its_descriptor():
     assert layout != WordType(7, unit="bytes")
     source = Input(layout)
     assert source.word.kind == "input"
-    for view in (Wire(layout), source.get_wire_clone(), Register(layout).value, pipeline(source)):
+    for view in (Wire(layout), source.get_wire_clone(), CompositeRegister(layout).value, pipeline(source)):
         assert isinstance(view, Word)
         assert view.typ is layout and view.width == 7
         assert view.typ.unit == "cycles"
@@ -518,7 +523,8 @@ def test_custom_numeric_format_behaves_like_a_built_in_one(fmt):
     assert [s.name for s in Wire(ArrayType(fmt, 2), name="v").signals()] == ["v_0", "v_1"]
     assert [s.name for s in Wire(Pair, name="p").signals()] == ["p_a", "p_b"]
     assert [s.name for s in Wire(Pair).signals()] == ["a", "b"]
-    for view in (source.get_wire_clone(), Register(fmt).value, pipeline(source), Wire(ArrayType(fmt, 2))[1],
+    assert type(Register(fmt)) is fmt.value_class and Register(fmt).bits.kind == "reg"
+    for view in (source.get_wire_clone(), CompositeRegister(fmt).value, pipeline(source), Wire(ArrayType(fmt, 2))[1],
                  Wire(Pair).a):
         assert type(view) is fmt.value_class and view.typ is fmt
         assert view.bits.typ == fmt.to_hdl_type() and view.bits.kind == "wire"
@@ -540,3 +546,80 @@ def test_incomplete_custom_type_says_what_is_missing():
         Wire(NoValueClass())
     with pytest.raises(TypeError, match="NoFromLayout must implement from_layout"):
         Wire(Unbuildable())
+
+
+@pytest.mark.parametrize("shape", [UInt(8), PositType(8, 1), FixedPointType(8, 4), FloatingPointType(5, 10)])
+@pytest.mark.parametrize("make", [Wire, Register])
+def test_an_empty_name_is_rejected_at_emission(make, shape):
+    class Dut(Component):
+        def __init__(self):
+            self.io = IORecord(x=Input(shape), y=Output(shape))
+            self.elaborate()
+
+        def elaborate(self):
+            value = make(shape, name="")
+            value <<= self.io.x
+            self.io.y <<= value
+
+    with pytest.raises(ValueError, match="Signal name ''"):
+        Dut().to_verilog()
+
+
+class PairType(HDLCompositeType["Pair"]):
+    """Two children, stored as attributes `a` and `b`, or in a list. `names` are their explicit names."""
+
+    width = 8
+
+    def __init__(self, names=(None, None), listed=False):
+        self.names, self.listed = names, listed
+
+    @property
+    def value_class(self):
+        return Pair
+
+
+class Pair(HDLComposite[PairType]):
+    @classmethod
+    def from_layout(cls, layout, port):
+        value = cls._allocate(layout)
+        value._items = [port(UInt(4), name) for name in layout.names]
+        if layout.listed:
+            value.items = list(value._items)
+        else:
+            value.a, value.b = value._items
+        return value
+
+    def to_list_first_level(self):
+        return self._items
+
+
+def test_composites_are_named_after_their_name_or_variable():
+    def names(value):
+        return [signal.name for signal in value.signals()]
+
+    for layout, keys in [(PairType(), ["a", "b"]), (PairType(("aa", "bb")), ["aa", "bb"]),
+                         (Header, ["tag", "last"]), (ArrayType(UInt(4), 2), ["0", "1"]),
+                         (PairType(listed=True), ["0", "1"])]:
+        bus = Input(layout)
+        prefixed = [f"bus_{key}" for key in keys]
+        assert names(bus) == names(Input(layout, name="bus")) == names(IORecord(bus=Input(layout))) == prefixed
+        inline = names(CompositeRecord(bus=Input(layout)))
+        if keys == ["0", "1"]:      # positions alone are no names, so a generated prefix is added
+            assert [re.sub(r"_\d+_\d+_", "_N_", name) for name in inline] in (["array_N_0", "array_N_1"],
+                                                                            ["input_N_0", "input_N_1"])
+        else:
+            assert inline == keys
+    for make in (Wire, Output, Register):    # each passes from_layout the same child constructor
+        assert names(make(PairType(("aa", "bb")), name="bus")) == ["bus_aa", "bus_bb"]
+    bus = Register(Header)
+    assert names(bus) == names(Wire(Header, name="bus")) == ["bus_tag", "bus_last"]
+    assert names(IORecord(bus=Input(Header, name="rx"))) == ["rx_tag", "rx_last"]
+
+
+def test_array_paths_stay_positional_when_an_attribute_refers_to_an_element():
+    lanes, other = Input(ArrayType(UInt(2), 2)), Output(ArrayType(UInt(2), 2))
+    lanes.first = lanes[0]
+    assert lanes._leaf_paths() == ["0", "1"]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        connect(other, lanes)

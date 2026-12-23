@@ -7,7 +7,7 @@ from abc import abstractmethod
 from collections.abc import Iterator
 from typing import List, Self, Tuple, TypeVar, Union, cast
 
-from spire.expr import Expr, ExprLike, Signal, Wire, as_expr, fit_width
+from spire.expr import Const, Expr, ExprLike, Signal, Wire, as_expr, fit_width
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
 from spire.shape import HDLCompositeType
 
@@ -31,8 +31,8 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
 
     @classmethod
     def from_layout(cls, layout: Layout, port) -> Self:
-        """Build a fresh value for ``Wire(layout)`` and the other constructors. ``port(typ)`` creates each child with
-        the requested signal kind."""
+        """Build a fresh value for ``Wire(layout)`` and the other constructors. ``port(typ, name=None)``
+        creates each child with the requested signal kind."""
         raise TypeError(f"{cls.__name__} must implement from_layout(layout, port) to be built from a descriptor")
 
     @abstractmethod
@@ -59,6 +59,23 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
                 raise TypeError(f"{type(self).__name__} expected a Signal leaf, got {type(leaf).__name__}")
             yield leaf
 
+    def _set_reset(self, init: ExprLike | None, reset: bool) -> None:
+        """Configure a composite of registers. ``init`` is one packed constant, first signal in the low bits."""
+        bits = None
+        if init is not None:
+            word = None if isinstance(init, HDLComposite) else as_expr(init)
+            if not isinstance(word, Const):
+                raise ValueError("Register init must be a constant packed value (int) for a composite")
+            bits = Const(word.value, self.typ.to_hdl_type()).value   # checks that it fits the packed word
+        for signal in self.signals():
+            part = None
+            if bits is not None:
+                part = bits & ((1 << signal.width) - 1)
+                if signal.typ.signed and 2 * part >= 1 << signal.width:
+                    part -= 1 << signal.width
+                bits >>= signal.width
+            signal._set_reset(part, reset)
+
     # -------- Shape cloning --------
 
     def get_wire_clone(self) -> Self:
@@ -76,9 +93,12 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
                 child._copy_name_from(original)
 
     def _named_children(self) -> List[Tuple[str, HDLValue]]:
-        """(local_key, child) pairs for one structural level. Default keys are positional
-        indices (``Array`` and friends); records override this with field names."""
-        return [(str(i), c) for i, c in enumerate(self.to_list_first_level())]
+        """(local_key, child) pairs for one structural level. The key is the public attribute that holds the child, else
+        its position (``Array`` and friends); records override this with field names."""
+        def key(i: int, child: HDLValue) -> str:
+            # `is`, because == on signals builds hardware
+            return next((k for k, v in vars(self).items() if v is child and not k.startswith("_")), str(i))
+        return [(key(i, child), child) for i, child in enumerate(self.to_list_first_level())]
 
     def _leaf_paths(self, prefix: str = "") -> List[str]:
         """Structural field/index path per leaf, in ``to_list()`` order (``bus.hdr.addr``)."""
@@ -101,10 +121,12 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
             elif isinstance(child, Signal):
                 child.name = base + (child._given_name or key)
 
-    def _auto_name_stem(self) -> str | None:
-        """First part of the generated name when an unnamed port has no variable to take its name from. ``None`` adds
-        no prefix at all: the children then keep their own names."""
-        return next(self.signals()).kind
+    def _fallback_stem(self) -> str | None:
+        """First part of a generated name, for a port with neither a name nor a variable. ``None`` when every child has
+        a name of its own, so that no prefix is needed."""
+        needs_prefix = any(key.isdigit() and not getattr(child, "_given_name", None)
+                           for key, child in self._named_children())
+        return next(self.signals()).kind if needs_prefix else None
 
     def _name_port(self, name: str | None, prefix: str) -> None:
         """Name a freshly constructed port: ``name`` as the user gave it, ``prefix`` as resolved."""
@@ -250,10 +272,15 @@ class Numeric[Format: HDLCompositeType](HDLComposite[Format]):
         if isinstance(self._bits, Signal) and prefix:
             self._bits.name = prefix
 
+    def _fallback_stem(self) -> str:
+        return next(self.signals()).kind
+
     def _name_port(self, name: str | None, prefix: str) -> None:
         super()._name_port(name, prefix)
         if isinstance(self._bits, Signal):
             self._bits._given_name = name
+            if name is not None:
+                self._bits.name = name   # even an empty one, so that emission rejects it
 
 
 # A "Connectable" is anything that can report (leaf, direction) pairs: an HDLComposite or a

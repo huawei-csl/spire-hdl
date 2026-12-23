@@ -2,7 +2,7 @@
 
 ``IORecord`` is the canonical way to declare a Component's IO. Field names become signal names
 (no name triplication), and direction is given by the :class:`~spire.expr.Input` /
-:class:`~spire.expr.Output` signal classes rather than a ``kind=`` string. Because
+:class:`~spire.expr.Output` constructors rather than a ``kind=`` string. Because
 ``IORecord`` *is* an ``HDLComposite``, IO fields may themselves be nested composites (``Array``,
 records, fixed/float types) and ``to_list()`` flattening, ``width``, ``<<=`` / ``@=`` all come for free.
 
@@ -22,6 +22,9 @@ use ``Input(Packet)`` or ``Output(Packet)`` to create fresh ports. A field built
 explicit name is named from its field key — the full field path for nested composites — while an
 explicit ``name=`` survives as the final path segment (a record wrapping existing named signals
 must not rename them).
+
+A subclass can annotate its fields so that editors and type checkers know them. ``Input`` alone means a
+``Signal``; name any other value type in brackets, as in ``Input[Packet]``. The annotations create no ports.
 """
 from __future__ import annotations
 
