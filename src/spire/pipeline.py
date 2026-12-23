@@ -17,7 +17,7 @@ delayed value. A ``CompositeRegister`` input is delayed as the value it holds an
 its ``.value`` type.
 
 Stages are named ``<base>_d1 … <base>_dN``, with ``<base>`` taken from ``name=``, else the
-assignment target, else a generated ``pipe_<line>_<index>`` name. A composite's returned view is
+assignment target, else a generated ``pipe_<index>`` name. A composite's returned view is
 named by ``CompositeRegister`` (``<base>_dN_<field path>``, or ``<base>_dN_q`` for one leaf).
 """
 from __future__ import annotations

@@ -40,7 +40,7 @@ def test_default_is_one_cycle():
 
     assert [s.name for s in m._signals if s.kind == "reg"] == []  # not collected yet
     text = m.to_verilog()
-    stage = re.search(r"reg \[7:0\] (pipe_\d+_\d+_d1);", text)
+    stage = re.search(r"reg \[7:0\] (pipe_\d+_d1);", text)
     assert stage and f"{stage[1]} <= x;" in text
 
     sim = _sim(m)
@@ -469,6 +469,6 @@ def test_inline_pipeline_calls_get_distinct_roots_on_the_same_line():
     x = Input(UInt(8))
     a, b = [pipeline(x) for _ in range(2)]
     assert isinstance(a, Signal) and isinstance(b, Signal)
-    assert re.fullmatch(r"pipe_\d+_\d+_d1", a.name)
-    assert re.fullmatch(r"pipe_\d+_\d+_d1", b.name)
+    assert re.fullmatch(r"pipe_\d+_d1", a.name)
+    assert re.fullmatch(r"pipe_\d+_d1", b.name)
     assert a.name != b.name

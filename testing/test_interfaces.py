@@ -202,9 +202,9 @@ def test_explicit_interface_names_survive_regrouping():
 
 
 def test_anonymous_interface_names():
-    assert re.fullmatch(r"stream_\d+_\d+_valid", Stream(UInt(8)).valid.name)
-    assert re.fullmatch(r"flow_\d+_\d+_valid", Flow(UInt(8)).valid.name)
-    assert re.fullmatch(r"memport_\d+_\d+_addr", MemPort(4, 8).addr.name)
+    assert re.fullmatch(r"stream_\d+_valid", Stream(UInt(8)).valid.name)
+    assert re.fullmatch(r"flow_\d+_valid", Flow(UInt(8)).valid.name)
+    assert re.fullmatch(r"memport_\d+_addr", MemPort(4, 8).addr.name)
 
 
 if __name__ == "__main__":

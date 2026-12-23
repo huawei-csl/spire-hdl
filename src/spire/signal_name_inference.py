@@ -77,8 +77,6 @@ def resolve_name(name: str | None, fallback: str, *internal_files: str, construc
     from spire.expr import _SharedCache
     idx = _SharedCache.index
     _SharedCache.index += 1
-    if caller is not None:
-        return f"{fallback}_{caller.f_lineno}_{idx}"
     return f"{fallback}_{idx}"
 
 

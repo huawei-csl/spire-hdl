@@ -91,7 +91,7 @@ def test_record_declaration_retains_methods_and_never_shares_hardware():
     assert a.header.tag.name != b.header.tag.name
     for packet in (a, b):
         root = packet.header.tag.name.removesuffix("_header_tag")
-        assert re.fullmatch(r"wire_\d+_\d+", root)
+        assert re.fullmatch(r"wire_\d+", root)
         assert [s.name for s in packet.signals()] == [
             f"{root}_header_tag", f"{root}_header_last", f"{root}_samples_0", f"{root}_samples_1"]
     assert Header.type() is shape.fields["header"]
@@ -305,6 +305,15 @@ def test_structured_memory_port_round_trip():
     assert sim.get("bus_rdata_header_last") == 1
     assert sim.get("bus_rdata_samples_0", signed=True) == -8
     assert sim.get("bus_rdata_samples_1") == 29
+
+
+def test_fallback_names_depend_on_construction_order_only():
+    reset_shared_cache()
+    first, second = Input(UInt(4)), Input(UInt(4))
+    assert (first.name, second.name) == ("input_0", "input_1")
+    reset_shared_cache()
+    assert Input(UInt(4)).name == first.name
+    assert Input(UInt(4)).name == second.name
 
 
 def test_constructor_names_survive_dispatch_and_nesting():
@@ -620,7 +629,7 @@ def test_composites_are_named_after_their_name_or_variable():
         assert names(bus) == names(Input(layout, name="bus")) == names(IORecord(bus=Input(layout))) == prefixed
         inline = names(CompositeRecord(bus=Input(layout)))
         root = inline[0].rsplit("_", 1)[0]
-        assert re.fullmatch(r"input_\d+_\d+", root)
+        assert re.fullmatch(r"input_\d+", root)
         assert inline == [f"{root}_{key}" for key in keys]
     for make in (Wire, Output, Register):    # each passes from_layout the same child constructor
         assert names(make(PairType(("aa", "bb")), name="bus")) == ["bus_aa", "bus_bb"]

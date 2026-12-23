@@ -288,7 +288,7 @@ sample = pipeline(fp, 2, enable=fire)    # stalls while enable is low
 ```
 
 Each composite stage is one packed `CompositeRegister`. For any input type, `pipeline`
-uses `name=`, then the result variable, then a generated prefix such as `pipe_42_0`.
+uses `name=`, then the result variable, then a generated prefix such as `pipe_0`.
 For example, `lanes` above uses `lanes_d1` and `lanes_d2`.
 
 For a payload with a separate valid bit, use `pipeline(pkt, 2, reset=False)`

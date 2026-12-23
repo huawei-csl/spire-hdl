@@ -237,7 +237,9 @@ Adding an attribute that refers to a child leaves its key unchanged.
 ### How signals are named
 
 The constructor uses `name=`, then the assignment target, then a generated root such as
-`wire_28_0`. After allocating all children, Spire walks the tree once to name the signals.
+`wire_0`. A shared counter supplies the suffix, so moving a call to another line preserves
+its name if the construction order stays the same.
+After allocating all children, Spire walks the tree once to name the signals.
 Each record adds its field name, each array adds its index, and a number shares its
 name with its packed signal.
 For registers, reset configuration follows naming.
@@ -246,7 +248,7 @@ For registers, reset configuration follows naming.
 |---|---|
 | `en = Input(Bool())` | `en` |
 | `rx = Input(Packet)` or `Input(Packet, name="rx")` | `rx_header_tag`, `rx_header_last`, ... |
-| `[Wire(Packet)]` | `wire_28_0_header_tag`, `wire_28_0_header_last`, ... |
+| `[Wire(Packet)]` | `wire_0_header_tag`, `wire_0_header_last`, ... |
 | `lanes = Wire(ArrayType(UInt(8), 2))` | `lanes_0`, `lanes_1` |
 | `IORecord(rx=Input(Packet))` | `rx_header_tag`, `rx_header_last`, ... |
 | `tx = Stream(UInt(8))` | `tx_valid`, `tx_ready`, `tx_data` |

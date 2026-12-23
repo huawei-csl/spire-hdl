@@ -28,7 +28,7 @@ the data). From that single definition you get the rest:
 
 `Stream`, `Flow` and `MemPort` use the explicit `name=` or the Python assignment target as
 their prefix. This works through `Flipped` too. If neither is available, Spire generates a
-prefix such as `stream_42_0`.
+prefix such as `stream_0`.
 
 | Construction | Port names |
 |---|---|
