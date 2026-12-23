@@ -31,9 +31,9 @@ which both operands fit one common type: `wa`, `wb`, plus 1 for an unsigned oper
 | `a + b` | width `max(va, vb) + 1`; signed iff either operand signed | exact integer math on decoded operands, encoded into the result width |
 | `a - b`, `-a` (= `0 - a`) | width `max(va, vb) + 1`; **always signed** (see §4) | same |
 | `a * b` | width `wa + wb`; signed iff either signed | same (lossless for `+`, `-`, `*` at these widths) |
-| `& \| ^` | width `max(wa, wb)`; **unsigned** | each operand's pattern extended to the result width per *its own* signedness, then bitwise |
+| `& \| ^` | width `max(wa, wb)`; signed iff **both** operands signed (see §4) | each operand's pattern extended to the result width per *its own* signedness, then bitwise |
 | `~a` | type of `a` | bitwise complement of the width-`wa` pattern (for signed `a`: `-a - 1`) |
-| `nand` | width `max(wa, wb)`; **unsigned** | bitwise complement of `a & b` |
+| `nand` (experimental, built by hand) | the type it is given | bitwise complement of `a & b` |
 | `==  !=  <  <=  >  >=` | `Bool` (1 bit, unsigned) | exact integer comparison of decoded operands |
 | `a << k` (constant k ≥ 0) | width `wa + k`; sign of `a` | exact `value(a) * 2^k` (lossless) |
 | `a << s` (variable s) | width `wa`; sign of `a` | `value(a) * 2^s` encoded into `wa` (wraps; `s ≥ wa` gives 0) |
@@ -99,6 +99,9 @@ Backend conformance (Domain A):
 - **Ternary signedness (signed-if-either)**: a mux between a signed and an unsigned branch yields a signed result in
   spire, unlike IEEE's signed-only-if-both. Chosen because it preserves the value of whichever branch is selected
   under later widening. The emitter implements it by giving mixed-sign muxes an explicitly typed boundary wire.
+- **Bitwise signedness (signed-iff-both)**: for two signed operands `& | ^` give the exact two's-complement result, so
+  `-1 & -1` is -1 and `a ^ -1` equals `~a`. With an unsigned operand the result is the unsigned bit pattern, so masking
+  works: `a & 0xFF` on an `SInt(8)` is a `UInt(8)`. A slice reads any result as unsigned bits: `(a & b)[0:8]`.
 - **Right shift is logical, also for signed operands**: `>>` operates on the pattern. An arithmetic right shift is a
   possible future operator, not an alternate reading of `>>`; code needing sign-preserving division-by-power-of-two
   should build it explicitly.

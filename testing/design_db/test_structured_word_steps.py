@@ -126,6 +126,18 @@ def test_subtracting_unsigned_leaves(tmp_path):
     assert got == [[-257 % 2 ** 12], [255]]
 
 
+def test_bitwise_step_on_signed_leaves(tmp_path):
+    """`&` and `^` of signed words are signed, so the sum extends their sign."""
+    ir = SpireIR("sb", with_clock=False, with_reset=False)
+    f = Fold(lambda acc, e: cons(fit_width(head(acc) + ((head(e) & head(tail(e))) ^ head(e)), SInt(12)), []),
+             IRComposite([Const(0, SInt(12))]), _pairs(ir, signed=True, K=2))
+    s = ir.output(SInt(12), "s")
+    s <<= f[0]
+    vectors = [{"a0": 255, "b0": 1, "a1": 0, "b1": 255}, {"a0": 128, "b0": 127, "a1": 5, "b1": 4}]
+    _, got = _check_lean(tmp_path, ir, "SbCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    assert got == [[-2 % 2 ** 12], [-127 % 2 ** 12]]
+
+
 def test_shared_subexpression_is_one_gate(tmp_path):
     """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
     ir = SpireIR("sh", with_clock=False, with_reset=False)
