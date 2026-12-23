@@ -7,7 +7,7 @@ from spire.composite.array import Array, ArrayType
 from spire.composite.floating_point import FloatingPointType
 from spire.composite.record import CompositeRecord
 from spire.arithmetic.int_arithmetic_config import AdderConfig, MultiplierConfig
-from spire.expr import Input, Output
+from spire.construction import Input, Output
 from spire.component import Component
 
 

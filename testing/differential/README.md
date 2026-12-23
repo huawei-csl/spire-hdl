@@ -14,6 +14,8 @@ Run with: `PYTHONPATH=src python -m pytest testing/differential` (a few seconds,
 | `test_leaf_conformance.py` | Exhaustive single-operator battery with leaf operands and result-typed outputs. Doubles as the evaluator's calibration gate: on conformant shapes the evaluator must match the simulator on every vector. |
 | `test_nested_shapes.py` | Compound subexpressions in every context that IEEE sizing rules could re-size (operand of a wider op, compare island, ternary branch, extension concat, shifts, flat emission), plus matching control shapes. |
 | `test_fuzz.py` | Seeded random circuits compared across all three backends, in unsigned-only and mixed-signedness profiles. |
+| `test_simplify_conformance.py` | `to_verilog(simplify=True)` leaves the simulated values unchanged and the simplified design agrees across all backends: retyped expressions, identities under width-sensitive parents, constant shifts, and random circuits. |
+| `test_operator_values.py` | Results and result types of `+ - * ~`, `mux` and the selection modes against exact integers, exhaustively at small widths. |
 
 **xfail discipline.** Known divergences are marked `xfail(strict=True)` with a reason naming the issue-tracker entry
 that owns them. Strict means a premature pass fails the suite: whoever fixes the emitter/exporter must remove the

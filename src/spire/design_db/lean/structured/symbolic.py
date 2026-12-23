@@ -50,9 +50,6 @@ class SymLeaf(Expr):
     def as_expr(self) -> Expr:                          # a leaf is never wrapped into a shared wire
         return self
 
-    def to_verilog(self) -> str:
-        raise RuntimeError("a symbolic leaf of a traced step reached emission")
-
 
 def var(name: str) -> Term:
     return Term("var", name)
@@ -88,12 +85,12 @@ def _symbolic(e: Expr) -> bool:
     elif isinstance(e, Op1):
         kids, ok = (e.a,), e.op == "~"
     elif isinstance(e, Op2):
-        kids, ok = (e.a, e.b), e.op in _WORD + _BITS and not (e.op == "-" and not e.typ.signed)
+        kids, ok = (e.a, e.b), e.op in _WORD + _BITS
     else:
         kids, ok = (), False
     sym = [_symbolic(k) for k in kids]
     if any(sym) and not ok:
-        raise TypeError(f"a structured step supports + - * (- on signed words), & | ^ ~ and fit_width on its leaves; "
+        raise TypeError(f"a structured step supports + - *, & | ^ ~ and fit_width on its leaves; "
                         f"not {type(e).__name__} {getattr(e, 'op', '')}".rstrip())
     return any(sym)
 

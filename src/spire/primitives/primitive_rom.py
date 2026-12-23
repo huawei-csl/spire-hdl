@@ -17,9 +17,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from spire.expr import Bool, Register, Signal, UInt, mux
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
 from spire.primitives._ram_template import norm_elem_values, ram_block
 
@@ -104,7 +105,7 @@ class RomPrimitive(CustomVerilogComponent):
         rp = m.read_port()                          # async read; no write_port() → contents are fixed
         rp.addr <<= self.io.read_addr
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rdata")
+            rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rdata", reset=False)
             rd <<= mux(self.io.read_enable, rp.data, rd)
             self.io.read_data <<= rd
         else:

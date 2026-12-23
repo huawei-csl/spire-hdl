@@ -135,8 +135,8 @@ def test_composite_ports_keep_their_shape_and_simulate():
     reset_shared_cache()
     dut = Echo()
     assert isinstance(dut.io.rx, Packet) and isinstance(dut.io.tx, Packet)
-    assert all(isinstance(leaf, Input) for leaf in dut.io.rx.signals())
-    assert all(isinstance(leaf, Output) for leaf in dut.io.tx.signals())
+    assert all(leaf.kind == "input" for leaf in dut.io.rx.signals())
+    assert all(leaf.kind == "output" for leaf in dut.io.tx.signals())
     sim = Simulator(dut)
     sim.set("rx_header_tag", 9).set("rx_samples_0", -3).eval()
     assert sim.get("tx_header_tag") == 9

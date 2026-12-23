@@ -11,21 +11,11 @@ Convention:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
-from spire.expr import (
-    Bool,
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component
-from spire.simulator import Simulator
+from spire import Bool, Component, IORecord, Input, Output, Record, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
 from spire.primitives import FIFOPrimitive
-from spire.composite.record import Record
 
 
 # ---------------------------------------------------------------------------
@@ -38,23 +28,14 @@ def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
 
     class TopFifo(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                push:  Signal
-                pop:   Signal
-                din:   Signal
-                dout:  Signal
-                full:  Signal
-                empty: Signal
-                count: Signal
-            self.io = IO(
-                push  = Signal(typ=Bool(), kind="input"),
-                pop   = Signal(typ=Bool(), kind="input"),
-                din   = Signal(typ=UInt(elem_w), kind="input"),
-                dout  = Signal(typ=UInt(elem_w), kind="output"),
-                full  = Signal(typ=Bool(), kind="output"),
-                empty = Signal(typ=Bool(), kind="output"),
-                count = Signal(typ=UInt(count_w), kind="output"),
+            self.io = IORecord(
+                push=Input(Bool()),
+                pop=Input(Bool()),
+                din=Input(UInt(elem_w)),
+                dout=Output(UInt(elem_w)),
+                full=Output(Bool()),
+                empty=Output(Bool()),
+                count=Output(UInt(count_w)),
             )
             self.elaborate()
 
@@ -236,21 +217,13 @@ def test_sim_composite_elem_type_fifo():
 
     class TopAggFifo(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                push:       Signal
-                pop:        Signal
-                din_data:   Signal
-                din_valid:  Signal
-                dout_data:  Signal
-                dout_valid: Signal
-            self.io = IO(
-                push       = Signal(typ=Bool(), kind="input"),
-                pop        = Signal(typ=Bool(), kind="input"),
-                din_data   = Signal(typ=UInt(8), kind="input"),
-                din_valid  = Signal(typ=Bool(), kind="input"),
-                dout_data  = Signal(typ=UInt(8), kind="output"),
-                dout_valid = Signal(typ=Bool(), kind="output"),
+            self.io = IORecord(
+                push=Input(Bool()),
+                pop=Input(Bool()),
+                din_data=Input(UInt(8)),
+                din_valid=Input(Bool()),
+                dout_data=Output(UInt(8)),
+                dout_valid=Output(Bool()),
             )
             self.elaborate()
 

@@ -4,28 +4,12 @@ A Component opts into custom emission by defining ``custom_verilog(self) -> str`
 this, the signals/expressions produced by ``elaborate()`` are tagged so the Verilog emitter skips them, and the
 custom string is emitted alongside the rest of the module's auto-emitted Verilog. Python simulation still uses
 ``elaborate()``'s logic.
-
-This is a per-signal tagging design.
-Blackboxes (Components with empty ``elaborate()``) are intentionally not supported by this implementation — the
-walker still needs a sim model to evaluate.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-import pytest
-
-from spire.expr import (
-    Bool,
-    Register,
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component, CustomVerilogComponent
-from spire.simulator import Simulator
+from spire import Component, CustomVerilogComponent, IORecord, Input, Output, Register, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
 
 
 # ---------------------------------------------------------------------------
@@ -41,15 +25,10 @@ class CustomAdder(CustomVerilogComponent):
     """
 
     def __init__(self):
-        @dataclass
-        class IO:
-            a: Signal
-            b: Signal
-            sum: Signal
-        self.io = IO(
-            a   = Signal(typ=UInt(8), kind="input"),
-            b   = Signal(typ=UInt(8), kind="input"),
-            sum = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            sum=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -112,15 +91,10 @@ class PlainAdder(Component):
     Used to verify the existing auto-emit path is unaffected."""
 
     def __init__(self):
-        @dataclass
-        class IO:
-            a: Signal
-            b: Signal
-            sum: Signal
-        self.io = IO(
-            a   = Signal(typ=UInt(8), kind="input"),
-            b   = Signal(typ=UInt(8), kind="input"),
-            sum = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            sum=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -155,17 +129,11 @@ class TopWithCustomInner(Component):
     `+ c` stays auto-emitted; the inner block is replaced by its custom_verilog."""
 
     def __init__(self):
-        @dataclass
-        class IO:
-            a: Signal
-            b: Signal
-            c: Signal
-            result: Signal
-        self.io = IO(
-            a      = Signal(typ=UInt(8), kind="input"),
-            b      = Signal(typ=UInt(8), kind="input"),
-            c      = Signal(typ=UInt(8), kind="input"),
-            result = Signal(typ=UInt(10), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            c=Input(UInt(8)),
+            result=Output(UInt(10)),
         )
         self.elaborate()
 
@@ -217,17 +185,13 @@ def test_embedded_multiple_instances():
 
     class TopTwoAdders(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                a: Signal; b: Signal; c: Signal; d: Signal
-                ab_sum: Signal; cd_sum: Signal
-            self.io = IO(
-                a      = Signal(typ=UInt(8), kind="input"),
-                b      = Signal(typ=UInt(8), kind="input"),
-                c      = Signal(typ=UInt(8), kind="input"),
-                d      = Signal(typ=UInt(8), kind="input"),
-                ab_sum = Signal(typ=UInt(9), kind="output"),
-                cd_sum = Signal(typ=UInt(9), kind="output"),
+            self.io = IORecord(
+                a=Input(UInt(8)),
+                b=Input(UInt(8)),
+                c=Input(UInt(8)),
+                d=Input(UInt(8)),
+                ab_sum=Output(UInt(9)),
+                cd_sum=Output(UInt(9)),
             )
             self.elaborate()
         def elaborate(self):
@@ -261,13 +225,9 @@ class CustomCounter(CustomVerilogComponent):
     """Accumulator with both Python sim (using a Register) and custom Verilog."""
 
     def __init__(self):
-        @dataclass
-        class IO:
-            inc: Signal
-            value: Signal
-        self.io = IO(
-            inc   = Signal(typ=UInt(8), kind="input"),
-            value = Signal(typ=UInt(8), kind="output"),
+        self.io = IORecord(
+            inc=Input(UInt(8)),
+            value=Output(UInt(8)),
         )
         self.elaborate()
 

@@ -10,8 +10,6 @@ See run_stage_multiplier_ext_demo at bottom for a minimal example.
 
 from __future__ import annotations
 
-from testing.floating_point.synthesise_fp2 import flowy_optimize
-
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
@@ -151,7 +149,6 @@ def run_configuration(
     sigmas: list[float],
     all_sigmas: bool = True,
     plot_histograms: bool = False,
-    do_flowy_optimize: bool = True
 ):
     reset_shared_cache()
 
@@ -180,9 +177,6 @@ def run_configuration(
     raise_on_fail = False
 
     run_vectors(module, vecs, decoder=decoder, raise_on_fail=raise_on_fail)  # smoke test
-
-    if do_flowy_optimize:
-        module = flowy_optimize(module)
 
     # -- swact --
     m_aig = refactor_module_to_aig(module)

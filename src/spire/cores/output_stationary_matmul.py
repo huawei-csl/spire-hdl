@@ -33,8 +33,9 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from spire.component import Component
-from spire.io_record import IORecord, Input, Output
-from spire.expr import Bool, Register, SInt, UInt, fit_width, mux
+from spire.io_record import IORecord
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, SInt, UInt, fit_width, mux
 from spire.control_structures import if_, elif_
 from spire.composite.array import Array
 from spire.primitives.primitive_ram import RamPrimitive

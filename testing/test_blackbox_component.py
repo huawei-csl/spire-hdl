@@ -9,17 +9,9 @@ simulator returns 0 for the blackbox's outputs as a stub (no Python model = no v
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
-from spire.expr import (
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component, CustomVerilogComponent
-from spire.io_record import Input, IORecord, Output
-from spire.simulator import Simulator
+from spire import Component, CustomVerilogComponent, IORecord, Input, Output, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
 
 
 # ---------------------------------------------------------------------------
@@ -27,18 +19,13 @@ from spire.simulator import Simulator
 # ---------------------------------------------------------------------------
 
 class BlackboxAdder(CustomVerilogComponent):
-    """No Python model. The custom Verilog string is the only implementation.
-
-    IO must be an ``IORecord``: a legacy dataclass IO is re-wrapped (and re-named) on every
-    ``get_ios()`` read, so emitter uniquification of colliding leaf names would not stick when
-    the collector's peer-seeding re-reads a blackbox's IO (see test_multiple_blackboxes...).
-    """
+    """No Python model. The custom Verilog string is the only implementation."""
 
     def __init__(self):
         self.io = IORecord(
-            a   = Input(UInt(8)),
-            b   = Input(UInt(8)),
-            sum = Output(UInt(9)),
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            sum=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -92,15 +79,10 @@ class ParentWithBlackboxAndExtraLogic(Component):
     """
 
     def __init__(self):
-        @dataclass
-        class IO:
-            x: Signal
-            y: Signal
-            result: Signal
-        self.io = IO(
-            x      = Signal(typ=UInt(8), kind="input"),
-            y      = Signal(typ=UInt(8), kind="input"),
-            result = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            x=Input(UInt(8)),
+            y=Input(UInt(8)),
+            result=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -159,18 +141,13 @@ def test_multiple_blackboxes_each_emit_and_stub():
 
     class TwoBlackboxes(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                a: Signal; b: Signal; c: Signal; d: Signal
-                left_sum: Signal
-                right_sum: Signal
-            self.io = IO(
-                a         = Signal(typ=UInt(8), kind="input"),
-                b         = Signal(typ=UInt(8), kind="input"),
-                c         = Signal(typ=UInt(8), kind="input"),
-                d         = Signal(typ=UInt(8), kind="input"),
-                left_sum  = Signal(typ=UInt(9), kind="output"),
-                right_sum = Signal(typ=UInt(9), kind="output"),
+            self.io = IORecord(
+                a=Input(UInt(8)),
+                b=Input(UInt(8)),
+                c=Input(UInt(8)),
+                d=Input(UInt(8)),
+                left_sum=Output(UInt(9)),
+                right_sum=Output(UInt(9)),
             )
             self.elaborate()
         def elaborate(self):

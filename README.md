@@ -56,7 +56,10 @@ See [`README_design_db.md`](docs/README_design_db.md).
 
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
-- **[`spire/expr.py`](src/spire/expr.py)** – the expression DSL. It provides bit-precise types such as `Bool`, `UInt`, and `SInt`, shared-expression caching, and the overloaded arithmetic / bitwise operators that make the Python syntax feel like an HDL.
+- **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
+- **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expression nodes and operator type rules. **[`spire/sharing.py`](src/spire/sharing.py)** manages shared wires during construction.
+- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** renders expressions and emits flat Verilog modules from Spire IR.
+- **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
 
@@ -82,6 +85,7 @@ Deeper guides for specific features:
 - **[Tiled matmul accelerator](docs/README_output_stationary_matmul.md)** — parametrizable signed output-stationary matmul over a `T×T×T` core, with input/output RAMs and a `mode` + RAM-access interface
 - **[Custom Verilog](docs/README_custom_verilog.md)** — emit a raw Verilog block from a `CustomVerilogComponent`, with or without a Python sim model (blackbox)
 - **[AIG / AAG export & import](docs/README_aig_export.md)** — lower a `Component` to an AIGER netlist and read AIG/AAG back in as a `Component`
+- **[MLIR export](docs/README_mlir_export.md)** — translate a design to CIRCT's `hw` / `comb` / `seq` dialects with `SpireIR.to_mlir()`
 - **[Simulation & debugging](docs/README_simulation_debugging.md)** — driving the Python `Simulator`, live inspection (peek/watch, register and memory state), VCD waveforms from a Python run, side-by-side cross-checks against the emitted Verilog
 - **[Verilog testbench](docs/README_verilog_testbench.md)** — turn a `Simulator` run into a self-checking, synthesizable Verilog testbench, and run it under Verilator/Icarus
 - **[Examples](testing/examples/README.md)** — example designs exercising Spire features
@@ -140,13 +144,15 @@ print(demo.to_verilog(name="LogicDemo"))
 
 `to_verilog()` checks that every output has a driver (and every register a next-state assignment) before emitting Verilog (see [`component.py`](src/spire/component.py)).
 
+To inspect a single expression, import `expr_to_verilog` from `spire.backends.verilog` and call
+`expr_to_verilog(expr)` in place of `expr.to_verilog()`. It uses the current signal names and omits declarations.
+
 **Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
-**Registers** are created via the standalone `Register` class, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
+**Registers** are created with `Register`, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
 
 ```python
-from spire import Component, IORecord, Output
-from spire.expr import Register, UInt
+from spire import Component, IORecord, Output, Register, UInt
 
 class Counter(Component):
     def __init__(self):
@@ -188,6 +194,7 @@ from aigverse import Aig, equivalence_checking
 verilog = demo.to_verilog(name="LogicDemo")   # synthesizable Verilog (str)
 aag     = demo.to_aag(name="LogicDemo")        # AIGER ASCII lines (list[str])
 ir: SpireIR = demo.to_ir(name="LogicDemo")
+mlir    = ir.to_mlir()                         # MLIR for CIRCT: hw/comb/seq dialects (str)
 
 demo2 = Component.from_ir(ir)                 # re-import the IR
 
@@ -209,7 +216,8 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 
 ## Components and Spire IR
 
-- `Component` builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired. Components expose `get_ios()` / `get_spec()` as the single IO normalization point — also what drives port regrouping when importing flattened designs (see [`component.py`](src/spire/component.py)).
+- [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired.
+- `Component.io` requires an `IORecord` or another [`CompositeRecord`](src/spire/composite/record.py). To migrate a dictionary of ports, use `self.io = IORecord(**ports)` and access fields as `self.io.a`. Replace plain dataclasses, named tuples and other port containers with `IORecord(...)`. `get_ios()` returns the record itself. `get_spec()` maps flattened port names to types.
 - **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the flattened design's ports, signals, registers, memories and expressions. You can also construct one directly with `from spire import SpireIR`.
 - `Component.from_ir(ir)` wraps the design in a component with flat ports and shares its signals. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields. For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
@@ -261,12 +269,12 @@ The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_mul
 Spire includes structured, bit-packable composites for cleaner interfaces and bulk assignments ([`composite/`](src/spire/composite)). See [`README_composite_types.md`](docs/README_composite_types.md) for the full reference with an example for every type:
 
 - `HDLShape` describes a layout. Declare a `Record` with fields such as `tag = UInt(4)` and `samples = ArrayType(SInt(8), 2)`. For a record called `Packet`, `Packet.type()` gives its descriptor, `Wire(Packet)` builds wires and `Stream(Packet)` carries a complete packet with its methods.
-- Every composite stores a [layout descriptor](docs/README_type_system.md) in `.typ`. Both `Wire(value.typ)` and `Register(value.typ).value` preserve named records and their methods.
+- Every composite stores a [layout descriptor](docs/README_type_system.md) in `.typ`. Both `Wire(value.typ)` and `Register(value.typ)` preserve named records and their methods.
 - `Array` groups values of one type in a rectangular shape and offers N-dimensional indexing, packed assignment (`<<=`), and element-wise assignment (`@=`) for nested vectors or composites ([`array.py`](src/spire/composite/array.py)).
 - [`CompositeRecord`](src/spire/composite/record.py) groups existing hardware without renaming it. Use `IORecord` to give ports hierarchical names.
-- `FixedPoint` wraps a `Wire` or view with explicit total/frac widths and quantization helpers, keeping arithmetic readable while staying hardware-friendly ([`fixed_point.py`](src/spire/composite/fixed_point.py)).
+- `FixedPoint` wraps a signal or view with explicit total/frac widths and quantization helpers, keeping arithmetic readable while staying hardware-friendly ([`fixed_point.py`](src/spire/composite/fixed_point.py)).
 - `FloatingPoint` provides an IEEE-style view with `add`/`mul` helpers parameterized by exponent / fraction widths ([`floating_point.py`](src/spire/composite/floating_point.py)).
-- `CompositeRegister` stores any composite in a single register while preserving a structured view via `.value` ([`register.py`](src/spire/composite/register.py)).
+- `Register(Packet)` is a `Packet` whose fields are registers. `CompositeRegister(Packet)` keeps the bits in one packed register instead, with a structured view in `.value` ([`register.py`](src/spire/composite/register.py)).
 
 Example:
 
@@ -282,7 +290,7 @@ q8_8 = FixedPointType(width_total=16, width_frac=8)
 acc = Wire(q8_8)
 acc_reg = Register(q8_8, name="acc_reg")
 
-acc_reg <<= acc            # packed register write
+acc_reg <<= acc            # register write
 payload[1] @= payload[0]   # element-wise copy between bundles
 ```
 

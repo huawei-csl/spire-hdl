@@ -35,8 +35,38 @@ jobs:
       - name: Run tests
         run: PYTHONPATH=$(pwd) pytest -m "not lean"   # Lean tests need lake; run locally with -m lean
 
+  # Formal equivalence of to_mlir() and to_verilog(); these tests are skipped where CIRCT is not installed.
+  mlir:
+    runs-on: ubuntu-latest
+    env:
+      CIRCT_VERSION: firtool-1.166.1
+      CIRCT_SHA256: 77f9c4e77a8d2b1d4b1437bece7960684272487ca23186660f5fbc313348a7d0
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Install CIRCT
+        run: |
+          sudo apt-get update && sudo apt-get install -y libz3-4
+          curl -sSfLo circt.tar.gz "https://github.com/llvm/circt/releases/download/$CIRCT_VERSION/circt-full-shared-linux-x64.tar.gz"
+          echo "$CIRCT_SHA256  circt.tar.gz" | sha256sum -c
+          mkdir "$RUNNER_TEMP/circt" && tar xzf circt.tar.gz -C "$RUNNER_TEMP/circt" --strip-components=1
+          echo "$RUNNER_TEMP/circt/bin" >> "$GITHUB_PATH"
+
+      - name: Check that the tools run (the tests are skipped without them)
+        run: firtool --version && circt-verilog --version
+
+      - name: Install dependencies
+        run: pip install pytest -e .
+
+      - name: Run tests
+        run: PYTHONPATH=$(pwd) pytest testing/mlir_export
+
   build:
-    needs: test
+    needs: [test, mlir]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +114,7 @@ jobs:
 
   # Only relevant on pushes to main: decide whether this version is new to PyPI.
   version-check:
-    needs: test
+    needs: [test, mlir]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:

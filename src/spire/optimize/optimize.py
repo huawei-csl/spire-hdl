@@ -1,10 +1,10 @@
 """
-Decorator and utilities for automated Flowy circuit optimization.
+Decorators and utilities for automated circuit optimization.
 
 Usage:
-    from spire.optimize import flowy_optimized
+    from spire.optimize import abc_optimized
 
-    @flowy_optimized
+    @abc_optimized
     def my_adder(a, b):
         return a + b
 
@@ -20,7 +20,6 @@ import os
 import shutil
 import subprocess
 import tempfile
-import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple, Union
 
@@ -28,7 +27,7 @@ from spire._eda_tools import find_yosys_abc
 from spire.expr import Expr, HDLType, Signal
 from spire.component import Component, ImportedComponent
 from spire.ir import SpireIR
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 
 
 # ---------------------------------------------------------------------------
@@ -40,19 +39,6 @@ _cache: Dict[str, Tuple[List[str], Dict[str, HDLType], List[str]]] = {}
 _DISK_CACHE_DIR: Path | None = Path(".spire_cache")
 _DISK_CACHE_VERSION: str = "v1"
 
-# Default kwargs for flowy_optimize, used by the @flowy_optimized decorator.
-# User-supplied kwargs override these.  A flowy_config.json in cwd (or any
-# parent) is loaded on top of the hardcoded defaults at import time.
-_DEFAULT_OPTIMIZE_KWARGS: Dict[str, Any] = {
-    "direct": True,
-    "iterations": 1,
-    "mockturtle_chains": 10,
-    "mockturtle_chain_len": 10,
-    "mockturtle_chain_workers": 10,
-    "nb_runs": 1,
-    "nb_workers": 10,
-}
-
 
 def set_cache_dir(path: str | Path | None) -> None:
     """Configure the persistent cache directory. Pass None to disable disk caching."""
@@ -63,24 +49,6 @@ def set_cache_dir(path: str | Path | None) -> None:
 def get_cache_dir() -> Path | None:
     """Return the current persistent cache directory, or None if disabled."""
     return _DISK_CACHE_DIR
-
-
-def _load_config_defaults() -> None:
-    """Search cwd and its parents for flowy_config.json and merge into defaults."""
-    path = Path.cwd()
-    for directory in [path, *path.parents]:
-        cfg = directory / "flowy_config.json"
-        if cfg.is_file():
-            with open(cfg) as f:
-                data = json.load(f)
-            if "cache_dir" in data:
-                set_cache_dir(data.pop("cache_dir"))
-            _DEFAULT_OPTIMIZE_KWARGS.update(data)
-            print(f"[spire] Loaded flowy config from {cfg}")
-            break
-
-
-_load_config_defaults()
 
 
 def clear_optimization_cache(*, disk: bool = True) -> None:
@@ -144,11 +112,10 @@ def _resolve_cache_dir(
     """Resolve the effective disk cache directory.
 
     Priority (highest to lowest):
-      1. *explicit_dir* — set via ``@flowy_optimized(cache_dir=...)``
+      1. *explicit_dir* — set via ``@abc_optimized(cache_dir=...)``
       2. Local cache folder next to the script that defines *fn*
          (only if the folder already exists)
-      3. Global ``_DISK_CACHE_DIR`` (set via ``set_cache_dir()`` or
-         ``flowy_config.json``; defaults to ``".spire_cache"``)
+      3. Global ``_DISK_CACHE_DIR`` (set via ``set_cache_dir()``; defaults to ``".spire_cache"``)
     """
     # 1. Explicit override from decorator
     if explicit_dir is not None:
@@ -172,7 +139,6 @@ def _write_cache_entry(
     spec: Dict[str, HDLType],
     output_names: List[str],
     cache_dir: Path | None = None,
-    metadata: Dict[str, Any] | None = None,
 ) -> None:
     """Write a cache entry to disk as JSON."""
     if cache_dir is None:
@@ -187,8 +153,6 @@ def _write_cache_entry(
         "spec": _spec_to_dict(spec),
         "aag_lines": aag_lines,
     }
-    if metadata:
-        entry["metadata"] = metadata
     target = versioned / f"{cache_key_hex}.json"
     # Per-writer temp name: a shared one raced (loser's rename hit
     # FileNotFoundError) when two processes computed the same entry.
@@ -227,196 +191,7 @@ def _read_cache_entry(
 
 
 # ---------------------------------------------------------------------------
-# flowy_optimize  (moved from synthesise_fp2.py)
-# ---------------------------------------------------------------------------
-
-def flowy_optimize(m: SpireIR | Component,
-                   nb_runs: int = 1,
-                   nb_workers: int = 10,
-                   iterations: int = 1,
-                   mockturtle_chains: int = 1,
-                   mockturtle_chain_len: int = 10,
-                   mockturtle_chain_workers: int = 1,
-                   selection_metric: str | None = None,
-                   verbose: bool = False,
-                   direct: bool = False,
-                   visualize: bool = False,
-                   pareto_point: int | None = None) -> SpireIR | Component:
-    """Run Flowy optimization on a SpireIR or Component and return the optimized design.
-
-    Parameters
-    ----------
-    direct : bool
-        If True, call the statistical run_flow directly (single process, no Docker).
-        If False (default), use the Docker-based run_flows_in_docker launcher.
-    visualize : bool
-        If True, visualize the optimization results after completion.
-    """
-    from flowy.flows.reinforce.data_collection.lib.definitions import (
-        RecipeSelection, SelectionMetric,
-    )
-    from flowy.data_structures.database import RunDatabase, RunIdentifier
-    from flowy.flows.sim.extract_best_design import extract_and_store_best_design
-
-    if selection_metric is None:
-        selection_metric = SelectionMetric.aig_count
-    elif isinstance(selection_metric, str):
-        selection_metric = SelectionMetric(selection_metric)
-
-    if isinstance(m, Component):
-        m = m.to_ir("mydesign_comb")
-    name_initial: str = m.name
-    m.name = "mydesign_comb"
-    verilog_code: str = m.to_verilog()
-
-    random_hash = os.urandom(8).hex()
-    filename = f"my_logical_design_{random_hash}.v"
-    tempdir = tempfile.gettempdir()
-    verilog_path: str = os.path.join(tempdir, filename)
-
-    with open(verilog_path, "w") as f:
-        f.write(verilog_code)
-
-    datecode = time.strftime("%Y%m%d_%H%M%S")
-    experiment: str = f"exp_{name_initial}_{datecode}"
-
-    if direct:
-        # Direct mode — call statistical run_flow locally.
-        # When nb_runs > 1, runs execute in parallel with isolated working dirs.
-        from flowy.flows.reinforce.run.statistical.run_flow import (
-            run_flow as statistical_run_flow,
-        )
-
-        run_kwargs = dict(
-            use_mockturtle=True,
-            iterations=iterations,
-            chains=mockturtle_chains,
-            chain_len=mockturtle_chain_len,
-            chain_workers=mockturtle_chain_workers,
-            env_option="auto",
-            experiment=experiment,
-            recipe_selection=RecipeSelection.PERFORMANCE_SAMPLING,
-            strategy_name="equal",
-            selection_metric=selection_metric,
-            verilog_file=verilog_path,
-            compression_scripts_per_step=3,
-            scripts_per_step=2,
-            simulation_tb=False,
-            verbose=verbose,
-        )
-
-        if nb_runs <= 1:
-            statistical_run_flow(**run_kwargs)
-        else:
-            from concurrent.futures import ProcessPoolExecutor, as_completed
-            from pathlib import Path as _Path
-
-            actual_workers = min(nb_workers, nb_runs)
-            print(f"[spire] Running {nb_runs} optimization runs with {actual_workers} parallel workers")
-
-            temp_dirs: list[str] = []
-            try:
-                for i in range(nb_runs):
-                    td = tempfile.mkdtemp(prefix=f"flowy_run_{i}_")
-                    temp_dirs.append(td)
-
-                with ProcessPoolExecutor(max_workers=actual_workers) as executor:
-                    futures = {
-                        executor.submit(
-                            statistical_run_flow,
-                            **run_kwargs,
-                            working_dir=_Path(td),
-                        ): idx
-                        for idx, td in enumerate(temp_dirs)
-                    }
-                    for future in as_completed(futures):
-                        idx = futures[future]
-                        try:
-                            future.result()
-                            print(f"[spire] Run {idx + 1}/{nb_runs} completed")
-                        except Exception as exc:
-                            print(f"[spire] Run {idx + 1}/{nb_runs} failed: {exc}")
-            finally:
-                for td in temp_dirs:
-                    shutil.rmtree(td, ignore_errors=True)
-    else:
-        # Docker-based multi-run launcher (original path)
-        import flowy.flows.reinforce.run.statistical.run_flows_in_docker as run_flows_in_docker
-        args = run_flows_in_docker.build_parser().parse_args([])
-
-        args.experiment = experiment
-        args.nb_runs = nb_runs
-        args.nb_workers = nb_workers
-        args.iterations = iterations
-        args.mockturtle_chains = mockturtle_chains
-        args.mockturtle_chain_len = mockturtle_chain_len
-        args.mockturtle_chain_workers = mockturtle_chain_workers
-        args.recipe_selection = RecipeSelection.PERFORMANCE_SAMPLING.value
-        args.strategy_name = "equal"
-        args.debug = False
-        args.selection_metric = selection_metric.value
-        args.verilog_file = verilog_path
-        args.compression_scripts_per_step = 3
-        args.scripts_per_step = 2
-        args.simulation_tb = False
-        args.extra_files = ""
-        args.verbose = verbose
-
-        run_flows_in_docker.run_with_args(args, commit_hash="e30da590ef15a869b1095d3b8baf5058b3e650d5")
-
-    extract_and_store_best_design(
-        experiment=experiment, target_metrics=[selection_metric]
-    )
-
-    if visualize:
-        from flowy.flows.reinforce.analysis.visualize_runs import visualize_main
-        from flowy.data_structures.database import ExperimentIdentifier
-        from flowy.definitions import DatabaseConfig
-        visualize_main(ExperimentIdentifier(
-            root_database=DatabaseConfig.default_path, experiment=experiment
-        ))
-
-    os.remove(verilog_path)
-
-    if pareto_point is not None:
-        # Select a specific design from the Pareto front
-        from spire.optimize.pareto import extract_flowy_pareto
-        front = extract_flowy_pareto(experiment)
-        if pareto_point >= len(front):
-            raise IndexError(
-                f"pareto_point={pareto_point} but only {len(front)} "
-                f"designs on the Pareto front (0..{len(front) - 1})"
-            )
-        entry = front[pareto_point]
-        aig_file_path = entry["aiger_filepath"]
-        aiger_map_file_path = entry["aiger_map_filepath"]
-        print(f"[spire] Pareto point {pareto_point}: "
-              f"aig_count={entry['metrics'].get('aig_count')}, "
-              f"mockturtle_depth={entry['metrics'].get('mockturtle_depth')}")
-    else:
-        best_design = RunIdentifier(
-            root_database="output/db", experiment=experiment,
-            stage="analysis", run="best_designs",
-        )
-        best_design_item = RunDatabase(best_design).load(
-            f"final_mockturtle_design_best_design_{selection_metric.value}"
-        )
-        aig_file_path = best_design_item.get("aiger_filepath").path
-        aiger_map_file_path = best_design_item.get("aiger_map_filepath").path
-
-    c_out: Component = Component.from_ir(m).from_aig_file(
-        aig_file_path, aiger_map_file_path
-    )
-    ir: SpireIR = c_out.to_ir("optimized_design")
-
-    if isinstance(m, SpireIR):
-        return ir
-    else:
-        return c_out
-
-
-# ---------------------------------------------------------------------------
-# Internal helpers for the decorator
+# Internal helpers for the decorators
 # ---------------------------------------------------------------------------
 
 def _push_shared_state() -> dict:
@@ -523,18 +298,7 @@ def _build_component(
         out_sig <<= expr
         output_sigs[out_name] = out_sig
 
-    # Build a concrete Component whose IO is an IORecord (logic arrives via from_*; an import shell).
-    all_sigs: Dict[str, Signal] = {}
-    all_sigs.update(input_sigs)
-    all_sigs.update(output_sigs)
-
-    io: Any = IORecord(**all_sigs)
-
-    class _GeneratedComponent(ImportedComponent):
-        def __init__(self, io_obj: Any) -> None:
-            self.io = io_obj
-
-    comp: Component = _GeneratedComponent(io)
+    comp = ImportedComponent(IORecord(**(input_sigs | output_sigs)))
     output_names = [name for name, _ in outputs]
 
     # Pop back to the caller's shared-wire context so the outer circuit
@@ -599,89 +363,13 @@ def _store_cache(
     use_mem_cache: bool = True,
     use_disk_cache: bool = True,
     cache_dir: Path | None = None,
-    metadata: Dict[str, Any] | None = None,
 ) -> None:
     """Store result in in-memory and/or disk caches."""
     if use_mem_cache:
         _cache[cache_key_hex] = (aag_lines, spec, output_names)
     if use_disk_cache:
-        _write_cache_entry(cache_key_hex, aag_lines, spec, output_names, cache_dir, metadata=metadata)
+        _write_cache_entry(cache_key_hex, aag_lines, spec, output_names, cache_dir)
         print(f"[spire] Cached optimization result: {cache_key_hex[:12]}...")
-
-
-def _optimize_and_cache(
-    fn: Callable[..., Any],
-    logic_args: Dict[str, Tuple[int, bool]],
-    other_args: Dict[str, Any],
-    optimize_kwargs: Dict[str, Any],
-    cache_read: CacheSpec = "both",
-    cache_write: CacheSpec = "both",
-    explicit_cache_dir: str | Path | None = None,
-    nb_runs: int = 1,
-    nb_workers: int = 10,
-    pareto_point: int | None = None,
-) -> Tuple[List[str], Dict[str, HDLType], List[str]]:
-    """Build component, check caches, optimize if needed, cache the AAG lines.
-
-    Returns
-    -------
-    tuple[list[str], dict[str, HDLType], list[str]]
-        (aag_lines, spec, output_names)
-    """
-    from spire.aiger import AigerExporter
-
-    comp, output_names = _build_component(fn, logic_args, other_args)
-    ir: SpireIR = comp.to_ir("mydesign_comb")
-
-    merged_kwargs = {**_DEFAULT_OPTIMIZE_KWARGS, **optimize_kwargs}
-    # nb_workers is pure parallelism — doesn't affect the result, exclude from cache key
-    merged_kwargs.pop("nb_workers", None)
-    merged_kwargs.pop("nb_runs", None) # needs to be deleted, just here for compatibility with some existing caches
-
-    read_mem, read_disk, write_mem, write_disk = _resolve_rw_flags(cache_read, cache_write)
-
-    # Resolve cache directory (see _resolve_cache_dir for priority).
-    # Needed if either read OR write touches disk.
-    cache_dir: Path | None = (
-        _resolve_cache_dir(fn, explicit_cache_dir)
-        if (read_disk or write_disk) else None
-    )
-
-    # Compute cache key from verilog content
-    verilog_content: str = ir.to_verilog()
-    base_cache_key: str = _compute_disk_cache_key(verilog_content, other_args, merged_kwargs)
-    cache_key_hex: str = base_cache_key
-    # Append pareto_point suffix so each point gets its own cache entry
-    if pareto_point is not None:
-        cache_key_hex = f"{base_cache_key}_pareto_{pareto_point}"
-
-    # Check caches before running expensive optimization
-    cached = _cache_lookup(cache_key_hex, read_mem, read_disk, cache_dir)
-    if cached is not None:
-        return cached
-
-    # Cache miss — run optimization
-    # Pop nb_runs before passing merged_kwargs since it's passed explicitly
-    merged_kwargs.pop("nb_runs", None)
-    optimized: SpireIR | Component = flowy_optimize(
-        ir, nb_runs=nb_runs, nb_workers=nb_workers,
-        pareto_point=pareto_point, **merged_kwargs,
-    )
-
-    # Get AAG from the optimized module
-    optimized_ir: SpireIR
-    if isinstance(optimized, Component):
-        optimized_ir = optimized.to_ir("optimized_comb")
-    else:
-        optimized_ir = optimized
-
-    aag_lines: List[str] = AigerExporter(optimized_ir).get_aag()
-    spec: Dict[str, HDLType] = optimized_ir.get_spec()
-
-    cache_metadata = {"base_cache_key": base_cache_key}
-    _store_cache(cache_key_hex, aag_lines, spec, output_names,
-                 write_mem, write_disk, cache_dir, metadata=cache_metadata)
-    return aag_lines, spec, output_names
 
 
 def _instantiate_from_cache(
@@ -715,13 +403,7 @@ def _instantiate_from_cache(
         else:
             io_sigs[name] = Signal(name=name, typ=typ, kind="output")
 
-    io: Any = IORecord(**io_sigs)
-
-    class _CachedComponent(ImportedComponent):
-        def __init__(self, io_obj: Any) -> None:
-            self.io = io_obj
-
-    comp: Component = _CachedComponent(io)
+    comp = ImportedComponent(IORecord(**io_sigs))
     comp.from_aag_lines(aag_lines, group=True)
 
     # Wire actual Expr args to the (now internal wire) inputs
@@ -734,107 +416,6 @@ def _instantiate_from_cache(
         return getattr(comp.io, output_names[0])
     else:
         return tuple(getattr(comp.io, oname) for oname in output_names)
-
-
-# ---------------------------------------------------------------------------
-# The decorator
-# ---------------------------------------------------------------------------
-
-def flowy_optimized(_fn: Callable[..., Any] | None = None, **kw: Any) -> Callable[..., Any]:
-    """Decorator that automatically optimizes a function's logic through Flowy.
-
-    Can be used with or without arguments::
-
-        @flowy_optimized
-        def my_adder(a, b):
-            return a + b
-
-        @flowy_optimized(nb_runs=100)
-        def my_adder(a, b):
-            return a + b
-
-    At call time, Expr arguments are detected via ``isinstance(arg, Expr)``.
-    The function is converted to a Component, optimized via ``flowy_optimize``,
-    and the result is cached. Subsequent calls with the same argument types
-    (same widths/signedness for logic args, same values for non-logic args)
-    reuse the cached optimized circuit.
-
-    Disk cache directory resolution (highest priority first):
-      1. ``cache_dir`` argument to this decorator
-      2. A cache folder next to the script defining the decorated function
-         (only if it already exists)
-      3. Global setting via ``set_cache_dir()`` or ``"cache_dir"`` in
-         ``flowy_config.json`` (default: ``".spire_cache"``)
-
-    Cache read/write controls (``cache_read`` / ``cache_write``):
-      Each takes one of ``"none"``, ``"mem"``, ``"disk"``, ``"both"``.
-      Defaults are ``"both"`` for each — read+write both caches.
-    """
-    cache_read: CacheSpec = kw.pop("cache_read", "both")
-    cache_write: CacheSpec = kw.pop("cache_write", "both")
-    cache_dir: str | Path | None = kw.pop("cache_dir", None)
-    # Pop multi-run and pareto params so they don't affect the base cache key
-    nb_runs: int = kw.pop("nb_runs", 1)
-    nb_workers: int = kw.pop("nb_workers", 10)
-    pareto_point: int | None = kw.pop("pareto_point", None)
-
-    def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(fn)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            # Bind arguments to parameter names
-            fn_sig: inspect.Signature = inspect.signature(fn)
-            bound: inspect.BoundArguments = fn_sig.bind(*args, **kwargs)
-            bound.apply_defaults()
-
-            # Separate logic (Expr) vs non-logic args
-            logic_args: Dict[str, Tuple[int, bool]] = {}
-            other_args: Dict[str, Any] = {}
-            actual_logic_args: Dict[str, Expr] = {}
-
-            for param_name, value in bound.arguments.items():
-                param = fn_sig.parameters[param_name]
-                if param.kind == inspect.Parameter.VAR_POSITIONAL:
-                    # Special Case - Handle *args (VAR_POSITIONAL): expand tuple into individual entries.
-                    # Use letter suffixes (e.g. pref_vals_a, pref_vals_b) to avoid
-                    # yosys merging numeric-suffixed ports into a single bus.
-                    for i, v in enumerate(value):
-                        varg_name = f"{param_name}_{chr(ord('a') + i)}"
-                        if isinstance(v, Expr):
-                            logic_args[varg_name] = (v.typ.width, v.typ.signed)
-                            actual_logic_args[varg_name] = v
-                        else:
-                            other_args[varg_name] = v
-                elif isinstance(value, Expr):
-                    logic_args[param_name] = (value.typ.width, value.typ.signed)
-                    actual_logic_args[param_name] = value
-                else:
-                    other_args[param_name] = value
-
-            # If no logic args, just call the original function
-            if not logic_args:
-                return fn(*args, **kwargs)
-
-            # Build component, check caches (mem + disk), optimize on miss
-            aag_lines, spec, output_names = _optimize_and_cache(
-                fn, logic_args, other_args, kw,
-                cache_read=cache_read, cache_write=cache_write,
-                explicit_cache_dir=cache_dir,
-                nb_runs=nb_runs, nb_workers=nb_workers,
-                pareto_point=pareto_point,
-            )
-
-            return _instantiate_from_cache(
-                aag_lines, spec, output_names, actual_logic_args
-            )
-
-        return wrapper
-
-    if _fn is not None:
-        # Called as @flowy_optimized without parentheses
-        return decorator(_fn)
-    else:
-        # Called as @flowy_optimized(...) with arguments
-        return decorator
 
 
 # ---------------------------------------------------------------------------
@@ -1146,7 +727,7 @@ def arithmetic_optimized(
     is then spliced into the caller's design: the function returns ``Expr``
     values that can be used exactly like ``fn``'s original outputs.
 
-    Unlike ``@abc_optimized`` / ``@flowy_optimized``, no AIG flattening and no
+    Unlike ``@abc_optimized``, no AIG flattening and no
     disk cache are involved -- the replacement is a fast database lookup that
     produces structured Verilog directly.
 

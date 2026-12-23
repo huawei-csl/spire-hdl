@@ -21,9 +21,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from spire.expr import Bool, Register, Signal, UInt, mux
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
 from spire.primitives._ram_template import check_ruw_mask, norm_elem_values, ram_block
 
@@ -125,7 +126,7 @@ class RamPrimitive(CustomVerilogComponent):
             out = self._io(f"r{k}_data")
             if self._registered_read:
                 # Capture register composed here (see MemoryPrimitive): pre-edge readFirst.
-                rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rrd{k}")
+                rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rrd{k}", reset=False)
                 rd <<= mux(self._io(f"r{k}_en"), rp.data, rd)
                 out <<= rd
             else:

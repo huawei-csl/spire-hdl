@@ -10,11 +10,8 @@ device under test. Emission-detail tests live in ``test_primitive_memory.py`` /
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
-from spire.expr import Bool, Const, Signal, UInt, reset_shared_cache
-from spire.component import Component
-from spire.simulator import Simulator
+from spire import Bool, Component, IORecord, Input, Output, Simulator, UInt
+from spire.expr import reset_shared_cache
 from spire.primitives import MemoryPrimitive, RamPrimitive
 
 
@@ -25,24 +22,15 @@ from spire.primitives import MemoryPrimitive, RamPrimitive
 def _ram(depth=16, width=9, *, registered_read=False, with_reset_arm=True, init=None):
     class Top(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                we: Signal
-                clr: Signal
-                aw: Signal
-                ar: Signal
-                din: Signal
-                re: Signal
-                dout: Signal
             addr_w = max(1, (depth - 1).bit_length())
-            self.io = IO(
-                we   = Signal(typ=Bool(), kind="input"),
-                clr  = Signal(typ=Bool(), kind="input"),
-                aw   = Signal(typ=UInt(addr_w), kind="input"),
-                ar   = Signal(typ=UInt(addr_w), kind="input"),
-                din  = Signal(typ=UInt(width), kind="input"),
-                re   = Signal(typ=Bool(), kind="input"),
-                dout = Signal(typ=UInt(width), kind="output"),
+            self.io = IORecord(
+                we=Input(Bool()),
+                clr=Input(Bool()),
+                aw=Input(UInt(addr_w)),
+                ar=Input(UInt(addr_w)),
+                din=Input(UInt(width)),
+                re=Input(Bool()),
+                dout=Output(UInt(width)),
             )
             self.elaborate()
 
@@ -106,23 +94,14 @@ def test_rom_init_and_registered_read_hold():
 def test_one_write_two_read_ports():
     class Top(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                we: Signal
-                wa: Signal
-                wd: Signal
-                ra0: Signal
-                ra1: Signal
-                d0: Signal
-                d1: Signal
-            self.io = IO(
-                we  = Signal(typ=Bool(), kind="input"),
-                wa  = Signal(typ=UInt(2), kind="input"),
-                wd  = Signal(typ=UInt(8), kind="input"),
-                ra0 = Signal(typ=UInt(2), kind="input"),
-                ra1 = Signal(typ=UInt(2), kind="input"),
-                d0  = Signal(typ=UInt(8), kind="output"),
-                d1  = Signal(typ=UInt(8), kind="output"),
+            self.io = IORecord(
+                we=Input(Bool()),
+                wa=Input(UInt(2)),
+                wd=Input(UInt(8)),
+                ra0=Input(UInt(2)),
+                ra1=Input(UInt(2)),
+                d0=Output(UInt(8)),
+                d1=Output(UInt(8)),
             )
             self.elaborate()
 

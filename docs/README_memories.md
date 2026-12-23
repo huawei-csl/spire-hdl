@@ -29,23 +29,18 @@ directly). The two paths describe the same hardware; the tests pin the equivalen
 ## MemoryPrimitive — single-port RAM / ROM
 
 ```python
-from dataclasses import dataclass
-from spire.expr import Bool, Signal, UInt
-from spire.component import Component
+from spire import Bool, Component, IORecord, Input, Output, UInt
 from spire.primitives import MemoryPrimitive
 
 
 class Scratch(Component):
     def __init__(self):
-        @dataclass
-        class IO:
-            we: Signal; aw: Signal; ar: Signal; din: Signal; dout: Signal
-        self.io = IO(
-            we   = Signal(typ=Bool(), kind="input"),
-            aw   = Signal(typ=UInt(4), kind="input"),
-            ar   = Signal(typ=UInt(4), kind="input"),
-            din  = Signal(typ=UInt(9), kind="input"),
-            dout = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            we=Input(Bool()),
+            aw=Input(UInt(4)),
+            ar=Input(UInt(4)),
+            din=Input(UInt(9)),
+            dout=Output(UInt(9)),
         )
         self.elaborate()
 

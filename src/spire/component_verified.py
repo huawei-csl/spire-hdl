@@ -8,7 +8,7 @@ Plain :class:`~spire.component.Component` is untouched by all of this.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Optional, Self
 
 from spire.component import Component
 from spire.ir import SpireIR
@@ -70,6 +70,22 @@ class VerifiedComponent(Component):
     _built: bool = False
     slot_name: Optional[str] = None   # design DB: stable manifest name of this component's slot (permanent binding)
 
+    def __new__(cls, *args: Any, **kwargs: Any) -> Self:
+        # build() can request the other variant while __init__ is still running.
+        obj = super().__new__(cls)
+        obj._ctor_args = (args, kwargs)
+        return obj
+
+    def clone(self) -> Self:
+        """Build a fresh instance under the active build context.
+
+        The default runs the constructor again with the original arguments, including references to mutable
+        objects. Override this to reuse resolved configuration. Set any fields the override needs before
+        calling ``build()``, which can call ``clone()`` to construct the other variant for the design DB.
+        """
+        args, kwargs = self._ctor_args
+        return type(self)(*args, **kwargs)
+
     def model(self) -> None:
         """Optional second implementation of the same IO contract: cycle-accurate to ``elaborate()`` but built from
         coarse nodes (``y <<= a * b`` beside a Booth array). ``build()`` runs it instead of ``elaborate()``
@@ -107,14 +123,14 @@ class VerifiedComponent(Component):
                 provenance={"component": f"{type(self).__module__}.{type(self).__qualname__}"}, db=policy.db)
 
     def _ir(self, variant: str) -> SpireIR:
-        """This instance's graph when it was built as ``variant``, else a throwaway twin built as ``variant`` from
-        the same constructor arguments — under no DB policy, so it never re-enters the DB."""
+        """Lower the requested variant, cloning under a DB-free context to avoid recursive admission."""
         from spire.design_db import CANONICAL_TOP, DesignDBError
         comp = self
         if comp._variant != variant:
-            args, kwargs = self._ctor_args
             with build_context(variant):
-                comp = type(self)(*args, **kwargs)
+                comp = self.clone()
+            if comp is self or not isinstance(comp, VerifiedComponent) or comp._variant != variant:
+                raise DesignDBError(f"{self.name}: clone() must build a fresh instance of the {variant!r} variant")
         try:
             return comp.to_ir(CANONICAL_TOP)
         except AttributeError as exc:

@@ -18,16 +18,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from spire.expr import (
-    Bool,
-    Const,
-    Register,
-    Signal,
-    UInt,
-    mux,
-)
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, Const, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
+from spire.io_record import IORecord
 from spire.primitives.primitive_memory import _elem_bit_width, _next_uid, MemoryIO
 from spire.primitives._ram_template import norm_elem_values
 
@@ -131,7 +125,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
             read_expr = mux(self.io.read_addr == i, cells[i], read_expr)
 
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), init=0, name=f"rd_{self._uid}")
+            rd = Register(UInt(self._elem_w), name=f"rd_{self._uid}", reset=False)
             rd <<= mux(self.io.read_enable, read_expr, rd)
             self.io.read_data <<= rd
         else:

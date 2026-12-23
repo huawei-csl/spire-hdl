@@ -35,8 +35,8 @@ import functools
 import heapq
 from typing import Callable, Dict, List, Sequence, Tuple
 
-from spire.expr import (Concat, Const, Expr, ExprLike, Op1, Op2, Resize,
-                        Signal, Slice, Ternary, UInt, as_expr, cat, mux)
+from spire.expr import (Concat, Const, Expr, ExprLike, Op1, Op2, Resize, Signal, Slice, Ternary, UInt, as_expr, cat,
+                        common_type, fit_width, mux, with_type)
 
 _FOLDS = ("tree", "chain", "huffman")
 _SCANS = ("sklansky", "brentkung", "koggestone")
@@ -289,7 +289,8 @@ def _matrix_select(items, better) -> Tuple[Expr, Expr]:
         terms = [~g[(k, i)] for k in range(i)] + [g[(i, j)] for j in range(i + 1, n)]
         wins.append(reduce_tree(lambda a, b: a & b, terms) if terms else as_expr(True))
     iw = max(1, (n - 1).bit_length())
-    value = _onehot_pick(wins, xs, xs[0].typ.width)
+    t = common_type(*xs)
+    value = with_type(_onehot_pick(wins, [fit_width(x, t) for x in xs], t.width), t)   # the AND-OR network is unsigned
     index = _onehot_pick(wins, [Const(i, UInt(iw)) for i in range(n)], iw)
     return value, index
 

@@ -27,11 +27,11 @@ import contextlib
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Iterable, List, Optional, Tuple
 
-from spire.expr import Const, Expr, ExprLike, Signal, as_expr, mux
+from spire.expr import Const, Expr, ExprLike, Signal, as_expr, common_type, mux, with_type
 from spire.selection_analysis import DisjointnessTracker
 
 if TYPE_CHECKING:
-    from spire.selection_emission import selection_topology
+    from spire.passes.selection_emission import selection_topology
 
 
 class _ConditionState:
@@ -46,7 +46,7 @@ def _claim_or_gate(tracker: DisjointnessTracker, cond: Expr, covered: Expr) -> E
     skip the first-match gating (``& ~covered``) exactly when the arm is
     provably disjoint from every earlier arm (per the tracker). Pure
     semantics-preserving simplification — emission-mode validation happens at
-    region exit in spire.selection_emission, on the finished cascade.
+    region exit in spire.passes.selection_emission, on the finished cascade.
 
     Example::
 
@@ -291,7 +291,7 @@ class switch_:
 
     To emit the resulting selection cascades in a log-depth form (one-hot
     AND-OR, bit-tree, tournament) wrap the switch in a
-    ``with selection_topology("<mode>"):`` region — see spire.selection_emission.
+    ``with selection_topology("<mode>"):`` region — see spire.passes.selection_emission.
     """
 
     def __init__(self, selector: ExprLike):
@@ -367,7 +367,12 @@ def _patch_signal_drive() -> None:
             fallback = self._driver
             if fallback is None:
                 fallback = self if self.kind == "reg" else Const(0, self.typ)
-            driver = mux(cond, as_expr(driver), fallback)
+            driver = as_expr(driver)
+            if driver.typ.signed != fallback.typ.signed and common_type(driver, fallback).width > self.typ.width:
+                # A mixed-sign mux would be wider than the signal, and the assignment drops the extra bits anyway.
+                # Dropping them before the mux keeps consecutive assignments one chain for `selection_topology`.
+                driver, fallback = with_type(driver, self.typ), with_type(fallback, self.typ)
+            driver = mux(cond, driver, fallback)
 
         drive(self, driver)
         if _ConditionState.selection_topology_stack:

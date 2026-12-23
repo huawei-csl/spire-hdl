@@ -1,6 +1,6 @@
 """Ownership boundaries: custom-Verilog tagging must not swallow parent signals; standalone emission of an
 embedded child must not pull the parent's cone in."""
-from spire import Component, CustomVerilogComponent, IORecord, Input, Output
+from spire import Component, CustomVerilogComponent, IORecord, Input, Output, SpireIR
 from spire.expr import UInt, Wire, reset_shared_cache
 from spire.simulator import Simulator
 
@@ -119,3 +119,33 @@ def test_plain_subcomponent_inside_model_is_absorbed():
     sim.set("a", 41)
     sim.eval()
     assert sim.get("y") == 42
+
+
+def test_custom_block_keeps_ports_outside_the_consumed_output_cone():
+    class Pair(CustomVerilogComponent):
+        def __init__(self):
+            self.io = IORecord(a=Input(UInt(4)), b=Input(UInt(4)), y=Output(UInt(4)), other=Output(UInt(4)))
+            self.elaborate()
+
+        def elaborate(self):
+            self.io.y <<= self.io.a
+            self.io.other <<= self.io.b
+
+        def custom_verilog(self):
+            io = self.io
+            return f"assign {io.y.name} = {io.a.name};\nassign {io.other.name} = {io.b.name};"
+
+    top = SpireIR("top", with_clock=False, with_reset=False)
+    x = top.input(UInt(4), "x")
+    result = top.output(UInt(4), "result")
+    pair = Pair()
+    pair.io.a <<= x
+    pair.io.b <<= ~x
+    result <<= pair.io.y
+
+    text = top.to_verilog()
+    assert "wire [3:0] other;" in text
+    assert "wire [3:0] b;" in text
+    assert "assign b = " in text
+    assert "(~x)" in text  # May be factored into a shared wire.
+    assert text.count("assign other = b;") == 1

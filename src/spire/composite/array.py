@@ -4,10 +4,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from spire.composite.base import HDLComposite
-from spire.composite.record import _check_value, layout_of
+from spire.composite.record import _check_value
 from spire.expr import Const, Expr
 from spire.hdl_traits import HDLValue
-from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape
+from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape, layout_of
 
 
 @dataclass(frozen=True, init=False)

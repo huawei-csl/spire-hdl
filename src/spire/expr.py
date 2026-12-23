@@ -1,119 +1,30 @@
 # expr.py
 # A tiny, SpinalHDL-inspired EDSL for Python → Verilog
+# For the Verilog emitted for each expression, see _VerilogExprVisitor in backends/verilog.py
+# (e.g. Op2 → visit_op2).
 from __future__ import annotations
-import itertools
-from typing import Optional, Union, Sequence
+from typing import TYPE_CHECKING, Optional, Sequence, Union
 from spire.signal_name_inference import (
-    infer_signal_name_from_assignment,
+    resolve_name,
     mark_expr_name,
-    sanitize_signal_name,
+    sanitize_signal_name as sanitize_signal_name,
 )
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
-from spire import construction
-from spire.shape import Bool, HDLType, SInt, UInt
+from spire.shape import Bool, HDLType, Shape, SInt, UInt
 
+# Keep the existing spire.expr imports bound to the same sharing state.
+from spire.sharing import (
+    _SharedCache as _SharedCache,
+    _create_new_shared_wire,
+    _maybe_share,
+    flat_emit as flat_emit,
+    get_shared_wires as get_shared_wires,
+    reset_shared_cache as reset_shared_cache,
+)
 
-# -----------------------------
-# Shared sub-expression (CSE) support
-# -----------------------------
-
-class _SharedCache:
-    """
-    Tracks how many times an Expr *instance* is wrapped via as_expr(...).
-    On the 2nd time, we create a Verilog wire (sig_{index}) with a driver = original expr.
-    Further uses return that wire to shrink emitted Verilog.
-    """
-    counts: dict[int, int] = {}              # node_id -> count
-    expr2sig: dict[int, "Signal"] = {}       # node_id -> created Signal
-    wires: list["Signal"] = []               # all created wires in encounter order
-    index: int = 0                           # for naming sig_{index}
-    uid = itertools.count(1)                 # unique id for each expression
-    used_names: set[str] = set()             # legacy, no longer consulted (kept for optimize-state snapshots)
-    opportunistic: bool = True               # wrap every subexpr into a wire (see flat_emit)
-
-    @classmethod
-    def reset(cls):
-        cls.counts.clear()
-        cls.expr2sig.clear()
-        cls.wires.clear()
-        cls.index = 0
-        cls.used_names.clear()
-        # note: `opportunistic` is intentionally NOT reset — it's a caller policy (see flat_emit), not per-module state.
-
-
-def reset_shared_cache():
-    """Call this before emitting each Verilog module to avoid cross-module bleed."""
-    _SharedCache.reset()
-
-
-import contextlib as _contextlib
-
-
-@_contextlib.contextmanager
-def flat_emit(enabled: bool = True):
-    """Build without opportunistic subexpression sharing — keeps value-safe (1-bit boolean) logic inline,
-    which can map better on PPA. Emission stays value-conformant: see ``spire.width_isolation``."""
-    old = _SharedCache.opportunistic
-    _SharedCache.opportunistic = not enabled
-    try:
-        yield
-    finally:
-        _SharedCache.opportunistic = old
-
-
-def get_shared_wires() -> list["Signal"]:
-    """Access the created wires (for inclusion in module's declarations/assigns)."""
-    return list(_SharedCache.wires)
-
-def _create_new_shared_wire(typ: HDLType, suggested_name: Optional[str] = None) -> "Signal":
-    # Construction names are provisional (possibly duplicated across builds); the collector assigns canonical
-    # per-design names at emission — suggested names are uniquified there, anonymous ones renumbered.
-    base = sanitize_signal_name(suggested_name) if suggested_name else None
-    if base:
-        name = base
-    else:
-        name = f"sig_{_SharedCache.index}"
-        _SharedCache.index += 1
-    sig = Signal(typ=typ, kind="wire", name=name)
-    sig._auto_generated = True
-    sig._anonymous_name = base is None
-    _SharedCache.wires.append(sig)
-    return sig
-
-
-def _maybe_share(e: "Expr", force_share=False) -> "Expr":
-    """
-    If this exact Expr instance is seen the 2nd time via as_expr(...),
-    create a 'wire sig_{index}' that drives from the original expression.
-    On 3rd+ times, reuse the same wire.
-    Leaf Signals/Consts are skipped (they're already "named"/literal).
-
-    Each Expr is keyed by a monotonically increasing UID (assigned lazily)
-    rather than ``id(e)``, so that Python's address recycling after GC
-    cannot cause false cache hits.
-    """
-    if isinstance(e, (Signal, Const)):
-        return e
-
-    uid = getattr(e, '_cse_uid', None)
-    if uid is None:
-        uid = next(_SharedCache.uid)
-        e._cse_uid = uid
-    cnt = _SharedCache.counts.get(uid, 0) + 1
-    _SharedCache.counts[uid] = cnt
-
-    # Reuse an already-created wire for this exact instance.
-    if uid in _SharedCache.expr2sig:
-        return _SharedCache.expr2sig[uid]
-
-    cnt_share = 1  # at what count start sharing
-    opportunistic = _SharedCache.opportunistic and cnt == cnt_share
-    if force_share or opportunistic:
-        sig = _create_new_shared_wire(e.typ, getattr(e, "_suggested_name", None))
-        sig._driver = e  # continuous assignment: assign sig = <original expr>;
-        _SharedCache.expr2sig[uid] = sig
-        return sig
-    return e
+if TYPE_CHECKING:
+    # The package exports these legacy aliases at runtime after loading the constructors.
+    from spire import Input as Input, Output as Output, Register as Register, Wire as Wire
 
 
 # -----------------------------
@@ -248,14 +159,8 @@ class Expr(HDLValue[HDLType]):
 
         raise TypeError("Unsupported index type")
 
-    def to_verilog(self) -> str:
-        raise NotImplementedError
-
     def as_expr(self) -> "Expr":
-        """
-        Returns self, but may replace it by a shared wire once this
-        exact Expr instance has been seen multiple times.
-        """
+        """Return this expression or its shared wire."""
         return _maybe_share(self)
 
 
@@ -282,28 +187,10 @@ class Const(Expr):
             kind = f"SInt({w})" if typ.signed else f"UInt({w})"
             raise ValueError(f"Const value {self.value} is not representable in {kind}")
 
-    def to_verilog(self) -> str:
-        if self.typ.is_bool:
-            return "1'b1" if self.value != 0 else "1'b0"
-        if self.typ.width == 0:
-            raise ValueError("Cannot emit zero-width constants directly; use them only as placeholders in Concat.")
-
-        val = int(self.value)
-
-        if val < 0:
-            w = self.typ.width
-            if val == -(1 << (w - 1)):
-                # `-w'sd<2^(w-1)>` would read back as +2^(w-1) in a wider context; emit the pattern reinterpreted.
-                return f"$signed({w}'d{val & ((1 << w) - 1)})"
-            return f"-{w}'sd{abs(val)}"
-
-        # Non-negative: choose signedness from the declared type
-        base = "sd" if self.typ.signed else "d"
-        return f"{self.typ.width}'{base}{val}"
-
 
 class Signal(Expr, Assignable):
-    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None):
+    def __init__(self, typ: Optional[HDLType] = None, kind: Optional[str] = None, name: Optional[str] = None,
+                 *, _infer_name: bool = True):
         if isinstance(typ, str):
             # Guard against the old argument order Signal(name, typ, kind) — `name` is now last.
             raise TypeError("Signal(typ, kind, name=None): argument order changed — 'name' is now last (pass name= or reorder).")
@@ -311,10 +198,8 @@ class Signal(Expr, Assignable):
             raise TypeError("Signal requires an HDLType and a kind, e.g. Signal(UInt(8), 'input')")
         super().__init__(typ)
         self._given_name = name  # or None ⇒ record machinery may (re)name this leaf from its field path
-        if name is None:
-            # Infer from the assignment target, e.g. ``clk = Signal(UInt(8), "input")`` → ``"clk"``.
-            name = infer_signal_name_from_assignment(kind, "signal", __file__, construction.__file__)
-        self.name = name
+        # A composite supplies the full path after allocating all its children.
+        self.name = resolve_name(name, kind, __file__) if _infer_name else name or ""
         self.kind = kind  # 'input' | 'output' | 'wire' | 'reg'
         self._driver: Optional[Expr] = None  # for wire/output
         self._init: Optional[Expr] = None  # for reg
@@ -337,6 +222,11 @@ class Signal(Expr, Assignable):
     def _drive(self, driver: ExprLike) -> None:
         self._driver = fit_width(as_expr(driver), self.typ)
 
+    def _set_reset(self, init: Optional[ExprLike], reset: bool) -> None:
+        self._no_reset = not reset
+        if init is not None:
+            self.set_init(init)
+
     def set_init(self, init: ExprLike):
         if self.kind != "reg":
             raise TypeError("init can only be set on registers")
@@ -346,9 +236,6 @@ class Signal(Expr, Assignable):
         if not isinstance(e, Const):
             raise ValueError("Register init must be a constant; build an explicit mux for dynamic reset values")
         self._init = Const(e.value, self.typ)  # re-typed to the register; representability-checked by Const
-
-    def to_verilog(self) -> str:
-        return self.name
 
     def __repr__(self):
         return f"Signal(name={self.name!r}, kind={self.kind}, typ=<{self.typ.width}{'s' if self.typ.signed else 'u'}>)"
@@ -369,35 +256,18 @@ def reinterpret(expr: ExprLike, to_type: HDLType) -> Signal:
     s._driver = e
     return s
 
-# explicit register
-class Register(Signal, metaclass=construction.RegisterMeta):
-    """A clocked register. Reset loads `init` (default 0). With `reset=False` the reset does not touch it: a
-    cheaper flop whose value after reset is unknown, so the design must write it before using it (no `init`)."""
+def with_type(e: Expr, t: HDLType) -> Expr:
+    """`e` fitted to the width and signedness of `t`; like `fit_type`, but adds a wire only to change the signedness."""
+    e = fit_width(e, t)
+    return e if e.typ.signed == t.signed else reinterpret(e, t)
 
-    def __init__(self, typ: HDLType, init: Optional[ExprLike] = None, name: Optional[str]=None, *,
-                 reset: bool = True):
-        super().__init__(typ, kind="reg", name=name)   # name inferred by Signal when None
-        self._no_reset = not reset
-        if init is not None:
-            self.set_init(init)
-
-# explicit wire
-class Wire(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="wire", name=name)   # name inferred by Signal when None
-
-# explicit IO ports — Signal with a preset direction (siblings of Wire/Register).
-# Used as IORecord fields; standalone `x = Input(UInt(8))` self-names via the same inference
-# as Wire/Register. Inside a record, a leaf without an explicit name (`_given_name is None`) is
-# named from its field path (the robust source inside an `IORecord(a=Input(...))` call); an
-# explicit name= survives record wraps as the last path segment.
-class Input(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="input", name=name)   # name inferred by Signal when None
-
-class Output(Signal, metaclass=construction.PortMeta):
-    def __init__(self, typ: HDLType, name: Optional[str]=None):
-        super().__init__(typ, kind="output", name=name)  # name inferred by Signal when None
+def is_transparent_wire(e: Expr) -> bool:
+    """Whether `e` is an auto-generated wire that only names its driver. A `reinterpret` wire is not transparent: it has
+    the driver's bits but gives them another type."""
+    if not (isinstance(e, Signal) and getattr(e, "_auto_generated", False) and e._driver is not None):
+        return False
+    d = e._driver.typ
+    return e.typ.width == d.width and e.typ.signed == d.signed
 
 
 # -----------------------------
@@ -412,12 +282,6 @@ class Op2(Expr):
         self.b = b
         self.op = op
 
-    def to_verilog(self) -> str:
-        if self.op != "nand":
-            return f"({self.a.to_verilog()} {self.op} {self.b.to_verilog()})"
-        else:
-            return f"~({self.a.to_verilog()} & {self.b.to_verilog()})"  # nand # experimental feature
-
 
 class Op1(Expr):
     def __init__(self, a: Expr, op: str, typ: HDLType):
@@ -425,24 +289,14 @@ class Op1(Expr):
         self.a = a
         self.op = op
 
-    def to_verilog(self) -> str:
-        return f"({self.op}{self.a.to_verilog()})"
-
 
 class Ternary(Expr):
     def __init__(self, sel: Expr, a: Expr, b: Expr):
         self.sel = sel
         self.a = a
         self.b = b
-        # widen to max width, signed if either signed
-        w = max(self.a.typ.width, self.b.typ.width)
-        s = self.a.typ.signed or self.b.typ.signed
-        super().__init__(HDLType(w, s, is_bool=False))
-
-    def to_verilog(self) -> str:
-        a = fit_width(self.a, self.typ).to_verilog()
-        b = fit_width(self.b, self.typ).to_verilog()
-        return f"({self.sel.to_verilog()} ? {a} : {b})"
+        # wide enough for either branch's value, signed if either is
+        super().__init__(common_type(self.a, self.b))
 
 
 class Concat(Expr):
@@ -452,10 +306,6 @@ class Concat(Expr):
             raise ValueError("Concat must include at least one non-zero-width part.")
         w = sum(p.typ.width for p in self.parts)
         super().__init__(HDLType(w, signed=False, is_bool=False))
-
-    def to_verilog(self) -> str:
-        inner = ", ".join(p.to_verilog() for p in reversed(self.parts))
-        return f"{{{inner}}}"
 
 
 class Slice(Expr):
@@ -473,53 +323,12 @@ class Slice(Expr):
         width = stop - start
         super().__init__(HDLType(width, signed=False, is_bool=(width == 1)))
 
-    def to_verilog(self) -> str:
-        # Full-width slice is a no-op — avoids illegal bit-select on 1-bit signals
-        if self.start == 0 and self.msb + 1 == self.a.typ.width:
-            return self.a.to_verilog()
-        # Constant folding: evaluate bit-select at codegen time to avoid
-        # illegal Verilog like 5'd31[4] (bit-select on a constant literal)
-        if isinstance(self.a, Const):
-            extracted = (self.a.value >> self.lsb) & ((1 << self.typ.width) - 1)
-            return Const(extracted, self.typ).to_verilog()
-        if self.typ.width == 1:
-            return f"{self.a.to_verilog()}[{self.lsb}]"
-        return f"{self.a.to_verilog()}[{self.msb}:{self.lsb}]"
-
 
 class Resize(Expr):
     def __init__(self, a: Expr, to_width: int):
         self.a = a
         self.to_width = to_width
         super().__init__(HDLType(to_width, signed=a.typ.signed, is_bool=(to_width == 1)))
-
-    def to_verilog(self) -> str:
-        aw = self.a.typ.width
-        tw = self.to_width
-        if aw == tw:
-            return self.a.to_verilog()
-        
-        # If operand is a constant, re-emit its resized value directly (avoids patterns like (8'sd0)[7]).
-        # Truncation keeps low bits, extension follows the source sign — Python's `&` on negatives does both.
-        if isinstance(self.a, Const):
-            pattern = self.a.value & ((1 << tw) - 1)
-            v = pattern - (1 << tw) if self.typ.signed and (pattern >> (tw - 1)) & 1 else pattern
-            return Const(v, HDLType(tw, signed=self.typ.signed, is_bool=(tw == 1))).to_verilog()
-        
-        if aw > tw:
-            # truncate LSBs kept (common hardware pattern)
-            return f"{self.a.to_verilog()}[{tw-1}:0]"
-        # extend
-        ext_bits = tw - aw
-        if self.a.typ.signed:
-            # Sign-extend: { ext_bits copies of MSB, src }
-            if aw == 1:
-                signbit = self.a.to_verilog()
-            else:
-                signbit = f"{self.a.to_verilog()}[{aw-1}]"
-            return f"{{{{{ext_bits}{{{signbit}}}}}, {self.a.to_verilog()}}}"
-        else:
-            return f"{{{{{ext_bits}{{1'b0}}}}, {self.a.to_verilog()}}}"
 
 
 # -----------------------------
@@ -548,11 +357,25 @@ def as_expr(x: ExprLike) -> Expr:
 
 
 def bitwise_result_type(a: Expr, b: Expr) -> HDLType:
-    return HDLType(max(a.typ.width, b.typ.width), signed=False)
+    """Signed only if both operands are: `signed & mask` with an unsigned mask reads as the masked bits."""
+    return HDLType(max(a.typ.width, b.typ.width), signed=a.typ.signed and b.typ.signed)
+
+
+def common_type(*exprs: Expr) -> HDLType:
+    """The narrowest type holding every value of all operands: signed if any is, and an unsigned operand then needs one
+    more bit to stay non-negative."""
+    signed = any(e.typ.signed for e in exprs)
+    return HDLType(max(e.typ.width + (signed and not e.typ.signed) for e in exprs), signed=signed)
 
 
 def add_result_type(a: Expr, b: Expr) -> HDLType:
-    return HDLType(max(a.typ.width, b.typ.width) + 1, signed=a.typ.signed or b.typ.signed)
+    t = common_type(a, b)
+    return HDLType(t.width + 1, signed=t.signed)
+
+
+def sub_result_type(a: Expr, b: Expr) -> HDLType:
+    """Always signed: the difference of two unsigned values can be negative."""
+    return HDLType(common_type(a, b).width + 1, signed=True)
 
 
 def mul_result_type(a: Expr, b: Expr) -> HDLType:
@@ -594,7 +417,7 @@ def op_add(a: Expr, b: Expr) -> Expr:
 
 
 def op_sub(a: Expr, b: Expr) -> Expr:
-    t = add_result_type(a, b)
+    t = sub_result_type(a, b)
     a, b = _align_mixed_arith(a, b, t)
     return mark_expr_name(Op2(a, b, "-", t), __file__)
 
@@ -611,7 +434,7 @@ def op_bit(a: Expr, b: Expr, sym: str) -> Expr:
 
 
 def op_not(a: Expr) -> Expr:
-    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=False, is_bool=a.typ.is_bool)), __file__)
+    return mark_expr_name(Op1(a, "~", HDLType(a.typ.width, signed=a.typ.signed, is_bool=a.typ.is_bool)), __file__)
 
 
 def op_shift(a: Expr, b: Expr, sym: str) -> Expr:
