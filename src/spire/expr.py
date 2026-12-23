@@ -1,122 +1,28 @@
 # expr.py
 # A tiny, SpinalHDL-inspired EDSL for Python → Verilog
 from __future__ import annotations
-import itertools
 from typing import TYPE_CHECKING, Optional, Sequence, Union
 from spire.signal_name_inference import (
     resolve_name,
     mark_expr_name,
-    sanitize_signal_name,
+    sanitize_signal_name as sanitize_signal_name,
 )
 from spire.hdl_traits import HDLValue, Assignable, HDLValueLike
 from spire.shape import Bool, HDLType, Shape, SInt, UInt
 
+# Keep the existing spire.expr imports bound to the same sharing state.
+from spire.sharing import (
+    _SharedCache as _SharedCache,
+    _create_new_shared_wire,
+    _maybe_share,
+    flat_emit as flat_emit,
+    get_shared_wires as get_shared_wires,
+    reset_shared_cache as reset_shared_cache,
+)
+
 if TYPE_CHECKING:
     # The package exports these legacy aliases at runtime after loading the constructors.
     from spire import Input as Input, Output as Output, Register as Register, Wire as Wire
-
-
-# -----------------------------
-# Shared sub-expression (CSE) support
-# -----------------------------
-
-class _SharedCache:
-    """
-    Tracks how many times an Expr *instance* is wrapped via as_expr(...).
-    On the 2nd time, we create a Verilog wire (sig_{index}) with a driver = original expr.
-    Further uses return that wire to shrink emitted Verilog.
-    """
-    counts: dict[int, int] = {}              # node_id -> count
-    expr2sig: dict[int, "Signal"] = {}       # node_id -> created Signal
-    wires: list["Signal"] = []               # all created wires in encounter order
-    index: int = 0                           # for naming sig_{index}
-    uid = itertools.count(1)                 # unique id for each expression
-    used_names: set[str] = set()             # legacy, no longer consulted (kept for optimize-state snapshots)
-    opportunistic: bool = True               # wrap every subexpr into a wire (see flat_emit)
-
-    @classmethod
-    def reset(cls):
-        cls.counts.clear()
-        cls.expr2sig.clear()
-        cls.wires.clear()
-        cls.index = 0
-        cls.used_names.clear()
-        # note: `opportunistic` is intentionally NOT reset — it's a caller policy (see flat_emit), not per-module state.
-
-
-def reset_shared_cache():
-    """Call this before emitting each Verilog module to avoid cross-module bleed."""
-    _SharedCache.reset()
-
-
-import contextlib as _contextlib
-
-
-@_contextlib.contextmanager
-def flat_emit(enabled: bool = True):
-    """Build without opportunistic subexpression sharing — keeps value-safe (1-bit boolean) logic inline,
-    which can map better on PPA. Emission stays value-conformant: see ``spire.passes.width_isolation``."""
-    old = _SharedCache.opportunistic
-    _SharedCache.opportunistic = not enabled
-    try:
-        yield
-    finally:
-        _SharedCache.opportunistic = old
-
-
-def get_shared_wires() -> list["Signal"]:
-    """Access the created wires (for inclusion in module's declarations/assigns)."""
-    return list(_SharedCache.wires)
-
-def _create_new_shared_wire(typ: HDLType, suggested_name: Optional[str] = None) -> "Signal":
-    # Construction names are provisional (possibly duplicated across builds); the collector assigns canonical
-    # per-design names at emission — suggested names are uniquified there, anonymous ones renumbered.
-    base = sanitize_signal_name(suggested_name) if suggested_name else None
-    if base:
-        name = base
-    else:
-        name = f"sig_{_SharedCache.index}"
-        _SharedCache.index += 1
-    sig = Signal(typ=typ, kind="wire", name=name)
-    sig._auto_generated = True
-    sig._anonymous_name = base is None
-    _SharedCache.wires.append(sig)
-    return sig
-
-
-def _maybe_share(e: "Expr", force_share=False) -> "Expr":
-    """
-    If this exact Expr instance is seen the 2nd time via as_expr(...),
-    create a 'wire sig_{index}' that drives from the original expression.
-    On 3rd+ times, reuse the same wire.
-    Leaf Signals/Consts are skipped (they're already "named"/literal).
-
-    Each Expr is keyed by a monotonically increasing UID (assigned lazily)
-    rather than ``id(e)``, so that Python's address recycling after GC
-    cannot cause false cache hits.
-    """
-    if isinstance(e, (Signal, Const)):
-        return e
-
-    uid = getattr(e, '_cse_uid', None)
-    if uid is None:
-        uid = next(_SharedCache.uid)
-        e._cse_uid = uid
-    cnt = _SharedCache.counts.get(uid, 0) + 1
-    _SharedCache.counts[uid] = cnt
-
-    # Reuse an already-created wire for this exact instance.
-    if uid in _SharedCache.expr2sig:
-        return _SharedCache.expr2sig[uid]
-
-    cnt_share = 1  # at what count start sharing
-    opportunistic = _SharedCache.opportunistic and cnt == cnt_share
-    if force_share or opportunistic:
-        sig = _create_new_shared_wire(e.typ, getattr(e, "_suggested_name", None))
-        sig._driver = e  # continuous assignment: assign sig = <original expr>;
-        _SharedCache.expr2sig[uid] = sig
-        return sig
-    return e
 
 
 # -----------------------------
@@ -255,10 +161,7 @@ class Expr(HDLValue[HDLType]):
         raise NotImplementedError
 
     def as_expr(self) -> "Expr":
-        """
-        Returns self, but may replace it by a shared wire once this
-        exact Expr instance has been seen multiple times.
-        """
+        """Return this expression or its shared wire."""
         return _maybe_share(self)
 
 
