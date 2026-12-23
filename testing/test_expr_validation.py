@@ -2,7 +2,8 @@
 import pytest
 
 from differential.harness import diff_sim_vs_verilog, exhaustive, fresh_ir
-from spire.expr import Bool, Const, HDLType, SInt, UInt
+from spire.backends.verilog import expr_to_verilog
+from spire.expr import Bool, Const, HDLType, Resize, SInt, UInt
 
 
 @pytest.mark.parametrize("value,typ", [
@@ -32,9 +33,42 @@ def test_negative_shift_amount_raises():
 
 
 def test_boundary_literal_emission():
-    assert Const(-8, SInt(4)).to_verilog() == "$signed(4'd8)"
-    assert Const(-1, SInt(1)).to_verilog() == "$signed(1'd1)"
-    assert Const(-7, SInt(4)).to_verilog() == "-4'sd7"
+    assert expr_to_verilog(Const(-8, SInt(4))) == "$signed(4'd8)"
+    assert expr_to_verilog(Const(-1, SInt(1))) == "$signed(1'd1)"
+    assert expr_to_verilog(Const(-7, SInt(4))) == "-4'sd7"
+
+
+def test_literal_slices_and_resizes_emit_without_bit_selects():
+    value = Const(-3, SInt(4))
+    assert expr_to_verilog(value[1:3]) == "2'd2"
+    assert expr_to_verilog(Resize(value, 2)) == "2'sd1"
+    assert expr_to_verilog(Resize(value, 8)) == "-8'sd3"
+
+
+def test_structured_concat_skips_empty_parts_and_preserves_bit_order():
+    from spire.design_db.lean.structured import IRComposite
+
+    packed = IRComposite([[True], [], [False]])
+    assert expr_to_verilog(packed) == "{{1'b0}, {1'b1}}"
+    with pytest.raises(ValueError, match="zero-width aggregate"):
+        expr_to_verilog(IRComposite([[]]))
+
+
+def test_symbolic_leaf_rejected_at_emission():
+    from spire.design_db.lean.structured.symbolic import SymLeaf, var
+
+    with pytest.raises(RuntimeError, match="symbolic leaf"):
+        expr_to_verilog(SymLeaf(Bool(), var("x")))
+
+
+def test_rendered_names_are_local_to_one_emission():
+    m = fresh_ir("renamed")
+    a = m.input(UInt(4), "a")
+    y = m.output(UInt(4), "y")
+    y <<= a
+    assert "assign y = a;" in m.to_verilog()
+    a.name = "renamed_input"
+    assert "assign y = renamed_input;" in m.to_verilog()
 
 
 def test_inferred_keyword_name_is_sanitized():

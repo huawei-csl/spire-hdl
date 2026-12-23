@@ -50,9 +50,6 @@ class SymLeaf(Expr):
     def as_expr(self) -> Expr:                          # a leaf is never wrapped into a shared wire
         return self
 
-    def to_verilog(self) -> str:
-        raise RuntimeError("a symbolic leaf of a traced step reached emission")
-
 
 def var(name: str) -> Term:
     return Term("var", name)

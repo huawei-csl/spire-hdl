@@ -245,6 +245,3 @@ class _ArrayIndex(Expr):
         super().__init__(typ)
         self.mem = mem
         self.addr_wire = addr_wire
-
-    def to_verilog(self) -> str:
-        return f"{self.mem.name}[{self.addr_wire.name}]"

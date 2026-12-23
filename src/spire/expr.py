@@ -1,5 +1,7 @@
 # expr.py
 # A tiny, SpinalHDL-inspired EDSL for Python → Verilog
+# For the Verilog emitted for each expression, see _VerilogExprVisitor in backends/verilog.py
+# (e.g. Op2 → visit_op2).
 from __future__ import annotations
 from typing import TYPE_CHECKING, Optional, Sequence, Union
 from spire.signal_name_inference import (
@@ -157,9 +159,6 @@ class Expr(HDLValue[HDLType]):
 
         raise TypeError("Unsupported index type")
 
-    def to_verilog(self) -> str:
-        raise NotImplementedError
-
     def as_expr(self) -> "Expr":
         """Return this expression or its shared wire."""
         return _maybe_share(self)
@@ -187,25 +186,6 @@ class Const(Expr):
         if not lo <= self.value <= hi:
             kind = f"SInt({w})" if typ.signed else f"UInt({w})"
             raise ValueError(f"Const value {self.value} is not representable in {kind}")
-
-    def to_verilog(self) -> str:
-        if self.typ.is_bool and not self.typ.signed:  # 1'b1 is unsigned, a signed 1-bit "1" is -1
-            return "1'b1" if self.value != 0 else "1'b0"
-        if self.typ.width == 0:
-            raise ValueError("Cannot emit zero-width constants directly; use them only as placeholders in Concat.")
-
-        val = int(self.value)
-
-        if val < 0:
-            w = self.typ.width
-            if val == -(1 << (w - 1)):
-                # `-w'sd<2^(w-1)>` would read back as +2^(w-1) in a wider context; emit the pattern reinterpreted.
-                return f"$signed({w}'d{val & ((1 << w) - 1)})"
-            return f"-{w}'sd{abs(val)}"
-
-        # Non-negative: choose signedness from the declared type
-        base = "sd" if self.typ.signed else "d"
-        return f"{self.typ.width}'{base}{val}"
 
 
 class Signal(Expr, Assignable):
@@ -257,9 +237,6 @@ class Signal(Expr, Assignable):
             raise ValueError("Register init must be a constant; build an explicit mux for dynamic reset values")
         self._init = Const(e.value, self.typ)  # re-typed to the register; representability-checked by Const
 
-    def to_verilog(self) -> str:
-        return self.name
-
     def __repr__(self):
         return f"Signal(name={self.name!r}, kind={self.kind}, typ=<{self.typ.width}{'s' if self.typ.signed else 'u'}>)"
 
@@ -305,21 +282,12 @@ class Op2(Expr):
         self.b = b
         self.op = op
 
-    def to_verilog(self) -> str:
-        if self.op != "nand":
-            return f"({self.a.to_verilog()} {self.op} {self.b.to_verilog()})"
-        else:
-            return f"~({self.a.to_verilog()} & {self.b.to_verilog()})"  # nand # experimental feature
-
 
 class Op1(Expr):
     def __init__(self, a: Expr, op: str, typ: HDLType):
         super().__init__(typ)
         self.a = a
         self.op = op
-
-    def to_verilog(self) -> str:
-        return f"({self.op}{self.a.to_verilog()})"
 
 
 class Ternary(Expr):
@@ -330,11 +298,6 @@ class Ternary(Expr):
         # wide enough for either branch's value, signed if either is
         super().__init__(common_type(self.a, self.b))
 
-    def to_verilog(self) -> str:
-        a = fit_width(self.a, self.typ).to_verilog()
-        b = fit_width(self.b, self.typ).to_verilog()
-        return f"({self.sel.to_verilog()} ? {a} : {b})"
-
 
 class Concat(Expr):
     def __init__(self, parts: Sequence[Expr]):
@@ -343,10 +306,6 @@ class Concat(Expr):
             raise ValueError("Concat must include at least one non-zero-width part.")
         w = sum(p.typ.width for p in self.parts)
         super().__init__(HDLType(w, signed=False, is_bool=False))
-
-    def to_verilog(self) -> str:
-        inner = ", ".join(p.to_verilog() for p in reversed(self.parts))
-        return f"{{{inner}}}"
 
 
 class Slice(Expr):
@@ -364,53 +323,12 @@ class Slice(Expr):
         width = stop - start
         super().__init__(HDLType(width, signed=False, is_bool=(width == 1)))
 
-    def to_verilog(self) -> str:
-        # Full-width slice is a no-op — avoids illegal bit-select on 1-bit signals
-        if self.start == 0 and self.msb + 1 == self.a.typ.width:
-            return self.a.to_verilog()
-        # Constant folding: evaluate bit-select at codegen time to avoid
-        # illegal Verilog like 5'd31[4] (bit-select on a constant literal)
-        if isinstance(self.a, Const):
-            extracted = (self.a.value >> self.lsb) & ((1 << self.typ.width) - 1)
-            return Const(extracted, self.typ).to_verilog()
-        if self.typ.width == 1:
-            return f"{self.a.to_verilog()}[{self.lsb}]"
-        return f"{self.a.to_verilog()}[{self.msb}:{self.lsb}]"
-
 
 class Resize(Expr):
     def __init__(self, a: Expr, to_width: int):
         self.a = a
         self.to_width = to_width
         super().__init__(HDLType(to_width, signed=a.typ.signed, is_bool=(to_width == 1)))
-
-    def to_verilog(self) -> str:
-        aw = self.a.typ.width
-        tw = self.to_width
-        if aw == tw:
-            return self.a.to_verilog()
-        
-        # If operand is a constant, re-emit its resized value directly (avoids patterns like (8'sd0)[7]).
-        # Truncation keeps low bits, extension follows the source sign — Python's `&` on negatives does both.
-        if isinstance(self.a, Const):
-            pattern = self.a.value & ((1 << tw) - 1)
-            v = pattern - (1 << tw) if self.typ.signed and (pattern >> (tw - 1)) & 1 else pattern
-            return Const(v, HDLType(tw, signed=self.typ.signed, is_bool=(tw == 1))).to_verilog()
-        
-        if aw > tw:
-            # truncate LSBs kept (common hardware pattern)
-            return f"{self.a.to_verilog()}[{tw-1}:0]"
-        # extend
-        ext_bits = tw - aw
-        if self.a.typ.signed:
-            # Sign-extend: { ext_bits copies of MSB, src }
-            if aw == 1:
-                signbit = self.a.to_verilog()
-            else:
-                signbit = f"{self.a.to_verilog()}[{aw-1}]"
-            return f"{{{{{ext_bits}{{{signbit}}}}}, {self.a.to_verilog()}}}"
-        else:
-            return f"{{{{{ext_bits}{{1'b0}}}}, {self.a.to_verilog()}}}"
 
 
 # -----------------------------

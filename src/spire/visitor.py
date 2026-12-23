@@ -120,7 +120,7 @@ class ExprVisitor(Generic[T]):
         elif isinstance(e, Resize):
             result = self.visit_resize(e)
         else:
-            raise TypeError(f"Unsupported Expr subclass: {type(e)}")
+            result = self.visit_unsupported(e)
 
         self._cache[eid] = (e, result)
         return result
@@ -130,6 +130,9 @@ class ExprVisitor(Generic[T]):
         self._cache.clear()
 
     # -- Override in subclasses ------------------------------------------------
+
+    def visit_unsupported(self, e: Expr) -> T:
+        raise TypeError(f"Unsupported Expr subclass: {type(e)}")
 
     def visit_const(self, e: Const) -> T:
         raise NotImplementedError

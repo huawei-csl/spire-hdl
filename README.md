@@ -57,7 +57,8 @@ See [`README_design_db.md`](docs/README_design_db.md).
 In its simplest form, Spire only needs these core files. This is intentional — the HDL is kept to a minimal, self-contained core, and higher-level features are layered on top:
 
 - **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
-- **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expressions, arithmetic and bitwise operators, and shared-expression caching.
+- **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expression nodes and operator type rules. **[`spire/sharing.py`](src/spire/sharing.py)** manages shared wires during construction.
+- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** renders expressions and emits flat Verilog modules from Spire IR.
 - **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
@@ -142,6 +143,9 @@ print(demo.to_verilog(name="LogicDemo"))
 ```
 
 `to_verilog()` checks that every output has a driver (and every register a next-state assignment) before emitting Verilog (see [`component.py`](src/spire/component.py)).
+
+To inspect a single expression, import `expr_to_verilog` from `spire.backends.verilog` and call
+`expr_to_verilog(expr)` in place of `expr.to_verilog()`. It uses the current signal names and omits declarations.
 
 **Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
