@@ -27,7 +27,7 @@ def simulate_outputs(ir: SpireIR, vectors: list[tuple[dict[str, int], dict[str, 
 
 
 def test_if_elif_else_priority():
-    m = SpireIR("IfElse", with_clock=False, with_reset=False)
+    m = SpireIR("IfElse")
     sel_a = m.input(Bool(), "sel_a")
     sel_b = m.input(Bool(), "sel_b")
     out = m.output(UInt(2), "out")
@@ -52,7 +52,7 @@ def test_if_elif_else_priority():
 
 
 def test_register_conditional_assignment():
-    m = SpireIR("RegIf", with_clock=True, with_reset=False)
+    m = SpireIR("RegIf")
     en = m.input(Bool(), "en")
     value = m.input(UInt(4), "value")
     reg = m.reg(UInt(4), "reg")
@@ -81,7 +81,7 @@ def test_register_conditional_assignment():
 
 
 def test_switch_cases():
-    m = SpireIR("Switch", with_clock=False, with_reset=False)
+    m = SpireIR("Switch")
     sel = m.input(UInt(2), "sel")
     out = m.output(UInt(4), "out")
 
@@ -106,7 +106,7 @@ def test_switch_cases():
 
 
 def test_nested_switch_without_binding():
-    m = SpireIR("NestedSwitch", with_clock=False, with_reset=False)
+    m = SpireIR("NestedSwitch")
     outer_sel = m.input(UInt(2), "outer_sel")
     inner_sel = m.input(UInt(2), "inner_sel")
     out = m.output(UInt(4), "out")
@@ -136,7 +136,7 @@ def test_nested_switch_without_binding():
 
 
 def test_missing_default_driver_falls_back_to_zero():
-    m = SpireIR("MissingDriver", with_clock=False, with_reset=False)
+    m = SpireIR("MissingDriver")
     cond = m.input(Bool(), "cond")
     out = m.output(UInt(2), "out")
 

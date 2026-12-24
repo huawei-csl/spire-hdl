@@ -29,7 +29,7 @@ def _sim_mia(in_types, out_signed):
 
     comp = Mia()
     assert comp.io.y.typ.signed == out_signed
-    return Simulator(comp.to_ir("mia", with_clock=False, with_reset=False)), comp.io.y.typ.width
+    return Simulator(comp.to_ir("mia")), comp.io.y.typ.width
 
 
 def _ranges(t):
@@ -101,7 +101,7 @@ def test_signed_add_chain_replaced_end_to_end():
     reset_shared_cache()
     comp = Chain()
     replace_arithmetic_ops(comp, ArithmeticAutoConfig())
-    sim = Simulator(comp.to_ir("chain", with_clock=False, with_reset=False))
+    sim = Simulator(comp.to_ir("chain"))
     import itertools
     for vals in itertools.product(range(-4, 4), repeat=4):
         sim.set("a", vals[0]).set("b", vals[1]).set("c", vals[2]).set("d", vals[3])

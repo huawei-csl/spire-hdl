@@ -54,8 +54,8 @@ def int_tb_sim():
             ppg_cls=PPGOption.NONE.value,
         )
 
-    with_clk = True
-    ir = mult.to_ir(f"Mul{n_bits}", with_clock=with_clk)
+    ir = mult.to_ir(f"Mul{n_bits}")
+    with_clk = ir.clk is not None
 
 
     # get yosys transistor count

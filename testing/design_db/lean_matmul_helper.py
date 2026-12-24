@@ -223,7 +223,7 @@ def mac_components():
             acc <<= mux(self.io.clear, 0, mux(self.io.en, acc + prod, acc))
             self.io.y <<= acc
 
-    mk = lambda cls: (lambda: cls().to_ir(cls.__name__, with_clock=True, with_reset=True))
+    mk = lambda cls: (lambda: cls().to_ir(cls.__name__))
     return {'golden': mk(Golden), 'swap': mk(Swap), 'split': mk(Split), 'retimed': mk(Retimed)}
 
 

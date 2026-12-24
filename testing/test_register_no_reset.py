@@ -30,7 +30,7 @@ class Hold(Component):
 
 
 def hold():
-    return Hold().to_ir("hold", with_clock=True, with_reset=True)
+    return Hold().to_ir("hold")
 
 
 def test_a_register_without_reset_takes_no_init():
@@ -96,7 +96,7 @@ def test_without_the_flag_nothing_changes():
             cnt = Register(UInt(4), init=1, name="cnt")
             cnt <<= cnt + 1
             self.io.q <<= cnt
-    n = Count().to_ir("count", with_clock=True, with_reset=True)
+    n = Count().to_ir("count")
     assert not has_no_reset(n) and "SPIRE_RANDOM_INIT" not in n.to_verilog()
     assert "def machine : Machine Inputs Outputs State := ⟨init, next, out⟩" in \
         ir_to_lean(n, options=LeanExportOptions(namespace="C"))

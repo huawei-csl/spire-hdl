@@ -46,11 +46,7 @@ class _MlirEmitter(ExprVisitor[str]):
         for s in [*ir._ports, *ir._internals_of(("reg", "mem"))]:   # the only names that reach the output
             if not is_legal_verilog_identifier(s.name):
                 raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it")
-        clocked = ir._clocked_internals()
-        if clocked and not ir.with_clock:
-            raise ValueError(f"Registers/memories present (e.g. '{clocked[0].name}') but the module has "
-                             f"no clock input; emit with with_clock=True")
-        if clocked:
+        if ir.clk is not None:
             self._clock = self._op(f"seq.to_clock %{ir.clk.name}")
         for m in ir._internals_of(("mem",)):
             self._declare_memory(m)
@@ -181,7 +177,7 @@ class _MlirEmitter(ExprVisitor[str]):
             raise ValueError(f"Register '{r.name}' has no next-state assignment.")
         w = r.typ.width
         reset = ""
-        if self.ir.with_reset and not r._no_reset:
+        if not r._no_reset:
             init = r._init.value if r._init is not None else 0
             reset = f" reset async %{self.ir.rst.name}, {self._constant(init, w)}"
         self.lines.append(f"%{r.name} = seq.firreg {self._fit(r._driver, w)} clock {self._clock}{reset} : i{w}")

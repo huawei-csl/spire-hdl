@@ -304,7 +304,7 @@ class FpAdd(Component):
 
 def build_fp_add(name: str, EW: int, FW: int, subnormals: bool = True) -> SpireIR:
     comp = FpAdd(EW, FW, subnormals=subnormals)
-    return comp.to_ir(name, with_clock=False, with_reset=False)
+    return comp.to_ir(name)
 
 
 def build_f16_add(name: str = "F16Add") -> SpireIR:

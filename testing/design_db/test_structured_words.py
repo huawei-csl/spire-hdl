@@ -30,7 +30,7 @@ def _words(ir, n, w=4):
 
 
 def test_array_to_nested_list():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     assert Array(a).to_nested_list() == a
     m = Array([Array(a[:2]), Array(a[2:])])
@@ -40,7 +40,7 @@ def test_array_to_nested_list():
 
 def test_ircomposite_takes_an_array_directly():
     from spire.composite.fixed_point import FixedPoint, FixedPointType
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     m = Array([Array(a[:2]), Array(a[2:])])
     direct, via_list = IRComposite(m), IRComposite(m.to_nested_list())
@@ -51,7 +51,7 @@ def test_ircomposite_takes_an_array_directly():
 
 
 def test_word_leaves_are_typed_as_bitvectors():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     vec = IRComposite(Array(a).to_nested_list())
     assert len(vec) == 4 and vec.typ.width == 16 and _lean_type(vec) == "List (BitVec 4)"
@@ -60,7 +60,7 @@ def test_word_leaves_are_typed_as_bitvectors():
 
 
 def test_indexing_gives_ndslice_with_word_default():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 3)
     vec = IRComposite(a)
     x = vec[1]
@@ -72,7 +72,7 @@ def test_indexing_gives_ndslice_with_word_default():
 
 
 def test_bit_lists_keep_their_lean_form():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = ir.input(UInt(3), "a")
     bits = IRComposite([a[0], a[1], a[2]])
     assert _lean_type(bits) == "List Bool"
@@ -80,7 +80,7 @@ def test_bit_lists_keep_their_lean_form():
 
 
 def test_mixed_leaf_widths_are_refused():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a, b = ir.input(UInt(4), "a"), ir.input(UInt(3), "b")
     with pytest.raises(ValueError, match="different widths"):
         IRComposite([a, b])
@@ -90,7 +90,7 @@ def test_mixed_leaf_widths_are_refused():
 
 def _word_design():
     """Row slices, a matrix element, a column, an out-of-range read and an adder on list elements."""
-    ir = SpireIR("words", with_clock=False, with_reset=False)
+    ir = SpireIR("words")
     a = _words(ir, 4)
     vec = IRComposite(Array(a).to_nested_list())
     mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]).to_nested_list())     # [[a0, a1], [a2, a3]]

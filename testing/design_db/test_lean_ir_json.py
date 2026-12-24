@@ -21,7 +21,7 @@ from test_structured_trace import compress, mul3, translate
 
 def word_fold(kind):
     from spire.expr import fit_width
-    ir = SpireIR("dot", False, False)
+    ir = SpireIR("dot")
     pairs = IRComposite([[ir.input(UInt(8), f"a{i}"), ir.input(UInt(8), f"b{i}")] for i in range(3)])
 
     def step(acc, pair):
@@ -68,6 +68,22 @@ def test_reject_invalid_clock_and_contract_constants():
     payload["clk"] = None
     payload["constants"] = {"WORST_CYCLES": "zero"}
     with pytest.raises(DesignDBError, match="natural number"):
+        decode(json.dumps(payload))
+
+
+@pytest.mark.parametrize("port", ["clk", "rst"])
+def test_reject_missing_inferred_port(port):
+    ir = SpireIR("sequential")
+    y = ir.output(UInt(4), "y")
+    r = ir.reg(UInt(4), "r")
+    r <<= r + 1
+    y <<= r
+    payload = json.loads(encode(ir, {}))
+    index = payload[port]
+    payload[port] = None
+    payload["ports"].remove(index)
+    payload["signals"].remove(index)
+    with pytest.raises(DesignDBError, match="inconsistent clock or reset"):
         decode(json.dumps(payload))
 
 

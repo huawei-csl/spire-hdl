@@ -46,7 +46,7 @@ def expand(ir: SpireIR, *, blackboxes="reject", keep_custom=False, probes=False)
     """
     if blackboxes not in ("reject", "zero", "unknown"):
         raise ValueError("blackboxes must be 'reject', 'zero' or 'unknown'")
-    flat = SpireIR(ir.name, False, False)
+    flat = SpireIR(ir.name)
     flat.variant = getattr(ir, "variant", "impl")
     aliases = [] if probes else None
     active = set()
@@ -109,5 +109,5 @@ def expand(ir: SpireIR, *, blackboxes="reject", keep_custom=False, probes=False)
     visit(ir, "", ())
     if aliases:
         flat._probes = aliases
-    flat.collect_signals(probes=probes)
+    flat._collect_signals(probes=probes)
     return flat

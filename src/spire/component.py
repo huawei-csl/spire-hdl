@@ -147,71 +147,56 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     # convenience helpers -------------------------------------------------------
 
-    def to_verilog(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None, **emit_opts) -> str:
-        """Lower to Spire IR and emit Verilog. Users never touch the IR directly."""
-        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog(**emit_opts)
+    def to_verilog(self, name: Optional[str] = None, **emit_opts) -> str:
+        """Lower to Spire IR and emit Verilog."""
+        return self.to_ir(name).to_verilog(**emit_opts)
 
-    def to_verilog_file(self, filepath: str, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                        with_reset: Optional[bool] = None, **emit_opts) -> None:
-        self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog_file(filepath, **emit_opts)
+    def to_verilog_file(self, filepath: str, name: Optional[str] = None, **emit_opts) -> None:
+        self.to_ir(name).to_verilog_file(filepath, **emit_opts)
 
-    def to_aag(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-               with_reset: Optional[bool] = None) -> List[str]:
+    def to_aag(self, name: Optional[str] = None) -> List[str]:
         """Lower to Spire IR and export AIGER (AAG) lines."""
         from spire.aiger import AigerExporter
-        return AigerExporter(self.to_ir(name, with_clock=with_clock, with_reset=with_reset)).get_aag()
+        return AigerExporter(self.to_ir(name)).get_aag()
 
-    def analyze(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                with_reset: Optional[bool] = None, **opts) -> GraphReport:
-        """Lower to Spire IR and run combinational-cone analysis."""
-        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).analyze(**opts)
+    def analyze(self, name: Optional[str] = None, **opts) -> GraphReport:
+        """Lower to Spire IR and analyze combinational cones."""
+        return self.to_ir(name).analyze(**opts)
 
-    def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-              with_reset: Optional[bool] = None) -> SpireIR:
-        """Infer framework ports for new definitions and preserve them on existing instances unless overridden."""
+    def to_ir(self, name: Optional[str] = None) -> SpireIR:
+        """Lower one definition with the framework ports required by its hardware."""
         if hasattr(self, "_instance"):
             ir = copy(self._instance.target)
             ir.name = name or ir.name
             ir._probes = [(None, pin, formal) for formal, pin in self._instance.bindings()]
             ir._ports = ir._ports.copy()
             ir._signals = ir._signals.copy()
-            if with_clock is not None or with_reset is not None:
-                clock = (ir.with_clock or bool(with_reset)) if with_clock is None else with_clock
-                reset = (ir.with_reset and clock) if with_reset is None else with_reset
-                ir._set_clock_reset(clock, reset)
             return ir
-        # Deterministic default name: the component's class name. Clock/reset are attached after signal
-        # collection, once the auto mode can see the registers.
-        ir = SpireIR(name or self.name, with_clock=False, with_reset=False)
-
+        ir = SpireIR(name or self.name)
         for sig in self.get_ios().signals():
-            # Clock and reset are framework-provided, never IO leaves: added automatically for registered designs,
-            # or requested via with_clock/with_reset.
             if sig.name in ("clk", "rst"):
-                raise ValueError(f"IO leaf '{sig.name}': clock/reset are not declared in a component's IO — "
-                                 f"they are added automatically when the design has registers (or pass "
-                                 f"with_clock=True / with_reset=True to to_ir()/to_verilog())")
-
+                raise ValueError(f"IO leaf '{sig.name}' is reserved for framework clock and reset inputs")
             if sig.kind == "input":
                 ir.add_input(sig)
             elif sig.kind == "output":
                 ir.add_output(sig)
             else:
                 raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
-        ir.collect_signals()
+        custom = isinstance(self, CustomVerilogComponent)
+        if custom:
+            ir._collect_signals()
+            ir._infer_ports(self)
+        else:
+            ir.collect_signals()
         scope = shared_cache().scope
         for s in ir._signals:
             if s._scope is not scope and not ir._is_port(s):
                 raise ValueError(f"{self.name} captured foreign signal '{s.name}', connect through component IO")
-        if isinstance(self, CustomVerilogComponent):
-            with_clock = self.requires_clock or with_clock
-            with_reset = self.requires_reset or bool(with_reset)
+        if custom:
             ir._custom_verilog = self.custom_verilog()
             missing = [p.name for p in ir._ports_of("output") if p._driver is None]
             if missing and not ir.is_blackbox:
                 raise ValueError(f"Partial custom model {ir.name}: missing outputs {missing}")
-        ir._set_clock_reset(with_clock, with_reset)   # None resolves against the collected design
         return ir
 
     def load_ir(self, ir: SpireIR, group=False) -> Self:
@@ -230,7 +215,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             if sig.name in ("clk", "rst"):
                 raise ValueError(
                     f"imported design has a data port named {sig.name!r}, reserved for the framework-injected "
-                    f"clock/reset; rename it in the source (a with_reset export folds its reset into an input)")
+                    f"clock/reset; rename it in the source (an imported reset can appear as a data input)")
             if sig.kind in ('input', 'output'):
                 setattr(self.io, sig.name, sig)
             else:
@@ -265,7 +250,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     def from_verilog_file(self, verilog_path: str, top=None, group=True) -> Self:
         """Import a design from a Verilog file — the counterpart of ``to_verilog_file()``.
 
-        Sequential designs work too: registers arrive as 1-bit AIGER latches on the global clock and start at 0.
+        Sequential designs use the global clock. AIGER latches with unspecified startup have no reset.
         """
         aag_lines = verilog_to_aag_lines_via_yosys(verilog_path, top=top, embed_symbols=True,
                                                    no_startoffset=True)

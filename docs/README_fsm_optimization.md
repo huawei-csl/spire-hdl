@@ -68,7 +68,7 @@ class S(State, encoding=Encoding.BINARY):
     S0 = state(); S1 = state(); S2 = state()
     S3 = state(); S4 = state(); S5 = state(); S6 = state()
 
-m = SpireIR("example", with_clock=True, with_reset=False)
+m = SpireIR("example")
 x   = m.input(Bool(), "x")
 out = m.output(UInt(1), "out")
 reg = m.reg(S.typ, "state_reg", init=S.S0)
@@ -132,7 +132,7 @@ from spire.ir import SpireIR
 class Op(State, encoding=Encoding.BINARY):
     ADD = state(); SUB = state(); AND = state(); OR = state(); XOR = state()
 
-m = SpireIR("alu", with_clock=False, with_reset=False)
+m = SpireIR("alu")
 op = m.input(Op.typ, "op")
 a  = m.input(UInt(8), "a")
 b  = m.input(UInt(8), "b")

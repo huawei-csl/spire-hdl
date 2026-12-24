@@ -53,7 +53,7 @@ class SpireIR:
     # Each entry gives an optional hierarchical name, original handle and local signal.
     _probes: Sequence[tuple[str | None, Signal, Signal]] = ()
 
-    def __init__(self, name: str, with_clock: bool = True, with_reset: bool = True):
+    def __init__(self, name: str):
         if not is_legal_verilog_identifier(name):
             raise ValueError(f"Module name {name!r} is not a legal Verilog identifier")
         self.name = name
@@ -63,52 +63,35 @@ class SpireIR:
         self._custom_verilog: str | None = None
         self.clk: Optional[Signal] = None
         self.rst: Optional[Signal] = None
-        self._set_clock_reset(with_clock, with_reset)   # default clock/reset inputs
 
-    def _set_clock_reset(self, with_clock: Optional[bool], with_reset: Optional[bool]) -> None:
-        """Apply framework port overrides, inferring unspecified ports from the collected design."""
-        if with_clock is None:
-            with_clock = bool(with_reset) or self.needs_clock()
-        if with_reset is None:
-            with_reset = with_clock and (bool(self._clocked_internals())
-                                         or any(i.target.with_reset for i in self._instances))
+    def _clocked_internals(self) -> List[Signal]:
+        return [s for s in self._signals if s.kind == "reg" or (s.kind == "mem" and s.needs_clock())]
 
-        def framework_input(pin: Optional[Signal], enabled: bool, name: str, pos: int) -> Optional[Signal]:
-            if enabled == (pin is not None):
+    def _infer_ports(self, custom=None) -> None:
+        """Derive the interface bottom-up. Memory reset arms use their own data inputs."""
+        state = self._clocked_internals()
+        reset = any(s.kind == "reg" and not s._no_reset for s in state) or any(
+            i.target.rst is not None for i in self._instances)
+        clock = bool(state) or any(i.target.clk is not None for i in self._instances)
+        if custom is not None:
+            clock |= custom.requires_clock
+            reset |= custom.requires_reset
+
+        def port(pin: Optional[Signal], name: str, required: bool, index: int) -> Optional[Signal]:
+            if required == (pin is not None):
                 return pin
-            if not enabled:
-                if self._custom_verilog is not None:
-                    option = "clock" if name == "clk" else "reset"
-                    raise ValueError(f"{self.name} requires {option}, emit with with_{option}=True")
+            if not required:
                 self._ports = [p for p in self._ports if p is not pin]
                 self._signals = [s for s in self._signals if s is not pin]
                 return None
             self._check_port_name(name)
-            s = Signal(typ=Bool(), kind="input", name=name)
-            self._signals.insert(pos, s)
-            self._ports.insert(pos, s)
-            return s
+            pin = Signal(typ=Bool(), kind="input", name=name)
+            self._ports.insert(index, pin)
+            self._signals.insert(index, pin)
+            return pin
 
-        self.clk = framework_input(self.clk, with_clock, "clk", 0)
-        self.rst = framework_input(self.rst, with_reset, "rst", int(with_clock))
-
-    @property
-    def with_clock(self) -> bool:
-        return self.clk is not None
-
-    @property
-    def with_reset(self) -> bool:
-        return self.rst is not None
-
-    def _clocked_internals(self) -> List[Signal]:
-        """Internals needing the global clock: every register, plus memories with a write port or reset arm
-        (async ROMs are clockless). Single definition shared by the emitter guard and the auto clock/reset."""
-        return [*self._internals_of(("reg",)), *[m for m in self._internals_of(("mem",)) if m.needs_clock()]]
-
-    def needs_clock(self) -> bool:
-        """Whether this definition or a reachable child needs the global clock."""
-        return ((self._custom_verilog is not None and self.with_clock) or bool(self._clocked_internals())
-                or any(i.target.with_clock for i in self._instances))
+        self.clk = port(self.clk, "clk", clock or reset, 0)
+        self.rst = port(self.rst, "rst", reset, 1)
 
     def data_ports(self, kind: str):
         return [p for p in self._ports if p.kind == kind and p is not self.clk and p is not self.rst]
@@ -189,10 +172,9 @@ class SpireIR:
         self._signals.append(s)
         return s
 
-    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None) -> Signal:
+    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None, *, reset: bool = True) -> Signal:
         s = Signal(typ=typ, kind="reg", name=name)
-        if init is not None:
-            s.set_init(init)
+        s._set_reset(init, reset)
         self._signals.append(s)
         return s
 
@@ -225,7 +207,13 @@ class SpireIR:
         return spec
 
     def collect_signals(self, *, probes=False) -> None:
-        """Rebuild from output drivers. Probeable copies also retain observable child state."""
+        """Collect reachable hardware and infer its clock and reset. Custom bodies keep their declared interface."""
+        self._collect_signals(probes=probes)
+        if self._custom_verilog is None:
+            self._infer_ports()
+
+    def _collect_signals(self, *, probes=False) -> None:
+        """Rebuild from output drivers while preserving the interface during lowering."""
         self._signals = list(self._ports)
         self._instances = []
         seeds = self._ports_of("output")
@@ -235,7 +223,7 @@ class SpireIR:
         if not self._instances:
             return
         from spire.hierarchy import expand, instance_order
-        names = {s.name for s in self._signals}
+        names = {s.name for s in self._signals} | {"clk", "rst"}
         reserved = {i.name for i in self._instances if i.name}
         for index, inst in enumerate(self._instances):
             if not inst.name:
@@ -439,7 +427,7 @@ class _SignalCollector(ExprVisitor[None]):
         existing = self.name_to_sig.get(base)
         if existing is sig:
             return
-        if existing is None:
+        if existing is None and base not in ("clk", "rst"):
             self.name_to_sig[base] = sig
             return
         # Collision: suffix until free (next-index memo keeps this O(1) amortized).

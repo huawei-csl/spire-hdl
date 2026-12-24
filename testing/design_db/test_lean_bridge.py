@@ -223,7 +223,7 @@ def test_structured_leaves_may_reach_shared_nodes(tmp_path):
         x, c0 = head(c0), tail(c0); y, c0 = head(c0), tail(c0); z, c0 = head(c0), tail(c0)
         return cons(cons(x ^ y ^ z, c0), cons(cons((x & y) | (z & (x ^ y)), head(rest)), tail(rest)))
 
-    ir = SpireIR('shared_leaves', with_clock=False, with_reset=False)
+    ir = SpireIR('shared_leaves')
     a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     t, u = a ^ b, a & b                                   # used by the leaves and twice by eval: `let`-bound there
     cols = [[t[i] & u[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
@@ -378,7 +378,7 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
             acc <<= fit_width(acc + product(x, self.io.b), UInt(7))              # leaves: a register and an input
             self.io.y <<= fit_width(product(acc[0:3], x) + self.io.a, UInt(7))   # leaves: two registers
 
-    ir = SeqFold().to_ir('seq_fold', with_clock=True, with_reset=True)
+    ir = SeqFold().to_ir('seq_fold')
     ports = ir_ports(ir)
     text = ir_to_lean(ir, options=LeanExportOptions(namespace='SeqFold', ports=ports))
     folds = re.findall(r'^def (fold\d+) \(s : State\) \(i : Inputs\)', text, re.M)
@@ -434,7 +434,7 @@ def level(acc, s):
 
 
 def build():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a, b, c = ir.input(UInt(4), "a"), ir.input(UInt(4), "b"), ir.input(UInt(4), "c")
     for o in range(2):
         heap = Fold(step, IRComposite([[a[k], b[k], c[k]] for k in range(4)] + [[]]), [0, 1, 2, 3])
@@ -479,7 +479,7 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     def step(acc, k):
         return cons(comb(head(drop(k // 4, acc)), head(drop(k % 4, acc))), acc)
 
-    ir = SpireIR('two_index', with_clock=False, with_reset=False)
+    ir = SpireIR('two_index')
     a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     gp = IRComposite([[a[i] & b[i], a[i] ^ b[i]] for i in range(3)])
     G = Fold(step, gp, [1 * 4 + 0, 3 * 4 + 0])        # [n10, p0, p1, p2] then [n210, n10, p0, p1, p2]

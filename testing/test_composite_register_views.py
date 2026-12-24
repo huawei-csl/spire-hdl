@@ -88,7 +88,7 @@ def test_one_stage_by_hand_simulates():
             b = pipr.value  # bind once; every read builds a new view
             self.io.y <<= cat(b.data, b.valid)
 
-    m = Dut().to_ir("byhand", with_clock=True)
+    m = Dut().to_ir("byhand")
     text = m.to_verilog()
     assert "reg [8:0] a_reg;" in text
     assert "wire  a_reg_valid;" in text and "wire [7:0] a_reg_data;" in text

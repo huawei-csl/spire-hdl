@@ -184,7 +184,7 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
                 return it
         raise ValueError("unknown or malformed node")
 
-    ir = SpireIR(data["name"], False, False)
+    ir = SpireIR(data["name"])
     # The graph already contains its shared wires. Only iteration unrolling needs fresh ones.
     with expression_scope(module=True), flat_emit():
         ir._ports = list(map(get, data["ports"]))
@@ -222,6 +222,12 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
             pin._source_instance = inst
         inst.validate()
         ir._instances.append(inst)
+    instances, clk, rst = ir._instances, ir.clk, ir.rst
+    ir.collect_signals()
+    if instances != ir._instances:
+        raise ValueError("unreachable or unordered instance")
+    if ir.clk is not clk or ir.rst is not rst:
+        raise ValueError("inconsistent clock or reset port")
     constants = data["constants"]
     if any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in constants):
         raise ValueError("invalid constant name")
@@ -244,12 +250,6 @@ def decode(text: str) -> tuple[SpireIR, dict]:
             if index not in bodies:
                 active.add(index)
                 ir, constants = _decode(data["definitions"][index], resolve)
-                expected = ir._instances
-                ir.collect_signals()
-                if expected != ir._instances:
-                    raise ValueError("unreachable or unordered instance")
-                if ir.needs_clock() and not ir.with_clock:
-                    raise ValueError("missing clock")
                 for s in ir._signals:
                     if s.kind == "input":
                         if not ir.is_global_io(s):

@@ -50,7 +50,7 @@ def _ram(depth=16, width=9, *, registered_read=False, with_reset_arm=True, init=
             self.io.dout <<= mem.io.read_data
 
     reset_shared_cache()
-    return Top().to_ir(name="mem_top", with_clock=True, with_reset=True)
+    return Top().to_ir(name="mem_top")
 
 
 def test_write_then_read_back():
@@ -117,7 +117,7 @@ def test_one_write_two_read_ports():
             self.io.d1 <<= ram.io.r1_data
 
     reset_shared_cache()
-    m = Top().to_ir(name="sdp_top", with_clock=True, with_reset=True)
+    m = Top().to_ir(name="sdp_top")
     assert "reg [7:0] sdp[0:3];" in m.to_verilog()    # single shared array, two read assigns
     sim = Simulator(m)
     sim.deassert_reset()

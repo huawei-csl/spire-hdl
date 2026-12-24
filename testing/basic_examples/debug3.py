@@ -30,7 +30,7 @@ def build_pick_diag(W: int):
       pick_robust_{idx,i1,i2}: robust pick_from_vec
     """
     IW = max(1, ceil(log2(W + 2)))
-    m = SpireIR(f"PickDiag_W{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"PickDiag_W{W}")
 
     vec = m.input(UInt(W), "vec")
     idx = m.input(UInt(IW), "idx")

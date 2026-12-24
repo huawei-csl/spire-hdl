@@ -259,8 +259,9 @@ sim.get_mem("ram")     # → [0, 0, 0, 0xAB, …]   (length == depth, unsigned b
 - **Reset wins over write.** If a `MemoryPrimitive` reset arm and a write fire in the same
   cycle, the broadcast clear takes priority (`if (reset) … else if (we) …`).
 - **Register-bank fallback.** `MemoryPrimitive_via_reg` / `FIFOPrimitive_via_reg` are
-  comparison variants whose sim model is an explicit register file (O(depth)) — kept for
-  debug. Constructor-compatible with the primary primitives (unsupported features raise
+  comparison variants with an explicit register file for simulation (O(depth)). The memory variant
+  uses unreset registers for uninitialized words. With `init=` it uses the primary memory model so
+  power-on contents survive a framework reset. Both accept the primary constructor arguments (unsupported features raise
   NotImplementedError). The memory variant emits the same array idiom; the FIFO variant's
   Verilog is behaviourally equivalent but NOT identical (its write sits in the reset block,
   which flattens the array to flip-flops — no BRAM inference).

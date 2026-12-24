@@ -54,7 +54,7 @@ def _build_fifo16(*, registered_read: bool = False, with_reset_arm: bool = True,
             self.io.dout     <<= mem.io.read_data
 
     reset_shared_cache()
-    return TopRam().to_ir(name="fifo16", with_clock=True, with_reset=True)
+    return TopRam().to_ir(name="fifo16")
 
 
 def _build_rom8(init):
@@ -85,7 +85,7 @@ def _build_rom8(init):
             self.io.dout <<= rom.io.read_data
 
     reset_shared_cache()
-    return TopRom().to_ir(name="rom8", with_clock=True, with_reset=True)
+    return TopRom().to_ir(name="rom8")
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +239,7 @@ def test_sim_composite_elem_type():
             self.io.dout_valid <<= out_bus.valid
 
     reset_shared_cache()
-    m = TopAgg().to_ir(name="aggmem", with_clock=True, with_reset=True)
+    m = TopAgg().to_ir(name="aggmem")
     # Sanity: width is what we expect.
     assert bus_width == 9
     # Storage array width matches the packed composite.

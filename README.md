@@ -149,7 +149,9 @@ To inspect a single expression, import `expr_to_verilog` from `spire.backends.ve
 
 **Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
-**Registers** are created with `Register`, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
+**Registers** use `init=` for the asynchronous reset value (zero by default) and `<<=` for the next state.
+Spire infers the clock and reset inputs from the hardware. Use `Register(UInt(8), reset=False)` for
+a clocked register with unspecified startup and no reset input of its own. It cannot take `init=`.
 
 ```python
 from spire import Component, IORecord, Output, Register, UInt
@@ -164,7 +166,7 @@ class Counter(Component):
         cnt <<= cnt + 1                   # next-state = cnt + 1
         self.io.q <<= cnt
 
-print(Counter().to_verilog(name="Counter", with_clock=True, with_reset=True))
+print(Counter().to_verilog(name="Counter"))
 ```
 
 ### 2. Simulate the design
@@ -221,8 +223,8 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 - **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code
   generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the top module's ports, local
   logic and reachable child instances. Each instance binds local wires to a child definition. You can also construct
-  one directly with `from spire import SpireIR`. The read-only properties `ir.with_clock` and `ir.with_reset`
-  report whether `ir.clk` and `ir.rst` are present. Choose these ports when constructing the IR or calling `to_ir()`.
+  one directly with `from spire import SpireIR`. After wiring a direct IR, call `ir.collect_signals()` to
+  refresh its interface. Inspect `ir.clk is not None` and `ir.rst is not None` to see which ports it needs.
 - `Component.from_ir(ir)` wraps a finished design with fresh pins. Each wrapper has independent connections to the same
   definition. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields.
   For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.

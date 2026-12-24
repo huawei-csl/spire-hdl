@@ -46,7 +46,7 @@ def build_pick_probe(W: int):
       robust_idx, robust_idxm1, robust_idxm2
     """
     IW = max(1, ceil(log2(W + 2)))  # enough to represent 0..W+1 safely
-    m = SpireIR(f"PickProbe_W{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"PickProbe_W{W}")
 
     vec = m.input(UInt(W), "vec")
     idx = m.input(UInt(IW), "idx")

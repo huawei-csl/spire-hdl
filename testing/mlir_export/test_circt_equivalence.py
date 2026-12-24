@@ -116,11 +116,11 @@ def _expose(make):
     return _Dut(wire, **ports).to_ir("dut")
 
 
-@pytest.mark.parametrize("with_reset", [True, False])
-def test_registers(with_reset, tmp_path):
+@pytest.mark.parametrize("resettable", [True, False])
+def test_registers(resettable, tmp_path):
     def wire(io):
-        count = Register(UInt(4), init=9)
-        level = Register(SInt(5), init=-3)
+        count = Register(UInt(4), init=9 if resettable else None, reset=resettable)
+        level = Register(SInt(5), init=-3 if resettable else None, reset=resettable)
         plain = Register(UInt(4), reset=False)
         count <<= count + 1
         level <<= mux(io.en, io.d, level)
@@ -132,7 +132,7 @@ def test_registers(with_reset, tmp_path):
     reset_shared_cache()
     dut = _Dut(wire, en=Input(Bool()), d=Input(SInt(3)), count=Output(UInt(4)), level=Output(SInt(8)),
                plain=Output(UInt(4)))
-    check_equivalent(dut.to_ir("dut", with_clock=True, with_reset=with_reset), tmp_path, steps=6)
+    check_equivalent(dut.to_ir("dut"), tmp_path, steps=6)
 
 
 INIT = [0x11, 0xA2, 0x33, 0xC4, 0x55]

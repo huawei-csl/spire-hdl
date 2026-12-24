@@ -23,7 +23,7 @@ def compress(r):
 
 def mul3(step, sched=(2, 3)):
     """A 3×3 compressor-tree multiplier whose fold applies `step` along `sched`."""
-    ir = SpireIR("mul3", with_clock=False, with_reset=False)
+    ir = SpireIR("mul3")
     a, b = ir.input(UInt(3), "a"), ir.input(UInt(3), "b")
     cols = [[a[i] & b[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
     heap = Fold(step, IRComposite(cols), list(sched))

@@ -13,4 +13,4 @@ class Mac32(Component):
         self.io.acc_out <<= acc
 
 
-print(Mac32().to_verilog(name="Mac32", with_clock=True, with_reset=True))
+print(Mac32().to_verilog(name="Mac32"))

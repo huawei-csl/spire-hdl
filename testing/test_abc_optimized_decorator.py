@@ -30,7 +30,7 @@ def wrap_in_module(
     input_specs: Dict[str, HDLType],
     build_fn: Callable[..., Union[Expr, Tuple[Expr, ...]]],
 ) -> SpireIR:
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     inputs: Dict[str, Signal] = {}
     for pname, typ in input_specs.items():
         inputs[pname] = m.input(typ, pname)

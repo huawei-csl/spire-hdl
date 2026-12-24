@@ -50,7 +50,7 @@ def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
             self.io.count <<= fifo.io.count
 
     reset_shared_cache()
-    return TopFifo().to_ir(name="fifotop", with_clock=True, with_reset=True)
+    return TopFifo().to_ir(name="fifotop")
 
 
 # ---------------------------------------------------------------------------
@@ -241,7 +241,7 @@ def test_sim_composite_elem_type_fifo():
             self.io.dout_valid <<= out_bus.valid
 
     reset_shared_cache()
-    m = TopAggFifo().to_ir(name="aggfifo", with_clock=True, with_reset=True)
+    m = TopAggFifo().to_ir(name="aggfifo")
     # Sanity: storage width matches the packed composite.
     v = m.to_verilog()
     assert "reg [8:0] bfifo__mem[0:3];" in v

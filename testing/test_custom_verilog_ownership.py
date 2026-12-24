@@ -134,7 +134,7 @@ def test_custom_block_keeps_ports_outside_the_consumed_output_cone():
             io = self.io
             return f"assign {io.y.name} = {io.a.name};\nassign {io.other.name} = {io.b.name};"
 
-    top = SpireIR("top", with_clock=False, with_reset=False)
+    top = SpireIR("top")
     x = top.input(UInt(4), "x")
     result = top.output(UInt(4), "result")
     pair = Pair()

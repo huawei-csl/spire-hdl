@@ -196,11 +196,6 @@ class Simulator(SimulatorBase):
         # Memory.init_sim_state (zeros, or `init=…` if given).
         self._mem_state: dict[int, list[int]] = {id(m): m.init_sim_state() for m in self.mems}
 
-        if self.m.with_reset:
-            self._in[_sid(self.m.rst)] = 0
-        if self.m.with_clock:
-            self._in[_sid(self.m.clk)] = 0
-
     # -----------------------------
     # Public API
     # -----------------------------
@@ -236,7 +231,7 @@ class Simulator(SimulatorBase):
 
     def step(self, n: int = 1):
         for _ in range(n):
-            if self.m.with_clock:
+            if self.m.clk is not None:
                 self._in[_sid(self.m.clk)] = 0
             next_vals = self._compute_next_state()
             next_mem_vals = [(m, m.compute_next_state(self)) for m in self.mems]  # against pre-edge state
@@ -244,7 +239,7 @@ class Simulator(SimulatorBase):
                 self._reg[sid] = v
             for m, nxt in next_mem_vals:
                 m.commit_next_state(self, nxt)
-            if self.m.with_clock:
+            if self.m.clk is not None:
                 self._in[_sid(self.m.clk)] = 1
                 self._in[_sid(self.m.clk)] = 0
             self._time_steps += 1
@@ -254,7 +249,7 @@ class Simulator(SimulatorBase):
         return self
 
     def reset(self, asserted: bool = True):
-        if not self.m.with_reset:
+        if self.m.rst is None:
             return self
         self._in[_sid(self.m.rst)] = 1 if asserted else 0
         if asserted:
@@ -272,11 +267,7 @@ class Simulator(SimulatorBase):
         return self
 
     def deassert_reset(self):
-        if self.m.with_reset:
-            self._in[_sid(self.m.rst)] = 0
-            self._invalidate()
-            self._capture_watches()
-        return self
+        return self.reset(False)
 
     # Peek, for raw outputs and inputs
     def peek_outputs(self) -> dict[str, int]:
@@ -326,7 +317,7 @@ class Simulator(SimulatorBase):
         here — it evaluates like any other reg, sampling pre-edge memory before ``step`` runs.
         """
         res: dict[int, int] = {}
-        rst_high = self.m.with_reset and self._in.get(_sid(self.m.rst), 0) != 0
+        rst_high = self.m.rst is not None and self._in.get(_sid(self.m.rst), 0) != 0
         for r in self.regs:
             if rst_high and not r._no_reset:
                 if r._init is not None:
@@ -421,7 +412,7 @@ class Simulator(SimulatorBase):
         reg = self._resolve(reg_name)
         if reg.kind != "reg":
             raise KeyError(f"{reg_name} is not a register.")
-        if self.m.with_reset and self._in.get(_sid(self.m.rst), 0) and not reg._no_reset:
+        if self.m.rst is not None and self._in.get(_sid(self.m.rst), 0) and not reg._no_reset:
             # While reset is asserted, the next state is the init value, not the driver.
             init_bits = _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
             return self._bits_to_int(init_bits)

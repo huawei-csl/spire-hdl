@@ -34,7 +34,7 @@ def _translate(ir, **kw) -> str:
 
 
 def test_off_by_default_and_on_adds_only_the_two_definitions():
-    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    ir = Regs().to_ir("regs")
     plain, addressed = _translate(ir), _translate(ir, state_addressing=True)
     assert plain == _translate(ir, state_addressing=False)
     assert "stateBits" not in plain and "def flipBit" not in plain
@@ -67,7 +67,7 @@ from spire.design_db.lean.structured import IRComposite
 
 
 def build():
-    ir = SpireIR("t", with_clock=True, with_reset=True)
+    ir = SpireIR("t")
     a = ir.input(UInt(4), "a")
     r = Register(UInt(4), init=0, name="r")
     r <<= IRComposite([a[k] ^ r[k] for k in range(4)])
@@ -84,7 +84,7 @@ def build():
 @pytest.mark.lean
 def test_flipbit_inverts_exactly_the_addressed_bit(tmp_path):
     """`flipBit s k` on random states against a Python model of the layout (declaration order, LSB first)."""
-    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    ir = Regs().to_ir("regs")
     names = [r.name for r in registers(ir)]
     assert names == [f"r{k}" for k in range(len(WIDTHS))]
     ports = ir_ports(ir)

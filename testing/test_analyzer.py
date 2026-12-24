@@ -11,7 +11,7 @@ class _Increment(Component):
 
 
 def test_analysis_follows_child_inputs_but_stops_at_own_inputs():
-    top = SpireIR("top", with_clock=False, with_reset=False)
+    top = SpireIR("top")
     x = top.input(UInt(4), "x")
     result = top.output(UInt(4), "result")
     first, second = _Increment(), _Increment()

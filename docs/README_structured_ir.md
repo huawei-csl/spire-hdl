@@ -42,7 +42,7 @@ from spire.design_db.lean.structured import IRComposite
 from spire.expr import UInt
 from spire.ir import SpireIR
 
-net = SpireIR("words", with_clock=False, with_reset=False)
+net = SpireIR("words")
 a = [net.input(UInt(4), f"a{k}") for k in range(4)]
 vec = IRComposite(Array(a))                                   # List (BitVec 4)
 mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]))         # List (List (BitVec 4)): [[a0, a1], [a2, a3]]
@@ -67,7 +67,7 @@ from spire.design_db.lean.structured import Fold, IRComposite, append, cons, dro
 from spire.expr import UInt
 from spire.ir import SpireIR
 
-net = SpireIR("add5", with_clock=False, with_reset=False)
+net = SpireIR("add5")
 x, y = net.input(UInt(5), "x"), net.input(UInt(5), "y")
 s = net.output(UInt(5), "s")
 

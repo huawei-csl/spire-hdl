@@ -98,7 +98,7 @@ def test_nested_reuse_reachability_and_regeneration():
     ir = top.to_ir()
     assert Inc.builds == 2  # one live width and one trial width
     assert len(list(ir.definitions())) == 3
-    assert not ir.with_clock
+    assert ir.clk is None
     assert ir.analyze().op_nodes == 5
     assert ir.analyze().output_depth == {"y": 2, "z": 3}
     assert Simulator(ir).set("a", 1).set("b", 3).eval().peek_outputs() == {"y": 3, "z": 6}
@@ -135,7 +135,7 @@ class Acc(Inc):
 def test_child_only_clock_state_and_probes():
     top = Pair(Acc)
     ir = top.to_ir()
-    assert ir.with_clock and ir.with_reset
+    assert ir.clk is not None and ir.rst is not None
     assert detect_class(ir) == "sequential"
     sim = Simulator(ir).set("a", 2).set("b", 5)
     sim.step()
@@ -144,9 +144,52 @@ def test_child_only_clock_state_and_probes():
     with pytest.raises(ValueError, match="Ambiguous"):
         sim.peek(top.hi.total)
     assert len(sim.regs) == 2
-    assert "rst" not in top.to_verilog(with_reset=False)
     assert AigerExporter(ir).get_aag() == AigerExporter(ir.flatten()).get_aag()
     assert "hw.module" in ir.to_mlir()
+
+
+def test_wrapped_children_keep_independent_reset_semantics():
+    class Unreset(Inc):
+        def elaborate(self):
+            r = Register(UInt(self.width), reset=False)
+            r <<= self.io.x
+            self.io.y <<= r
+
+    class Wrapped(Inc):
+        def elaborate(self):
+            stage = Component.from_ir(Unreset().to_ir())
+            stage.io.x <<= self.io.x
+            self.io.y <<= stage.io.y
+
+    class Mixed(Pair):
+        def elaborate(self):
+            lo, hi = self.make(), Acc()
+            lo.io.x <<= self.io.a
+            hi.io.x <<= self.io.b
+            self.io.y <<= lo.io.y
+            self.io.z <<= hi.io.y
+
+    mixed = Mixed(Wrapped).to_ir()
+    both = Mixed(Acc).to_ir()
+    lo, hi = mixed._instances
+    assert lo.target.clk is not None and lo.target.rst is None
+    assert hi.target.clk is not None and hi.target.rst is not None
+    assert mixed.to_verilog().count(".rst(rst)") == 1
+    assert mixed.to_verilog().count(".clk(clk)") == 3
+    for ir in (mixed, mixed.flatten(), ir_json.decode(ir_json.encode(mixed, {}))[0]):
+        sim = Simulator(ir).set("a", 9).set("b", 2).step()
+        assert sim.peek_outputs() == {"y": 9, "z": 3}
+        sim.reset()
+        assert sim.peek_outputs() == {"y": 9, "z": 1}
+        sim.set("a", 7).step()
+        assert sim.peek_outputs() == {"y": 7, "z": 1}
+        assert ir.to_mlir().count("reset async") == 1
+        for inline in (False, True):
+            rtl = ir.to_verilog(inline=inline)
+            assert rtl.count("always @(posedge clk)") == rtl.count("or posedge rst") == 1
+            assert "def machineFrom" in ir_to_lean(ir, options=LeanExportOptions("Mixed", inline=inline))
+    assert golden_and_key(mixed)[2] == golden_and_key(mixed.flatten())[2] != golden_and_key(both)[2]
+    assert "def machineFrom" not in ir_to_lean(both, options=LeanExportOptions("Both"))
 
 
 def test_flattening_keeps_probes_without_rewiring_the_parent():
@@ -203,7 +246,7 @@ def test_variant_scope_and_failed_construction_restore():
 
 def test_import_twice_and_preserve_unbound_formals():
     ir = Inc().to_ir()
-    top = SpireIR("top", False, False)
+    top = SpireIR("top")
     for k in range(2):
         u = Component.from_ir(ir)
         u.io.x <<= k
@@ -554,8 +597,6 @@ def test_custom_body_excludes_model_only_children_and_checks_required_pins():
     assert text.count("module ") == 2 and "module Inc " not in text
     assert text.count(".clk(clk)") == 2
     assert "rst" not in text
-    with pytest.raises(ValueError, match="clock"):
-        top.to_verilog(with_clock=False)
 
 
 def test_direct_ir_drops_disconnected_logic_on_each_collection():
@@ -573,7 +614,7 @@ def test_direct_ir_drops_disconnected_logic_on_each_collection():
     y <<= 0
     ir.collect_signals()
     assert ir._signals == ir._ports
-    assert not ir.needs_clock() and not Simulator(ir).regs
+    assert ir.clk is None and ir.rst is None and not Simulator(ir).regs
     assert "posedge" not in ir.to_verilog()
     assert "roots" not in json.loads(ir_json.encode(ir, {}))
 
@@ -581,16 +622,12 @@ def test_direct_ir_drops_disconnected_logic_on_each_collection():
 def test_custom_required_ports_survive_standalone_and_nested_emission():
     from spire.primitives import FIFOPrimitive, RamPrimitive, RomPrimitive
 
-    ram = RamPrimitive(UInt(4), 4)
-    assert ram.to_ir().with_clock and not ram.to_ir().with_reset
-    with pytest.raises(ValueError, match="with_clock=True"):
-        ram.to_verilog(with_clock=False)
-    rom = RomPrimitive(UInt(4), 4, [0, 1, 2, 3])
-    assert not rom.to_ir().with_clock and not rom.to_ir().with_reset
-    fifo = FIFOPrimitive(UInt(4), 4)
-    assert fifo.to_ir().with_clock and fifo.to_ir().with_reset
-    with pytest.raises(ValueError, match="with_reset=True"):
-        fifo.to_verilog(with_reset=False)
+    ram = RamPrimitive(UInt(4), 4).to_ir()
+    assert ram.clk is not None and ram.rst is None
+    rom = RomPrimitive(UInt(4), 4, [0, 1, 2, 3]).to_ir()
+    assert rom.clk is None and rom.rst is None
+    fifo = FIFOPrimitive(UInt(4), 4).to_ir()
+    assert fifo.clk is not None and fifo.rst is not None
 
     class Opaque(Inc, CustomVerilogComponent):
         requires_reset = True
@@ -601,9 +638,7 @@ def test_custom_required_ports_survive_standalone_and_nested_emission():
         def custom_verilog(self):
             return "assign y = rst ? 0 : x;"
 
-    assert Opaque().to_ir().needs_clock()
+    assert Opaque().to_ir().clk is not None
     top = Pair(Opaque)
     for inline in (False, True):
-        with pytest.raises(ValueError, match="with_reset=True"):
-            top.to_verilog(with_reset=False, inline=inline)
         assert top.to_verilog(inline=inline).count(".rst(rst)") == 2

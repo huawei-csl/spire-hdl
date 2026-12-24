@@ -119,8 +119,6 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         with expression_scope():
             module = body if body is expanded else local_copy(body)
             module.name = symbol
-            if not ir.with_reset and module.rst is not None:
-                module._set_clock_reset(module.with_clock, False)
             lines.append("")
             lines.extend(_emit_module(module, symbols, collect_signals, simplify, cse, balance_mux_trees,
                                       balance_mux_min_n, selection_emission, selection_cfg))
@@ -129,9 +127,6 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
 
 def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees, balance_mux_min_n,
                  selection_emission, selection_cfg):
-    if ir.needs_clock() and not ir.with_clock:
-        raise ValueError(f"Registers/memories present in {ir.name} but module has no clock input"
-                         "; emit with with_clock=True")
     if collect_signals and ir._custom_verilog is None:
         # Post-construction peephole simplification (opt_expr / opt_muxtree analogue): constant folding, boolean
         # identities, trivial-mux collapse, and mux-tree guard substitution. Runs before CSE so that any newly-
@@ -141,7 +136,7 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
         if simplify:
             from spire.passes.simplify import apply_simplify
             if apply_simplify(ir):
-                ir.collect_signals()
+                ir._collect_signals()
         # Optional mux-tree balance pass: detect linear cascades of the form
         #   mux(sel == Const(0), v_0, mux(sel == Const(1), v_1, ... mux(sel == Const(N-1), v_{N-1}, default)))
         # with full power-of-2 coverage and N >= balance_mux_min_n, and rewrite as a balanced binary mux tree
@@ -150,7 +145,7 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
         if balance_mux_trees:
             from spire.passes.simplify import apply_mux_tree_balance
             if apply_mux_tree_balance(ir, min_n=balance_mux_min_n):
-                ir.collect_signals()
+                ir._collect_signals()
         # Selection-emission auto-detection (opt-in): rewrite mux cascades
         # above the config thresholds into their best legal log-depth form.
         # Scope-level requests (`with selection_topology(...)` / decorator) are
@@ -162,18 +157,18 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
             _sel_cfg = selection_cfg or SelectionEmissionConfig(
                 enabled=bool(selection_emission))
             if apply_selection_emission(ir, _sel_cfg):
-                ir.collect_signals()
+                ir._collect_signals()
         # Post-construction structural CSE (Common Subexpression Elimination): collapse any
         # duplicate subtrees. Then re-collect so the freshly-created shared wires land in ir._signals for emission.
         if cse:
             from spire.passes.cse import apply_structural_cse
             if apply_structural_cse(ir):
-                ir.collect_signals()
+                ir._collect_signals()
         # Width isolation (always on, last — the passes above want the original nesting): wire every remaining
         # inline compound operand so IEEE context re-sizing cannot diverge from node-width semantics.
         from spire.passes.width_isolation import apply_width_isolation
         if apply_width_isolation(ir):
-            ir.collect_signals()
+            ir._collect_signals()
 
     lines: List[str] = []
     # Ports list
@@ -217,9 +212,9 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
 
     for inst in ir._instances:
         connections = []
-        if inst.target.with_clock:
+        if inst.target.clk is not None:
             connections.append(".clk(clk)")
-        if inst.target.with_reset and ir.with_reset:
+        if inst.target.rst is not None:
             connections.append(".rst(rst)")
         connections.extend(f".{p.name}({s.name})" for p, s in inst.bindings())
         lines.append(f"  {symbols[inst.target]} {inst.name} ({', '.join(connections)});")
@@ -235,11 +230,8 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
     # block, and in simulation with SPIRE_RANDOM_INIT defined a random start value.
     lines.append("// Sequential logic")
     if regs:
-        if ir.clk is None:
-            raise ValueError(f"module '{ir.name}' contains registers but was built with "
-                             f"with_clock=False; registers need the global clock")
-        reset_regs = [r for r in regs if ir.with_reset and not r._no_reset]
-        plain_regs = [r for r in regs if not ir.with_reset or r._no_reset]
+        reset_regs = [r for r in regs if not r._no_reset]
+        plain_regs = [r for r in regs if r._no_reset]
         if reset_regs:
             lines.append(f"  always @(posedge {ir.clk.name} or posedge {ir.rst.name}) begin")
             lines.append(f"    if ({ir.rst.name}) begin")
@@ -256,11 +248,9 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
             for r in plain_regs:
                 lines.append(f"    {r.name} <= {render(fit_width(r._driver, r.typ))};")
             lines.append("  end")
-        random_start = [r for r in regs if r._no_reset]
-        if random_start:
             lines += ["`ifdef SPIRE_RANDOM_INIT", "  // verilator lint_off WIDTHTRUNC", "  initial begin"]
             lines += [f"    {r.name} = {{{', '.join(['$urandom'] * ((r.typ.width + 31) // 32))}}};"
-                      for r in random_start]
+                      for r in plain_regs]
             lines += ["  end", "  // verilator lint_on WIDTHTRUNC", "`endif"]
 
     lines.append("endmodule")

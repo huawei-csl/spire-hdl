@@ -26,7 +26,7 @@ class Shared(Component):
         self.io.y <<= regs[0]
 
 
-ir = Shared().to_ir("shared", with_clock=True, with_reset=True)
+ir = Shared().to_ir("shared")
 print(ir_to_lean(ir, options=LeanExportOptions(namespace="C", ports=ir_ports(ir))), end="")
 '''
 

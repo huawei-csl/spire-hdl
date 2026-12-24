@@ -47,7 +47,7 @@ class CustomAdder(CustomVerilogComponent):
 def test_top_level_emits_custom_block_and_skips_sim_only_wires():
     reset_shared_cache()
     comp = CustomAdder()
-    m = comp.to_ir(name="CustomAdder", with_clock=False, with_reset=False)
+    m = comp.to_ir(name="CustomAdder")
     v = m.to_verilog()
 
     # Custom block landed in the output.
@@ -65,7 +65,7 @@ def test_top_level_emits_custom_block_and_skips_sim_only_wires():
 def test_top_level_simulator_uses_elaborate_logic():
     reset_shared_cache()
     comp = CustomAdder()
-    m = comp.to_ir(name="CustomAdder", with_clock=False, with_reset=False)
+    m = comp.to_ir(name="CustomAdder")
 
     sim = Simulator(m)
     sim.set("a", 5).set("b", 7).eval()
@@ -100,7 +100,7 @@ class PlainAdder(Component):
 def test_plain_component_unaffected_by_feature():
     reset_shared_cache()
     plain = PlainAdder()
-    m = plain.to_ir(name="PlainAdder", with_clock=False, with_reset=False)
+    m = plain.to_ir(name="PlainAdder")
     v = m.to_verilog()
     # No custom block emitted (no Component opted in).
     assert "// Custom Verilog" not in v
@@ -140,7 +140,7 @@ class TopWithCustomInner(Component):
 def test_embedded_inner_emits_custom_block_and_parent_auto_emits():
     reset_shared_cache()
     top = TopWithCustomInner()
-    m = top.to_ir(name="Top", with_clock=False, with_reset=False)
+    m = top.to_ir(name="Top")
     v = m.to_verilog()
 
     parent_rtl, child_rtl = v.split("module CustomAdder (")
@@ -162,7 +162,7 @@ def test_embedded_inner_emits_custom_block_and_parent_auto_emits():
 def test_embedded_simulation_full_pipeline():
     reset_shared_cache()
     top = TopWithCustomInner()
-    m = top.to_ir(name="Top", with_clock=False, with_reset=False)
+    m = top.to_ir(name="Top")
     sim = Simulator(m)
     sim.set("a", 5).set("b", 7).set("c", 3).eval()
     assert sim.get("result") == 15
@@ -196,7 +196,7 @@ def test_embedded_multiple_instances():
 
     reset_shared_cache()
     top = TopTwoAdders()
-    m = top.to_ir(name="TopTwo", with_clock=False, with_reset=False)
+    m = top.to_ir(name="TopTwo")
     v = m.to_verilog()
     assert v.count("// --- custom adder (hand-written) ---") == 1
     assert v.count("  CustomAdder u") == 2
@@ -243,7 +243,7 @@ class CustomCounter(CustomVerilogComponent):
 def test_register_in_elaborate_stays_in_the_model():
     reset_shared_cache()
     counter = CustomCounter()
-    m = counter.to_ir(name="CustomCounter", with_clock=True, with_reset=True)
+    m = counter.to_ir(name="CustomCounter")
     v = m.to_verilog()
 
     # The auto-emit Register from elaborate should NOT appear (auto-named "cnt").
@@ -260,7 +260,7 @@ def test_register_in_elaborate_stays_in_the_model():
 def test_register_in_elaborate_simulates_correctly():
     reset_shared_cache()
     counter = CustomCounter()
-    m = counter.to_ir(name="CustomCounter", with_clock=True, with_reset=True)
+    m = counter.to_ir(name="CustomCounter")
     sim = Simulator(m)
     sim.deassert_reset()
     sim.set("inc", 3).step()

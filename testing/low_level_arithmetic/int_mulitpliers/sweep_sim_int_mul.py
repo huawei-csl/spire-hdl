@@ -71,7 +71,7 @@ def run_vectors_io_log(
 
 
 def build_multiplier(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"Mul{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"Mul{W}")
     a = m.input(UInt(W), "a")
     b = m.input(UInt(W), "b")
     y = m.output(UInt(2*W), "y")
@@ -92,7 +92,7 @@ def build_multiplier(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int =
     return m, spec, vecs, None
 
 def build_multiplier_from_compressor_tree(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    #m = SpireIR(f"Mul{W}", with_clock=False, with_reset=False)
+    #m = SpireIR(f"Mul{W}")
     #a = m.input(UInt(W), "a")
     #b = m.input(UInt(W), "b")
     #y = m.output(UInt(2*W), "y")
@@ -116,7 +116,7 @@ def build_multiplier_from_compressor_tree(W: int = 8, tb_sigma: Optional[float] 
 
 
 def build_signed_multiplier(W: int = 8, tb_sigma: Optional[float]= None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"SMul{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"SMul{W}")
     a = m.input(SInt(W), "a")
     b = m.input(SInt(W), "b")
     y = m.output(SInt(2*W), "y")
@@ -143,7 +143,7 @@ def build_signed_multiplier(W: int = 8, tb_sigma: Optional[float]= None, n_vecs:
 
 # input in sign magnitude, output in two's complement
 def build_signed_multiplier_sign_magnitude(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"SMulSM{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"SMulSM{W}")
     a = m.input(UInt(W), "a")  # sign-magnitude
     b = m.input(UInt(W), "b")  # sign-magnitude
     y = m.output(UInt(2*W), "y") # two's complement

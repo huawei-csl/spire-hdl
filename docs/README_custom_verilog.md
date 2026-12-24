@@ -117,7 +117,7 @@ Compile and use:
 
 ```python
 ram = VendorRAM()
-print(ram.to_verilog(name="VendorRAM", with_clock=True))   # contains the hand-written RAM macro
+print(ram.to_verilog(name="VendorRAM"))   # contains the hand-written RAM macro
 
 # Simulation: the blackbox has no Python model — outputs read as 0.
 sim = Simulator(ram)
@@ -162,7 +162,7 @@ Even `inline=True` preserves custom module boundaries.
   `endmodule`. Port names are local to this definition. Other instances can use the same names.
 - Spire infers the clock from a clocked model. Set `requires_clock = True` if the RTL also needs
   a clock without such a model. Set `requires_reset = True` whenever the custom body uses `rst`.
-  A required reset also requests a clock. Spire rejects overrides that disable required pins.
+  A required reset also requests a clock. A resettable register in the model implies both ports.
 - Model every output or leave all outputs undriven. A constant-zero driver counts as a model.
   Partial models raise an error. Verify the model against the custom RTL in your own tests.
 - Simulation expands the Python model once per occurrence. Only simulation substitutes zeros

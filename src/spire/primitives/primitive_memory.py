@@ -222,7 +222,7 @@ class MemoryPrimitive(CustomVerilogComponent):
         if self._with_reset_arm:
             reset = dict(en=self.io.reset_enable.name, val=f"{W}'d{self._reset_value}")
         return ram_block(
-            name=self._store.name, depth=self._depth, elem_w=W,  # live name survives uniquification
+            name=self._store.name if self._store is not None else self._instance_name, depth=self._depth, elem_w=W,
             writes=[write], reads=[read], reset=reset, init=self._init,
             comment=f"--- MemoryPrimitive (depth={self._depth}, width={W}) ---",
         )

@@ -34,7 +34,7 @@ class Traffic(State, encoding=Encoding.BINARY):
 
 
 def _build_traffic_fsm() -> tuple[SpireIR, dict]:
-    m = SpireIR("traffic", with_clock=True, with_reset=False)
+    m = SpireIR("traffic")
     go    = m.input(Bool(), "go")
     light = m.output(UInt(2), "light")
     state_reg = m.reg(Traffic.typ, "state_reg", init=Traffic.RED)
@@ -101,7 +101,7 @@ class EdgeDetect(State, encoding=Encoding.BINARY):
 
 
 def _build_edge_detector() -> tuple[SpireIR, dict]:
-    m = SpireIR("edge_detect", with_clock=True, with_reset=False)
+    m = SpireIR("edge_detect")
     in_bit = m.input(Bool(), "in_bit")
     rising = m.output(Bool(), "rising")
     st = m.reg(EdgeDetect.typ, "st", init=EdgeDetect.LOW)
@@ -150,7 +150,7 @@ class Match1101(State, encoding=Encoding.BINARY):
 
 
 def _build_pattern_detector() -> tuple[SpireIR, dict]:
-    m = SpireIR("match1101", with_clock=True, with_reset=False)
+    m = SpireIR("match1101")
     b   = m.input(Bool(), "b")
     hit = m.output(Bool(), "hit")
     st  = m.reg(Match1101.typ, "st", init=Match1101.S0)
@@ -228,7 +228,7 @@ class CounterFSM(State, encoding=Encoding.BINARY):
 
 
 def test_counter_fsm_with_sync_reset():
-    m = SpireIR("counter_fsm", with_clock=True, with_reset=False)
+    m = SpireIR("counter_fsm")
     sync_rst = m.input(Bool(), "sync_rst")
     out = m.output(CounterFSM.typ, "out")
     st = m.reg(CounterFSM.typ, "st", init=CounterFSM.C0)
@@ -288,7 +288,7 @@ def _make_4state_fsm(encoding):
 
 def _build_4state(encoding) -> tuple[SpireIR, dict, type]:
     FSM = _make_4state_fsm(encoding)
-    m = SpireIR(f"fsm4_{encoding.value}", with_clock=True, with_reset=False)
+    m = SpireIR(f"fsm4_{encoding.value}")
     x = m.input(Bool(), "x")
     st = m.reg(FSM.typ, "st", init=FSM.A)
     # Output = a 2-bit "name index" so we can compare across encodings.

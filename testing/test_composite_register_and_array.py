@@ -184,7 +184,7 @@ def sim_test_composite_register():
     # ---------------------------------------------
     # Build module
     # ---------------------------------------------
-    m = SpireIR("AggRegDemo", with_clock=True, with_reset=False)
+    m = SpireIR("AggRegDemo")
 
     x = m.input(UInt(8), "x")  # 8-bit unsigned input
 

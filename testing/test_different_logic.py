@@ -66,7 +66,7 @@ def roundtrip_aiger_back_to_spire(aag_lines: List[str], *, name="Imported") -> S
 
 def build_logic3() -> Tuple[SpireIR, Dict[str, UInt]]:
     """y = x0 & (x1 | x2)"""
-    m = SpireIR("Logic3", with_clock=False, with_reset=False)
+    m = SpireIR("Logic3")
     x0 = m.input(Bool(), "x0")
     x1 = m.input(Bool(), "x1")
     x2 = m.input(Bool(), "x2")
@@ -83,7 +83,7 @@ def build_logic3() -> Tuple[SpireIR, Dict[str, UInt]]:
 
 
 def build_adder(W: int = 8) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"Add{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"Add{W}")
     a = m.input(UInt(W), "a")
     b = m.input(UInt(W), "b")
     y = m.output(UInt(W + 1), "y")

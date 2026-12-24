@@ -72,15 +72,17 @@ Backend conformance (Domain A):
 1. **Clock edge**: registers and memory write ports commit on the active edge using values sampled *pre-edge*. A
    register (or memory location) read in the same cycle as its write returns the old value; chained registers shift
    exactly one stage per edge.
-2. **Reset**: asynchronous assert. State elements whose RTL has a reset arm load their init/reset value both on a
-   bare reset assertion and on any clocked step while reset is held. State elements whose RTL has **no** reset arm —
-   registered-read capture registers, memory array contents — hold their value through both paths. The simulator
-   must implement the hold on both paths, matching the RTL always-block structure. Init/reset values are constants
-   (a register rejects a dynamic init expression at construction): an async reset arm loads set/clear pins in real
-   cells, so a computed reset value is not implementable — model it as an explicit mux instead.
-3. **Power-on**: RTL registers without an `initial` block are X until the first reset; the 2-state simulator starts
-   at the declared init value. Convention: simulation and testbench flows assert reset before relying on register
-   state, and generated replay testbenches begin with the reset event. This divergence is documented, not hidden.
+2. **Reset** is asynchronous. Registers with a reset arm load their constant `init=` value (default zero)
+   on assertion and on every edge while reset is held. Use a mux for a dynamic or synchronous reset.
+   `Register(..., reset=False)` rejects `init=`. Such registers, including registered memory reads, ignore
+   a reset pulse and still sample their inputs on clock edges while reset is held. Memory contents change
+   only through their own ports, including any explicit broadcast clear.
+3. **Power-on** is unspecified for registers in hardware until reset or a write establishes their value.
+   The simulator starts resettable registers at their reset value and unreset registers at a seeded random
+   value. Lean quantifies over every possible unreset start value. AIGER uses the latch's own literal
+   for unspecified startup, preserved on import and export. Memory initialization is separate.
+   Spire infers the single global `clk` and `rst` from reachable hardware and custom RTL requirements.
+   Inlining a child preserves its registers' reset behavior.
 4. **Out-of-range access**: reads of an out-of-range address are X in RTL; the simulator returns **0** (and every
    sim-side implementation variant must use the same convention). Out-of-range writes are dropped in both.
 5. **X/Z**: the simulator is 2-state; no X/Z propagation is modeled anywhere.

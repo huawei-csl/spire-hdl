@@ -74,7 +74,7 @@ def build_multiplier_from_compressor_graph(name: str, A, nodes):
     W = 2 * n  # product width
 
     # --- Spire module skeleton ----------------------------------------------
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(n), "a")
     b = m.input(UInt(n), "b")
     y = m.output(UInt(W), "y")

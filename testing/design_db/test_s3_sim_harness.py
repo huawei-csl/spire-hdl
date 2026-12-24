@@ -31,7 +31,7 @@ def db(tmp_path, monkeypatch):
 
 
 def _seq_module():
-    m = SpireIR("seqm", with_clock=True, with_reset=True)
+    m = SpireIR("seqm")
     din = m.input(UInt(4), "din")
     q = m.reg(UInt(4), "q", init=0)
     q <<= din

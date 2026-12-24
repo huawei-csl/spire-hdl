@@ -23,7 +23,7 @@ def _restore_op():
 
 
 def _build_alu_module() -> SpireIR:
-    m = SpireIR("alu_op", with_clock=False, with_reset=False)
+    m = SpireIR("alu_op")
     op = m.input(Op.typ, "op")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")

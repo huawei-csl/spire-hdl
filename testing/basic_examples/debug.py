@@ -30,7 +30,7 @@ def build_round_probe(FW: int) -> SpireIR:
     W = FW + 1
     SAW = max(1, ceil(log2(FW + 2)))  # need to represent 0..FW+1
 
-    m = SpireIR(f"RoundProbe_F{FW}", with_clock=False, with_reset=False)
+    m = SpireIR(f"RoundProbe_F{FW}")
     sig_pre = m.input(UInt(W), "sig_pre")
     sh = m.input(UInt(SAW), "sh")
 

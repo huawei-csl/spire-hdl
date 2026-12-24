@@ -45,7 +45,7 @@ def test_else_cannot_cross_component_boundary():
 def test_component_between_if_and_else_works():
     # A component constructed between if_ and else_ neither swallows nor corrupts the pending chain.
     reset_shared_cache()
-    m = SpireIR("scope1", with_clock=False, with_reset=False)
+    m = SpireIR("scope1")
     c = m.input(UInt(1), "c")
     x = m.input(UInt(4), "x")
     y = m.output(UInt(4), "y")
@@ -69,7 +69,7 @@ def test_component_under_if_elaborates_unconditionally():
     # Elaboration is structural: the sub-component's internals are not gated by the enclosing condition,
     # and the caller's own conditional assignment still works after construction.
     reset_shared_cache()
-    m = SpireIR("scope2", with_clock=False, with_reset=False)
+    m = SpireIR("scope2")
     c = m.input(UInt(1), "c")
     x = m.input(UInt(4), "x")
     y = m.output(UInt(4), "y")
@@ -92,7 +92,7 @@ def test_component_under_if_elaborates_unconditionally():
 
 def test_else_cannot_cross_case_scopes():
     reset_shared_cache()
-    m = SpireIR("scope3", with_clock=False, with_reset=False)
+    m = SpireIR("scope3")
     sel = m.input(UInt(2), "sel")
     c = m.input(UInt(1), "c")
     y = m.output(UInt(4), "y")
@@ -109,7 +109,7 @@ def test_else_cannot_cross_case_scopes():
 
 def test_helper_chain_closed_by_caller_still_works():
     reset_shared_cache()
-    m = SpireIR("scope4", with_clock=False, with_reset=False)
+    m = SpireIR("scope4")
     c = m.input(UInt(1), "c")
     y = m.output(UInt(4), "y")
     y <<= 0
@@ -131,7 +131,7 @@ def test_helper_chain_closed_by_caller_still_works():
 
 def test_composite_rhs_under_if():
     reset_shared_cache()
-    m = SpireIR("scope5", with_clock=False, with_reset=False)
+    m = SpireIR("scope5")
     c = m.input(UInt(1), "c")
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
@@ -154,7 +154,7 @@ def test_composite_rhs_under_if():
 
 def test_direct_assign_respects_conditions():
     reset_shared_cache()
-    m = SpireIR("scope6", with_clock=False, with_reset=False)
+    m = SpireIR("scope6")
     c = m.input(UInt(1), "c")
     x = m.input(UInt(4), "x")
     y = m.output(UInt(4), "y")
@@ -172,7 +172,7 @@ def test_direct_assign_respects_conditions():
 
 def test_case_value_out_of_selector_range_rejected():
     reset_shared_cache()
-    m = SpireIR("scope7", with_clock=False, with_reset=False)
+    m = SpireIR("scope7")
     sel = m.input(UInt(2), "sel")
     y = m.output(UInt(4), "y")
     y <<= 0
@@ -184,7 +184,7 @@ def test_case_value_out_of_selector_range_rejected():
 
 def test_unbalanced_exit_detected():
     reset_shared_cache()
-    m = SpireIR("scope8", with_clock=False, with_reset=False)
+    m = SpireIR("scope8")
     c = m.input(UInt(1), "c")
     ctx = if_(c == 1)
     with ctx:

@@ -52,7 +52,7 @@ def test_auto_config_replaces_all_ops():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AutoALU", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU")
 
     report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
@@ -66,7 +66,7 @@ def test_auto_config_correctness_add():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AutoALU_add", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_add")
 
     vecs = AdderTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_add.typ.width,
@@ -88,7 +88,7 @@ def test_auto_config_correctness_sub():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AutoALU_sub", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_sub")
 
     vecs = SubtractorTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_sub.typ.width,
@@ -110,7 +110,7 @@ def test_auto_config_correctness_mul():
 
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AutoALU_mul", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AutoALU_mul")
 
     vecs = MultiplierTestVectors(
         a_w=N_BITS, b_w=N_BITS, y_w=comp.io.y_mul.typ.width,
@@ -175,7 +175,7 @@ def test_all_objectives(objective):
     cfg = ArithmeticAutoConfig(objective=objective)
     comp = _ALU(N_BITS)
     replace_arithmetic_ops(comp, cfg)
-    ir = comp.to_ir(f"AutoALU_{objective}", with_clock=True, with_reset=True)
+    ir = comp.to_ir(f"AutoALU_{objective}")
 
     report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
@@ -282,7 +282,7 @@ def test_asymmetric_replaces_all_ops():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AsymALU", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU")
 
     report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
@@ -296,7 +296,7 @@ def test_asymmetric_correctness_add():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AsymALU_add", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_add")
 
     vecs = AdderTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_add.typ.width,
@@ -316,7 +316,7 @@ def test_asymmetric_correctness_sub():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AsymALU_sub", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_sub")
 
     vecs = SubtractorTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_sub.typ.width,
@@ -336,7 +336,7 @@ def test_asymmetric_correctness_mul():
 
     comp = _AsymALU(A_W, B_W)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("AsymALU_mul", with_clock=True, with_reset=True)
+    ir = comp.to_ir("AsymALU_mul")
 
     vecs = MultiplierTestVectors(
         a_w=A_W, b_w=B_W, y_w=comp.io.y_mul.typ.width,
@@ -401,7 +401,7 @@ def test_mac_replaces_ops():
 
     comp = _Mac(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("MAC_replaced", with_clock=True, with_reset=True)
+    ir = comp.to_ir("MAC_replaced")
 
     report = ir.analyze()
     # The plain + should be gone (either fused or replaced with prefix adder)
@@ -415,7 +415,7 @@ def test_mac_correctness():
 
     comp = _Mac(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("MAC_correct", with_clock=True, with_reset=True)
+    ir = comp.to_ir("MAC_correct")
 
     sim = Simulator(ir)
     rng = random.Random(42)
@@ -491,7 +491,7 @@ def test_inner_product_replaces_ops():
 
     comp = _Dot4(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("Dot4_replaced", with_clock=True, with_reset=True)
+    ir = comp.to_ir("Dot4_replaced")
 
     report = ir.analyze()
     assert report.by_class_incl_typ.get("Op2<+>", 0) == 0
@@ -505,7 +505,7 @@ def test_inner_product_correctness():
 
     comp = _Dot4(N_BITS)
     replace_arithmetic_ops(comp, AUTO_CFG)
-    ir = comp.to_ir("Dot4_correct", with_clock=True, with_reset=True)
+    ir = comp.to_ir("Dot4_correct")
 
     sim = Simulator(ir)
     rng = random.Random(123)

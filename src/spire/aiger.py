@@ -609,11 +609,7 @@ class AigerExporter:
                 self._reg_list.append(s)
 
         # 3) compute next-state for latches
-        rst_lit = None
-        if getattr(self.m, "with_reset", False):
-            # 'rst' is a Bool input in SpireIR constructor if with_reset=True
-            rst_bits = self._bits_of_signal(self.m.rst)
-            rst_lit = rst_bits[0]
+        rst_lit = self._bits_of_signal(self.m.rst)[0] if self.m.rst is not None else None
 
         for s in self._reg_list:
             if s._driver is None:
@@ -796,11 +792,9 @@ class SpireAdapter(AbstractAdapter):
     def AND(self, a, b):
         return a & b
 
-    def latch(self, name=None):
-        """AIGER latch → 1-bit init-less register: the simulator starts it at 0 and a
-        with_reset re-emission resets it to 0."""
-        reg_name = self._latch_reg_name(name)
-        return self.m.reg(self._bit_type(), reg_name)
+    def latch(self, name=None, *, uninitialized=False):
+        """Preserve unspecified AIGER startup as a register without reset."""
+        return self.m.reg(self._bit_type(), self._latch_reg_name(name), reset=not uninitialized)
 
     def latch_next(self, latch_node, next_node):
         latch_node <<= next_node
@@ -830,9 +824,7 @@ class AigerImporter:
     def get_spire_ir(self, name: str | None = None) -> SpireIR:
         if name is None:
             name = "ImportedModule"
-        m = conv_aag_into_graph(self.lines,
-                                SpireIR(name, with_clock=False, with_reset=False),
-                                adapter=SpireAdapter)
+        m = conv_aag_into_graph(self.lines, SpireIR(name), adapter=SpireAdapter)
         #   # sanitized names: for all m._ports replace [ and ] with _ in their names
         for p in m._ports:
             p.name = p.name.replace("[", "_").replace("]", "_")
@@ -841,7 +833,7 @@ class AigerImporter:
 
 def main_small_tst():
 
-    m = SpireIR("LogicDemo", with_clock=False, with_reset=False)
+    m = SpireIR("LogicDemo")
     x0 = m.input(Bool(), "x0")
     x1 = m.input(Bool(), "x1")
     x2 = m.input(Bool(), "x2")

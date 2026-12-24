@@ -8,7 +8,7 @@ from spire.verilog_testbench import TestbenchGenSimulator
 
 
 def build_accumulator():
-    m = SpireIR("Mac32", with_clock=True, with_reset=True)
+    m = SpireIR("Mac32")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     acc = m.reg(UInt(8), "acc", init=0)
@@ -54,7 +54,7 @@ def test_verilog_testbench_basic_sequence(tmp_path: Path):
     verilog_path.write_text(str_m)
 
 def test_verilog_testbench_requires_events(tmp_path):
-    m = SpireIR("Comb", with_clock=False, with_reset=False)
+    m = SpireIR("Comb")
     a = m.input(UInt(4), "a")
     y = m.output(UInt(4), "y")
     y <<= a
