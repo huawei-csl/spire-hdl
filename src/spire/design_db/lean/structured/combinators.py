@@ -15,12 +15,12 @@ stays in a clean recursive shape. Nothing here is specific to any design.
 from __future__ import annotations
 
 import itertools
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
 from spire.design_db.lean.structured.symbolic import SymLeaf, Term, as_term, lean, var
-from spire.expr import Expr, HDLType, _SharedCache
+from spire.expr import Expr, HDLType
+from spire.sharing import expression_scope
 
 Shape = Tuple[int, Optional[HDLType]]   # nesting depth (0: a leaf) and the leaves' type
 
@@ -180,24 +180,6 @@ def zip_with(f: Callable, xs, ys):
 # Tracer
 # ----------------------------------------------------------------------------------------------------
 
-@contextmanager
-def _no_shared_wires():
-    """Spire wraps shared subexpressions and truncations in named wires as expressions are built. Those built while
-    tracing drive symbolic leaves: they must neither reach the IR nor consume wire names, so the sharing cache
-    is restored after the trace. The hardware is built per entry and gets its own wires."""
-    c = _SharedCache
-    n, index, sigs, counts = len(c.wires), c.index, set(c.expr2sig), set(c.counts)
-    try:
-        yield
-    finally:
-        del c.wires[n:]
-        c.index = index
-        for k in set(c.expr2sig) - sigs:
-            del c.expr2sig[k]
-        for k in set(c.counts) - counts:
-            del c.counts[k]
-
-
 def _check_leaves(t, typ: HDLType) -> None:
     """Every leaf expression in the step's body has the accumulator's type: a fold cannot change its width."""
     if isinstance(t, Term) and t.op == "expr":
@@ -223,7 +205,7 @@ def trace_term(step: Callable, acc: Shape = (2, None), elem: Optional[Shape] = N
     the accumulator's shape; ``elem`` the shape of a schedule element, or None for an index schedule (``k`` is then
     a position)."""
     _reset_fresh()
-    with _no_shared_wires():
+    with expression_scope():
         body = _term(step(_placeholder("H", *acc), _Pos("k") if elem is None else _placeholder("k", *elem)))
     if acc[1] is not None:
         _check_leaves(body, acc[1])

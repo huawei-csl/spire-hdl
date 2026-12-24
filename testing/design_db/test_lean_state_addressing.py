@@ -57,13 +57,8 @@ def test_combinational_translation_is_unaffected():
     assert _translate(ir, state_addressing=True) == _translate(ir)
 
 
-def test_structured_pre_translation_follows_the_slot_flag(tmp_path):
-    """A structured design is translated before Verilog emission (`insert._pre_translate`); in a state-addressed slot
-    that translation, too, carries `stateBits` and `flipBit`, so it matches the gate's own."""
-    import runpy
+def test_structured_translation_after_verilog_follows_the_slot_flag(tmp_path):
     from spire.design_db.insert import _materialize_any
-    from spire.design_db.keys import normalize
-    from spire.design_db.lean.bridge import data_ports
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import Register, UInt
@@ -80,9 +75,9 @@ def build():
     y <<= r
     return ir
 ''')
-    ports = data_ports(ir_ports(normalize(runpy.run_path(str(design))["build"]())), {"clk": "clk", "rst": "rst"})
-    plain = _materialize_any(design, tmp_path, ports)[2]._structured_lean
-    addressed = _materialize_any(design, tmp_path, ports, state_addressing=True)[2]._structured_lean
+    ir = _materialize_any(design, tmp_path)[2]
+    plain = _translate(ir)
+    addressed = _translate(ir, state_addressing=True)
     assert "stateBits" not in plain and "def stateBits : Nat := 4" in addressed
 
 

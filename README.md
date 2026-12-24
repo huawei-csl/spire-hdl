@@ -218,8 +218,14 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 
 - [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired.
 - `Component.io` requires an `IORecord` or another [`CompositeRecord`](src/spire/composite/record.py). To migrate a dictionary of ports, use `self.io = IORecord(**ports)` and access fields as `self.io.a`. Replace plain dataclasses, named tuples and other port containers with `IORecord(...)`. `get_ios()` returns the record itself. `get_spec()` maps flattened port names to types.
-- **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the flattened design's ports, signals, registers, memories and expressions. You can also construct one directly with `from spire import SpireIR`.
-- `Component.from_ir(ir)` wraps the design in a component with flat ports and shares its signals. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields. For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
+- **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code
+  generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the top module's ports, local
+  logic and reachable child instances. Each instance binds local wires to a child definition. You can also construct
+  one directly with `from spire import SpireIR`. The read-only properties `ir.with_clock` and `ir.with_reset`
+  report whether `ir.clk` and `ir.rst` are present. Choose these ports when constructing the IR or calling `to_ir()`.
+- `Component.from_ir(ir)` wraps a finished design with fresh pins. Each wrapper has independent connections to the same
+  definition. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields.
+  For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
 
 In the example below, `Sum3Hierarchical` connects two `SimpleAdder` instances. The second adder has a 9-bit input to accommodate the carry from the first.
@@ -261,6 +267,30 @@ class Sum3Hierarchical(Component):
 
 print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # one flat module, built from embedded components
 ```
+
+### Reusing a component
+
+Within one parent construction, ordinary calls such as `lo = SimpleAdder(8)` and `hi = SimpleAdder(8)`
+create separate IO records. Matching calls can reuse one elaborated definition, including across nested
+parents in the same design. A new top-level construction starts a fresh cache.
+
+Collection follows drivers from outputs and preserves every top-level port. Disconnected logic drops
+out, including wires and registers created directly with `ir.wire()` and `ir.reg()`. To observe a
+standalone register in a direct IR design, connect it to an output.
+
+The default assumes that constructor arguments and build context determine the hardware. Treat
+shared configuration, internal signals and module definitions as read-only after elaboration.
+Wire each occurrence through its own `.io`. Use `class Adder(Component, shareable=False)` for per-call
+side effects, mutable state or fresh randomness. This also keeps enclosing modules from reusing
+that occurrence. Unsupported configuration values fall back to fresh elaboration.
+
+- `top.to_verilog()` emits the top followed by each referenced module once. Pass `inline=True` to
+  inline native instances. [Custom Verilog](docs/README_custom_verilog.md) stays in its own module.
+- `ir.definitions()` walks the definitions once each. `ir.flatten()` expands them into a fresh graph.
+  Simulation, timing analysis, MLIR and AIGER lower the hierarchy automatically.
+- Each occurrence has independent registers and memories. Use `sim.get(lo.io.sum)` for a specific
+  pin or `sim.peek("u0.total")` for a named internal signal under instance `u0`. An internal signal
+  handle shared by several instances requires a path.
 
 The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext.py) and imported designs. For example, [`multipliers_ext_optimized.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext_optimized.py) wraps an external AIG in a `Component`. Imported Verilog modules can also serve as subcomponents.
 

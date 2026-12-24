@@ -208,3 +208,14 @@ def test_induction_detects_a_difference(old, new, error, tmp_path):
     ir.name = "gold"
     with pytest.raises(AssertionError, match=error):
         check_mlir_against_verilog(mutated, ir.to_verilog(), tmp_path, induction=True)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_reused_definitions_and_inline_rtl(registered, tmp_path):
+    from testing.test_hierarchy import Acc, Pair, Tile
+
+    top = Pair(Acc if registered else Tile)
+    mlir = top.to_ir("gate").to_mlir()
+    for inline in (False, True):
+        rtl = top.to_verilog("gold", inline=inline)
+        check_mlir_against_verilog(mlir, rtl, tmp_path, steps=4 if registered else 1)

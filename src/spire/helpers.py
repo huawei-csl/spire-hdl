@@ -143,10 +143,7 @@ def refactor_module_to_aig(ir: SpireIR, optimize=True, n_iter_optimizations: Opt
     if optimize:
         aag = optimize_aag(aag, n_iter_optimizations=n_iter_optimizations)
     m_aig = AigerImporter(aag).get_spire_ir()
-    try:
-        spec = ir.component.get_spec()
-    except (AttributeError, TypeError):
-        spec = ir.get_spec()
+    spec = ir.get_spec()
     IOCollector().group(m_aig, spec) # regroup I/Os to match original port widths
     return m_aig
 

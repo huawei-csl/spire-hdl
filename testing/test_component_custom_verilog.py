@@ -1,10 +1,4 @@
-"""Tests for the per-signal-tag custom-Verilog escape hatch on Components.
-
-A Component opts into custom emission by defining ``custom_verilog(self) -> str``. When the framework detects
-this, the signals/expressions produced by ``elaborate()`` are tagged so the Verilog emitter skips them, and the
-custom string is emitted alongside the rest of the module's auto-emitted Verilog. Python simulation still uses
-``elaborate()``'s logic.
-"""
+"""The Verilog backend emits a custom module body. Python simulation executes its elaborated model."""
 
 from __future__ import annotations
 
@@ -33,14 +27,13 @@ class CustomAdder(CustomVerilogComponent):
         self.elaborate()
 
     def elaborate(self):
-        # Intermediate wire so a non-trivial chain exists; the tag-walker must reach and tag this too. If
-        # `tmp_sum` ever appears in the emitted Verilog, the tagging is broken.
+        # Only the Python model uses this intermediate wire.
         tmp_sum = Wire(UInt(9))
         tmp_sum <<= self.io.a + self.io.b
         self.io.sum <<= tmp_sum
 
     def custom_verilog(self) -> str:
-        # User-supplied implementation. Uses the IO Signal names so it picks up whatever uniquification did.
+        # Port names belong to this definition.
         return (
             f"  // --- custom adder (hand-written) ---\n"
             f"  assign {self.io.sum.name} = {self.io.a.name} + {self.io.b.name};"
@@ -61,7 +54,7 @@ def test_top_level_emits_custom_block_and_skips_sim_only_wires():
     assert "// --- custom adder (hand-written) ---" in v
     assert "assign sum = a + b;" in v
 
-    # Sim-only intermediate wire was tagged and skipped.
+    # Model-only wires stay out of the RTL.
     assert "tmp_sum" not in v
     # No auto-emitted assign for `sum` (only the custom one).
     assert v.count("assign sum =") == 1
@@ -150,8 +143,9 @@ def test_embedded_inner_emits_custom_block_and_parent_auto_emits():
     m = top.to_ir(name="Top", with_clock=False, with_reset=False)
     v = m.to_verilog()
 
-    # Inner's custom block landed in the parent's module.
-    assert "// --- custom adder (hand-written) ---" in v
+    parent_rtl, child_rtl = v.split("module CustomAdder (")
+    assert "CustomAdder u0 (" in parent_rtl
+    assert "// --- custom adder (hand-written) ---" in child_rtl
 
     # Inner's elaborate-only wire is gone.
     assert "tmp_sum" not in v
@@ -161,9 +155,7 @@ def test_embedded_inner_emits_custom_block_and_parent_auto_emits():
     # `sum` wire might be uniquified, but the `+ c)` substring should always appear.
     assert "+ c)" in v
 
-    # Inner's IO wires are emitted as declarations (parent uses them); but the assigns DRIVING the inner's
-    # `sum` (from elaborate) are skipped.
-    # Specifically, no `assign <inner_sum_wire> = (a + b);` line.
+    # The child instance drives its result pin.
     assert "= (a + b);" not in v
 
 
@@ -180,9 +172,7 @@ def test_embedded_simulation_full_pipeline():
 
 
 def test_embedded_multiple_instances():
-    """Two CustomAdder instances inside one parent — both custom blocks should appear in the output, with names
-    matching the (possibly-uniquified) IO wires of each instance."""
-
+    """One custom module, two independent sets of bindings."""
     class TopTwoAdders(Component):
         def __init__(self):
             self.io = IORecord(
@@ -208,8 +198,8 @@ def test_embedded_multiple_instances():
     top = TopTwoAdders()
     m = top.to_ir(name="TopTwo", with_clock=False, with_reset=False)
     v = m.to_verilog()
-    # Two distinct custom blocks (one per instance).
-    assert v.count("// --- custom adder (hand-written) ---") == 2
+    assert v.count("// --- custom adder (hand-written) ---") == 1
+    assert v.count("  CustomAdder u") == 2
 
     sim = Simulator(m)
     sim.set("a", 1).set("b", 2).set("c", 3).set("d", 4).eval()
@@ -218,11 +208,13 @@ def test_embedded_multiple_instances():
 
 
 # ---------------------------------------------------------------------------
-# Sequential logic inside the Component — Registers in elaborate are tagged
+# Sequential logic with separate model and RTL registers
 # ---------------------------------------------------------------------------
 
 class CustomCounter(CustomVerilogComponent):
     """Accumulator with both Python sim (using a Register) and custom Verilog."""
+
+    requires_reset = True
 
     def __init__(self):
         self.io = IORecord(
@@ -248,7 +240,7 @@ class CustomCounter(CustomVerilogComponent):
         )
 
 
-def test_register_in_elaborate_is_tagged_no_emit():
+def test_register_in_elaborate_stays_in_the_model():
     reset_shared_cache()
     counter = CustomCounter()
     m = counter.to_ir(name="CustomCounter", with_clock=True, with_reset=True)

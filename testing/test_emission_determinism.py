@@ -40,8 +40,6 @@ def test_same_process_reemission_is_byte_identical():
     assert t1 == t2
 
 
-@pytest.mark.xfail(strict=True, reason="known: parent emission renames shared child ports in place "
-                                       "(pure-emission plan item; fix = per-design naming overlay)")
 def test_child_ports_survive_parent_emission():
     """Emission must be side-effect-free on construction state: emitting a parent whose ports
     collide with an embedded child's must not rename the child's ports for later emissions."""
@@ -63,7 +61,6 @@ def test_child_ports_survive_parent_emission():
             self.child.io.a <<= self.io.a
             self.io.y <<= self.child.io.y
 
-    reset_shared_cache()
     p = Parent()
     before = p.child.to_verilog("child_v")
     p.to_verilog("parent_v")

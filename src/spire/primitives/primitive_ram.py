@@ -25,7 +25,7 @@ from spire.construction import Input, Output, Register
 from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
+from spire.primitives.primitive_memory import _elem_bit_width
 from spire.primitives._ram_template import check_ruw_mask, norm_elem_values, ram_block
 
 
@@ -72,8 +72,7 @@ class RamPrimitive(CustomVerilogComponent):
             raise ValueError(f"mask_chunks={mask_chunks} must divide elem width {self._elem_w}")
         self._mask_chunks = mask_chunks if (mask_chunks and mask_chunks > 1) else 0
         self._addr_w = max(1, (depth - 1).bit_length())
-        self._uid = _next_uid()
-        self._instance_name = name or f"ram_{self._uid}"
+        self._instance_name = name or "ram"
 
         AW, EW, MW = UInt(self._addr_w), UInt(self._elem_w), UInt(self._mask_chunks or 1)
         kw: dict = {}
@@ -99,10 +98,6 @@ class RamPrimitive(CustomVerilogComponent):
 
         self.io = IORecord(**kw)
         self.elaborate()
-
-    @property
-    def name(self) -> str:
-        return f"RamPrimitive_{self._uid}"
 
     def _io(self, n):
         return getattr(self.io, n)
@@ -184,6 +179,6 @@ class RamPrimitive(CustomVerilogComponent):
         return ram_block(
             name=self._store.name, depth=self._depth, elem_w=W,  # live name survives uniquification
             writes=writes, reads=reads, reset=None, init=self._init,
-            comment=f"--- RamPrimitive (uid={self._uid}, depth={self._depth}, width={W}, "
+            comment=f"--- RamPrimitive (depth={self._depth}, width={W}, "
                     f"w={self._nw} r={self._nr} rw={self._nrw}) ---",
         )

@@ -77,6 +77,9 @@ def detect_class(ir: Any) -> str:
     Registers created via ``SpireIR.reg(...)`` carry ``kind == "reg"``. A module with a clock port
     but no registers is still combinational for verification purposes.
     """
+    if hasattr(ir, "definitions"):
+        ir.collect_signals()
+        return "sequential" if any(body._clocked_internals() for body in ir.definitions()) else "combinational"
     signals = list(getattr(ir, "_signals", [])) + list(getattr(ir, "_ports", []))
     return "sequential" if any(getattr(s, "kind", None) == "reg" for s in signals) else "combinational"
 

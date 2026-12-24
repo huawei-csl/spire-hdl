@@ -25,7 +25,7 @@ class _SimExprEval(ExprVisitor[int]):
         return _to_unsigned(e.value, e.typ.width)
 
     def visit_signal(self, e: Signal) -> int:
-        return self._sim._eval_signal_bits(e)
+        return self._sim._eval_signal_bits(self._sim._resolve(e))
 
     def visit_op1(self, e: Op1) -> int:
         a = self.visit(e.a)
@@ -127,7 +127,7 @@ class _SimExprEval(ExprVisitor[int]):
     def visit_array_index(self, e: _ArrayIndex) -> int:
         addr_w = e.addr_wire.typ.width
         addr = _to_unsigned(self.visit(e.addr_wire), addr_w)
-        arr = self._sim._mem_state.get(id(e.mem))
+        arr = self._sim._mem_state.get(id(self._sim._resolve(e.mem)))
         if arr is None or addr >= len(arr):
             return 0
         return _to_unsigned(arr[addr], e.typ.width)
@@ -150,27 +150,25 @@ class Simulator(SimulatorBase):
         # Accept a Component directly and lower it to Spire IR (a SpireIR object is used as-is).
         if isinstance(ir, Component):
             ir = ir.to_ir()
-        self.m = ir
-        # A _MemoryArray and its port wires are constructed standalone. Collecting signals pulls them in via the
-        # design graph (the walker traverses `read_data._memory_parent` back-edges and the store's port-children).
-        # Registered reads are ordinary capture Registers in the primitive — no store-owned regs to special-case.
-        self.m.collect_signals()
+        self.m = ir.for_backend(blackboxes="zero", probes=True)
         self.inputs = [s for s in self.m._signals if self.m.is_global_io(s, "input")]
         self.outputs = [s for s in self.m._signals if self.m.is_global_io(s, "output")]
         self.regs = [s for s in self.m._signals if s.kind == "reg"]
         self.wires = [s for s in self.m._signals if s.kind in WIRE_LIKE_KINDS and not self.m.is_global_io(s)]
         self.mems = [s for s in self.m._signals if s.kind == "mem"]
 
-        def check_or_duplicate_name(signals):
-            seen = set()
-            for s in signals:
-                if s.name in seen:
-                    raise ValueError(f"Duplicate signal name detected: '{s.name}'")
-                seen.add(s.name)
+        self._by_name = {}
+        for s in self.m._signals:
+            if s.name in self._by_name:
+                raise ValueError(f"Duplicate signal name detected: '{s.name}'")
+            self._by_name[s.name] = s
 
-        check_or_duplicate_name(self.m._signals)
-
-        self._by_name = {s.name: s for s in self.m._signals}
+        self._by_id: dict[int, Signal | None] = {}
+        for name, source, signal in self.m._probes:
+            if name is not None:
+                self._by_name[name] = signal
+            # A shared register has multiple destinations. Require an instance path.
+            self._by_id[id(source)] = None if id(source) in self._by_id else signal
 
         self._expr_eval = _SimExprEval(self)
         self._cache_sig: dict[int, int] = {}
@@ -295,17 +293,9 @@ class Simulator(SimulatorBase):
         with each entry as an unsigned bit-pattern of width `mem.typ.width`. The returned list is a copy —
         mutating it does not affect simulation state.
         """
-        if isinstance(ref, _MemoryArray):
-            mem = ref
-        elif isinstance(ref, str):
-            for m in self.mems:
-                if m.name == ref:
-                    mem = m
-                    break
-            else:
-                raise KeyError(f"No memory named '{ref}' in module {self.m.name}.")
-        else:
-            raise TypeError(f"get_mem: expected Memory or str, got {type(ref)}")
+        mem = self._resolve(ref)
+        if not isinstance(mem, _MemoryArray):
+            raise TypeError("get_mem: expected Memory or str")
         return list(self._mem_state[id(mem)])
 
     # -----------------------------
@@ -314,7 +304,10 @@ class Simulator(SimulatorBase):
 
     def _resolve(self, ref: Union[str, Signal]) -> Signal:
         if isinstance(ref, Signal):
-            return ref
+            mapped = self._by_id.get(id(ref), ref)
+            if mapped is None:
+                raise ValueError(f"Ambiguous signal {ref.name!r} in a shared definition, use an instance path")
+            return mapped
         if isinstance(ref, str):
             try:
                 return self._by_name[ref]
@@ -366,12 +359,6 @@ class Simulator(SimulatorBase):
 
         elif s.kind in WIRE_LIKE_KINDS:
             if s._driver is None:
-                # Blackbox-Component outputs have no Python sim model. The framework returns 0 as a stub so the
-                # rest of the design can still simulate. Signature: `_no_emit_drive=True`.
-                if s._no_emit_drive:
-                    bits = 0
-                    self._cache_sig[sid] = bits
-                    return bits
                 raise ValueError(f"Signal '{s.name}' ({s.kind}) has no driver.")
             visiting = self._expr_eval._visiting
             key = ("sig", sid)
@@ -408,14 +395,10 @@ class Simulator(SimulatorBase):
 
     def _resolve_expr(self, what):
         """Resolve string or Signal/Expr into an Expr. Avoid equality tests."""
+        if isinstance(what, (str, Signal)):
+            return self._resolve(what)
         if isinstance(what, Expr):
             return what
-        if isinstance(what, str):
-            # find by name via identity (no __eq__)
-            for s in self.m._signals:
-                if s.name == what:
-                    return s
-            raise KeyError(f"No signal named '{what}' in module {self.m.name}.")
         raise TypeError(f"peek/watch expects signal name or Expr, got {type(what)}")
 
     # --- public APIs ---
@@ -436,13 +419,8 @@ class Simulator(SimulatorBase):
     def peek_next(self, reg_name):
         """Compute a register's next-state value."""
 
-        # find reg by name using identity
-        reg = None
-        for s in self.m._signals:
-            if s.name == reg_name and s.kind == "reg":
-                reg = s
-                break
-        if reg is None:
+        reg = self._resolve(reg_name)
+        if reg.kind != "reg":
             raise KeyError(f"{reg_name} is not a register.")
         if self.m.with_reset and self._in.get(_sid(self.m.rst), 0) and not reg._no_reset:
             # While reset is asserted, the next state is the init value, not the driver.

@@ -172,9 +172,8 @@ def test_operator_semantics_match_simulator(tmp_path):
         assert e == g, {o: (a, b) for o, a, b in zip(outs, e, g) if a != b} | {'inputs': vec}
 
 
-def test_flattened_subcomponent_ports_translate(tmp_path):
-    """A component instantiated inside another keeps its IO leaves (kind input/output) in the flattened IR;
-    the translator treats them as wires — here with an internal input shared by a `let`."""
+def test_hierarchical_subcomponent_ports_translate(tmp_path):
+    """The inner interface has its own namespace and the outer circuit calls it once."""
     import random
     from spire import Component, IORecord, Input, Output, UInt
     from spire.simulator import Simulator
@@ -197,7 +196,9 @@ def test_flattened_subcomponent_ports_translate(tmp_path):
 
     core = Outer(); ir = core.to_ir('outer'); ports = ir_ports(ir)
     text = ir_to_lean(ir, options=LeanExportOptions(namespace='OuterCircuit', ports=ports))
-    assert 'i.a' not in text and 'i.b' not in text          # the inner ports are not interface fields
+    assert "namespace Child0" in text and text.count("Child0.eval ") == 1
+    parent = text.split("end Child0")[-1]
+    assert "i.a" not in parent and "i.b" not in parent
     (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'OuterCircuit.lean').write_text(text)
     write_lean_project(tmp_path, ['Interface', 'OuterCircuit'])
     lake_build(tmp_path, 'OuterCircuit')
@@ -271,11 +272,10 @@ end {proof}
 
 def _sim_trace(ir, cycles, out_name, mask):
     from spire.simulator import Simulator
-    io = ir.component.io
     sim = Simulator(ir); sim.reset(True); sim.deassert_reset(); trace = []
     for c in cycles:
-        for n, v in c.items(): sim.set(getattr(io, n), v)
-        sim.eval(); trace.append(sim.get(getattr(io, out_name)) & mask); sim.step()
+        for n, v in c.items(): sim.set(n, v)
+        sim.eval(); trace.append(sim.get(out_name) & mask); sim.step()
     return trace
 
 
@@ -399,14 +399,10 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
     assert len(set(trace)) > 20 and [int(x) for x in re.findall(r'\d+', out.stdout)] == trace
 
 
-def test_structured_model_is_translated_before_verilog_emission(tmp_path):
-    """A fold's rows sliced bit by bit into a prefix adder, twice: the Lean model the gate stores must read every
-    second-row bit from its own fold and column. Verilog emission runs a structural CSE that merges identical slices
-    across folds (constant second-row bits), so the gate translates structured designs before emitting."""
+def test_structured_model_survives_verilog_emission(tmp_path):
+    """CSE may combine equal slices only in its working copy. Each Lean fold keeps its own columns."""
     import re
     from spire.design_db.insert import _materialize_any
-    from spire.design_db.lean.bridge import (PRE_NAMESPACE, LeanExportOptions, data_ports, ir_ports,
-                                             ir_to_lean, rename_pre_translation)
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import UInt
@@ -449,13 +445,9 @@ def build():
         y <<= IRComposite([xs[0] ^ ys[0]] + [(xs[k] ^ ys[k]) ^ G[k - 1, 0] for k in range(1, 5)])
     return ir
 ''')
-    from spire.design_db.keys import normalize
-    import runpy
-    probe = normalize(runpy.run_path(str(design))["build"]())
-    ports = data_ports(ir_ports(probe), None)
-    _, _, ir = _materialize_any(design, tmp_path, ports)          # a Lean slot: translate, then emit Verilog
-    pre = ir._structured_lean
-    assert PRE_NAMESPACE in pre
+    _, _, ir = _materialize_any(design, tmp_path)
+    options = LeanExportOptions(namespace="X")
+    pre = ir_to_lean(ir, options=options)
     pat = r"\(fold(\d+) i\)\.map \(fun x\d+ => \(x\d+\.getD 1 default\)\)\)\.getD (\d+) default"
     reads = {}
     for line in pre.splitlines():
@@ -465,10 +457,10 @@ def build():
     folds = {o: {f for f, _ in r} for o, r in reads.items()}
     assert folds["y0"] != folds["y1"] and all(len(f) == 1 for f in folds.values())   # its own fold
     assert all({k for _, k in r} == set(range(5)) for r in reads.values())            # every column
-    named = rename_pre_translation(pre, "Dabc_Circuit", "abc")
-    assert "namespace Dabc_Circuit" in named and "end Dabc_Circuit" in named and PRE_NAMESPACE not in named
-    late = ir_to_lean(ir, options=LeanExportOptions(namespace="X", source_name="x", ports=ports))
-    assert late != pre.replace(PRE_NAMESPACE, "X").replace("'pre'", "'x'")   # emission changed the graph
+    ir.to_verilog()
+    late = ir_to_lean(ir, options=options)
+    # Structured lambda names use a fresh global index at each rendering.
+    assert re.sub(r"\bx[0-9]+", "x", late) == re.sub(r"\bx[0-9]+", "x", pre)
 
 
 def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):

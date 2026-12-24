@@ -1,9 +1,4 @@
-"""Emission clock guard: sequential primitives cannot emit clockless RTL; async ROMs may.
-
-Custom-verilog primitives tag their internal registers `_no_emit_drive`, so the guard must count
-ALL registers and clock-needing memories — while a write-less, unregistered ROM (`initial` +
-`assign` only) legitimately emits without a clock.
-"""
+"""Clock requirements propagate through sequential children. Async ROMs can remain clockless."""
 import pytest
 
 from spire import Component, Input, IORecord, Output, UInt, Bool

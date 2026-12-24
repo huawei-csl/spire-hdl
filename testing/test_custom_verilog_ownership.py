@@ -1,5 +1,4 @@
-"""Ownership boundaries: custom-Verilog tagging must not swallow parent signals; standalone emission of an
-embedded child must not pull the parent's cone in."""
+"""Custom module boundaries keep parent wiring and standalone child emission independent."""
 from spire import Component, CustomVerilogComponent, IORecord, Input, Output, SpireIR
 from spire.expr import UInt, Wire, reset_shared_cache
 from spire.simulator import Simulator
@@ -33,7 +32,7 @@ class _Parent(Component):
         self.io.z <<= self.sub.io.out
 
 
-def test_parent_wire_survives_custom_child_tagging():
+def test_parent_wire_stays_in_parent():
     reset_shared_cache()
     m = _Parent().to_ir()
     text = m.to_verilog()

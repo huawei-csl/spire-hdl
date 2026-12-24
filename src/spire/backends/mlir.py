@@ -18,7 +18,6 @@ _ARITH = {"+": "add", "-": "sub", "*": "mul"}
 _BITWISE = {"&": "and", "|": "or", "^": "xor", "nand": "and"}
 _SHIFT = {"<<": "shl", ">>": "shru"}   # `>>` is logical for signed operands too (README_semantics.md §4)
 _COMPARE = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
-_BLACKBOX = "belongs to a blackbox component: custom_verilog() has no MLIR form, and there is no elaborate() model"
 
 
 def _literal(value: int, width: int) -> str:
@@ -44,8 +43,6 @@ class _MlirEmitter(ExprVisitor[str]):
 
     def run(self) -> str:
         ir = self.ir
-        if getattr(ir.component, "_is_blackbox", False):   # also one without outputs, which no visit would reach
-            raise NotImplementedError(f"'{ir.name}' {_BLACKBOX}")
         for s in [*ir._ports, *ir._internals_of(("reg", "mem"))]:   # the only names that reach the output
             if not is_legal_verilog_identifier(s.name):
                 raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it")
@@ -128,8 +125,6 @@ class _MlirEmitter(ExprVisitor[str]):
         if e.kind == "reg" or (e.kind == "input" and id(e) in self._port_ids):
             return f"%{e.name}"
         if e._driver is None:
-            if e._no_emit_drive:
-                raise NotImplementedError(f"'{e.name}' {_BLACKBOX}")
             raise ValueError(f"Signal '{e.name}' ({e.kind}) has no driver.")
         return self._fit(e._driver, e.typ.width)
 
@@ -273,5 +268,4 @@ class _MlirEmitter(ExprVisitor[str]):
 
 def ir_to_mlir(ir) -> str:
     """Translate a :class:`~spire.ir.SpireIR` to MLIR text (``SpireIR.to_mlir()`` is the public entry point)."""
-    ir.collect_signals()
-    return _MlirEmitter(ir).run()
+    return _MlirEmitter(ir.for_backend()).run()

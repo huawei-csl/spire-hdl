@@ -57,6 +57,8 @@ def test_register_conditional_assignment():
     value = m.input(UInt(4), "value")
     reg = m.reg(UInt(4), "reg")
     reg.set_init(0)
+    out = m.output(UInt(4), "out")
+    out <<= reg
 
     with if_(en):
         reg <<= value

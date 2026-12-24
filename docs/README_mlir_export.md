@@ -41,7 +41,7 @@ wins; this is spelled out in the enables (or masks), because CIRCT's tools disag
 - Every signal that reaches an output, register or memory must be driven. `to_verilog()` emits a floating wire for an
   unconnected input, such as an unused RAM write port; `to_mlir()` raises `ValueError`.
 - `arcilator` rejects asynchronous resets, so designs with reset registers do not run there as they are.
-- Sub-components are flattened, as in the Verilog output.
+- MLIR expands child instances and custom Python models. Model-free blackboxes are unsupported.
 
 ## Tests
 

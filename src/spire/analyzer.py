@@ -2,7 +2,7 @@
 # Graph analysis / metrics
 # -----------------------------
 from dataclasses import dataclass
-from typing import Dict, Set, Iterable
+from typing import Dict, Set, Iterable, Optional
 
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
 from spire.visitor import expr_children
@@ -15,9 +15,9 @@ class GraphReport:
     by_class: Dict[str, int]        # class-name -> count
     by_class_incl_typ: Dict[str, int] # class-name<typ> -> count (for nodes with typ attribute)
     # Depths
-    output_depth: Dict[str, int]   # depth of each output driver cone
-    reg_next_depth: Dict[str, int] # depth to each reg driver (sequential inputs)
-    max_depth: int                 # max over outputs and (optionally) reg driver cones
+    output_depth: Dict[str, Optional[int]]   # depth of each output driver cone
+    reg_next_depth: Dict[str, Optional[int]] # depth to each reg driver (sequential inputs)
+    max_depth: Optional[int]                 # max over outputs and (optionally) reg driver cones
 
 class _Analyzer:
     """Internal: walks expressions, counts nodes, computes depth with memoization."""
@@ -30,7 +30,7 @@ class _Analyzer:
         self._class_counts: Dict[str, int] = {}
         self._class_count_incl_op: Dict[str, int] = {}
         # memo for depth by expr id
-        self._depth_memo: Dict[int, int] = {}
+        self._depth_memo: Dict[int, Optional[int]] = {}
 
     # ---- node classification for counting ----
     def _is_wiring(self, e: Expr) -> bool:
@@ -85,7 +85,7 @@ class _Analyzer:
                 st.append(ch)
 
     # ---- depth (logic levels) ----
-    def _depth(self, e: Expr, visiting: Set[int]) -> int:
+    def _depth(self, e: Expr, visiting: Set[int]) -> Optional[int]:
         """Combinational depth. Logic ops add 1; wiring (Concat/Slice/Resize) add 0; Signals may inline driver; Const/inputs/regs are 0."""
         if e is None:
             return 0
@@ -99,18 +99,15 @@ class _Analyzer:
         if isinstance(e, Const):
             d = 0
         elif isinstance(e, Signal):
-            if e.kind == "reg" or eid in self._input_ids or e._driver is None:
+            if getattr(e, "_unknown_source", False):
+                d = None
+            elif e.kind == "reg" or eid in self._input_ids or e._driver is None:
                 d = 0
             else:
                 d = self._depth(e._driver, visiting)
-        elif isinstance(e, (Concat, Slice, Resize)):
-            # transparent wiring
-            d = max((self._depth(ch, visiting) for ch in self._children(e)), default=0)
-        elif isinstance(e, (Op1, Op2, Ternary)):
-            d = 1 + max((self._depth(ch, visiting) for ch in self._children(e)), default=0)
         else:
-            # unknown node → treat as logic with +1
-            d = 1 + max((self._depth(ch, visiting) for ch in self._children(e)), default=0)
+            depths = [self._depth(ch, visiting) for ch in self._children(e)]
+            d = None if None in depths else max(depths, default=0) + int(not self._is_wiring(e))
 
         visiting.remove(eid)
         self._depth_memo[eid] = d
@@ -120,15 +117,15 @@ class _Analyzer:
     def run(self, m: "SpireIR") -> GraphReport:
         self._input_ids = {id(p) for p in m._ports_of("input")}
         # Roots: all outputs with drivers; optionally register driver cones
-        out_depth: Dict[str, int] = {}
+        out_depth: Dict[str, Optional[int]] = {}
         for s in m._ports_of("output"):
             if s._driver is not None:
                 self._count_walk(s._driver)
                 out_depth[s.name] = self._depth(s._driver, set())
             else:
-                out_depth[s.name] = 0
+                out_depth[s.name] = self._depth(s, set())
 
-        reg_depth: Dict[str, int] = {}
+        reg_depth: Dict[str, Optional[int]] = {}
         if self.include_reg_cones:
             for r in m._internals_of(("reg",)):
                 if r._driver is not None:
@@ -140,11 +137,8 @@ class _Analyzer:
         # Summaries
         op_nodes = sum(self._class_counts.get(t, 0) for t in ("Op1", "Op2", "Ternary"))
         total_expr_nodes = sum(self._class_counts.values())
-        max_depth = 0
-        if out_depth:
-            max_depth = max(max_depth, max(out_depth.values()))
-        if self.include_reg_cones and reg_depth:
-            max_depth = max(max_depth, max(reg_depth.values()))
+        depths = [*out_depth.values(), *reg_depth.values()]
+        max_depth = None if None in depths else max(depths, default=0)
 
         return GraphReport(
             total_expr_nodes=total_expr_nodes,

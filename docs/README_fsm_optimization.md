@@ -325,13 +325,9 @@ unambiguous — `getattr(c, "_state_class", None) is StateCls` — and
 distinct from `(value, width)` matching which would collide with mask
 constants, register inits, etc.
 
-**Capture via `_SharedCache`.** Both wrappers snapshot
-`len(_SharedCache.wires)` on `__enter__`. Every non-trivial Expr you build
-inside the `with` block goes through `_maybe_share` and lands in the
-cache. On `__exit__`, the diff `_SharedCache.wires[start_idx:]` plus the
-wrapper's explicit-arg roots (the register / the State class itself)
-covers everything we need to walk for State Const occurrences. **Zero new
-DSL hooks.**
+**Expression capture.** Both wrappers record the length of the active module's wire list on entry.
+They walk the wires added during the block and the explicit roots supplied by the wrapper.
+Nested component constructors use their own expression scopes.
 
 **Symbolic evaluation for transition extraction.** `_evaluator.eval_with`
 is an `ExprVisitor[int]` that concretely evaluates an Expr DAG under a

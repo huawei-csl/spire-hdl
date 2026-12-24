@@ -610,15 +610,12 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 # --- gate ----------------------------------------------------------------------------------------
 
 def _candidate_circuit(ir, spec, circuit_mod, hash10, addressed) -> str:
-    """Translate a submitted IR, using the structured model captured before Verilog emission when available."""
-    from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, data_ports, is_sequential,
-                                             ir_to_lean, rename_pre_translation)
-    pre = getattr(ir, "_structured_lean", None)   # translated before Verilog emission (insert._pre_translate)
+    """Translate the original graph. Verilog rewrites only a private copy."""
+    from spire.design_db.lean.bridge import InterfaceMismatch, LeanExportOptions, data_ports, is_sequential, ir_to_lean
     try:
-        circuit = rename_pre_translation(pre, circuit_mod, hash10) if pre is not None else \
-            ir_to_lean(ir, options=LeanExportOptions(namespace=circuit_mod, source_name=hash10,
-                                                               ports=data_ports(spec["ports"], spec.get("clock")),
-                                                               state_addressing=addressed))
+        options = LeanExportOptions(namespace=circuit_mod, source_name=hash10,
+                                    ports=data_ports(spec["ports"], spec.get("clock")), state_addressing=addressed)
+        circuit = ir_to_lean(ir, options=options)
     except (NotImplementedError, InterfaceMismatch, ValueError) as exc:
         raise VerificationFailed(f"design not translatable to Lean: {exc}") from None
     if is_sequential(ir) != _sequential(spec):

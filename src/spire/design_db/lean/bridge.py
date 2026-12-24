@@ -11,6 +11,7 @@ The package never writes a proof; it translates, assembles, builds and audits.
 """
 from __future__ import annotations
 import re
+from graphlib import CycleError
 import shutil
 import subprocess
 import sys
@@ -70,12 +71,12 @@ def data_ports(ports: Sequence[Port], clock: Optional[Dict[str, Optional[str]]])
 
 
 def registers(ir) -> list:
-    ir.collect_signals()
-    return [s for s in ir._signals if s.kind == 'reg']
+    return ir.for_backend()._internals_of(("reg",))
 
 
 def is_sequential(ir) -> bool:
-    return bool(registers(ir))
+    ir.collect_signals()
+    return any(body._internals_of(("reg",)) for body in ir.definitions())
 
 
 def interface_to_lean(ports: Sequence[Port], *, module: str = 'Interface') -> str:
@@ -115,7 +116,8 @@ def final_statement(circuit_module: str, *, sequential: bool, spec_module: str =
 
 def has_no_reset(ir) -> bool:
     """True iff the IR has registers without reset (Register(..., reset=False))."""
-    return any(r._no_reset for r in registers(ir))
+    ir.collect_signals()
+    return any(r._no_reset for body in ir.definitions() for r in body._internals_of(("reg",)))
 
 
 def quantify_no_reset(statement: str, circuit_module: str) -> str:
@@ -136,15 +138,6 @@ def layer_statement(name: str, *, sequential: bool, spec_module: str = 'Spec', i
     return f"∀ e, {name}.Correct e ↔ {spec_module}.Correct e"
 
 
-PRE_NAMESPACE, PRE_SOURCE = 'DPRE_Circuit', 'pre'   # a structured model translated before its hash is known
-
-
-def rename_pre_translation(text: str, namespace: str, source_name: str) -> str:
-    """A model translated under `PRE_NAMESPACE`, renamed to the design's module once its hash is known: the
-    namespace opens and closes the module and the source name appears in the header comment, nowhere else."""
-    return text.replace(PRE_NAMESPACE, namespace).replace(f"'{PRE_SOURCE}'", f"'{source_name}'")
-
-
 def design_modules(hash10: str) -> Tuple[str, str]:
     """(circuit module, proof module) of a design, from its structural-hash prefix."""
     return f'D{hash10}_Circuit', f'D{hash10}_Proof'
@@ -163,6 +156,7 @@ class LeanExportOptions:
     ports: Optional[Sequence[Port]] = None        # if given, the IR must match exactly
     flat: bool = False                            # lower structured nodes to plain concatenations (SAT-style checks)
     state_addressing: bool = False                # sequential only: also emit `stateBits` and `flipBit` (see below)
+    inline: bool = False                          # expand module instances independently of structured nodes
 
 
 def _sflag(e) -> bool:
@@ -183,6 +177,7 @@ class _Visitor(ExprVisitor[str]):
         # DAG shares nodes by identity, but the visitor's cache still *substitutes* the full string
         # at each use — exponential output without this (a real w=12 candidate hit 7.3 GB).
         self.bound: Dict[int, str] = {}
+        self.pins: dict[int, str] = {}
     def visit(self, e) -> str:
         nm = self.bound.get(id(e))
         return nm if nm is not None else super().visit(e)   # short-circuit bound nodes to their name
@@ -191,7 +186,7 @@ class _Visitor(ExprVisitor[str]):
     def visit_const(self, e: Const) -> str:
         return f"BitVec.ofInt {e.typ.width} ({e.value})" if e.typ.signed else f"BitVec.ofNat {e.typ.width} {e.value}"
     def visit_signal(self, e: Signal) -> str:
-        # flattening keeps a sub-component's port leaves with their kind: only the IR's own ports are `i.<name>`
+        if id(e) in self.pins: return self.pins[id(e)]
         if id(e) in self.input_names: return f"i.{self.input_names[id(e)]}"
         if e.kind == 'reg': return f"s.{self.reg_names[id(e)]}"
         if e._driver is None: raise ValueError(f'undriven signal {e.name}')
@@ -233,7 +228,7 @@ class _Visitor(ExprVisitor[str]):
 
 def collect_signed_arith_shapes(ir) -> Set[Tuple[str, int, int, int]]:
     """(op, wa, wb, wo) of every signed-by-signed `+ - *` node — the shapes the exact-width lemma family covers."""
-    ir.collect_signals(); seen = set(); shapes = set()
+    ir = ir.for_backend(); seen = set(); shapes = set()
     def walk(e):
         if e is None or id(e) in seen: return
         seen.add(id(e))
@@ -256,10 +251,11 @@ def _check_ports(have: Sequence[Port], want: Sequence[Port]):
 def _reject_custom_verilog(ir):
     """The Lean model is built from the elaborated IR; a component that emits its own Verilog
     would make design.v and the proven model disagree, so it is refused."""
-    owners = [getattr(ir, 'component', None)] + [getattr(s, '_owning_component', None) for s in ir._signals]
-    for c in owners:
-        if c is not None and hasattr(c, 'custom_verilog'):
-            raise NotImplementedError(f'{type(c).__name__} provides custom_verilog(); not admissible to a Lean-gated slot')
+    for body in ir.definitions():
+        if body._custom_verilog is not None:
+            raise NotImplementedError(f'{body.name} provides custom_verilog(); not admissible to a Lean-gated slot')
+        if any(s.kind == "mem" for s in body._signals):
+            raise NotImplementedError('memories not supported')
 
 
 def _unique_names(signals) -> Dict[int, str]:
@@ -369,72 +365,144 @@ def _state_addressing(st: Sequence[Tuple[str, object]]) -> List[str]:
 
 
 def ir_to_lean(ir, *, options: LeanExportOptions) -> str:
-    """Combinational: `<ns>.eval : Inputs → Outputs`. Sequential: `<ns>.State`, `init`, `next`, `out`
-    and `<ns>.machine : Machine Inputs Outputs State`. Types come from options.interface_module."""
+    """Emit a namespace per definition. Shared children have independent input and state records."""
+    from spire.hierarchy import instance_order
     ir.collect_signals()
-    if any(s.kind == 'mem' for s in ir._signals) or any(type(e).__name__ == '_ArrayIndex' for e in _all_exprs(ir)):
-        raise NotImplementedError('memories not supported')
     _reject_custom_verilog(ir)
-    if options.ports is not None: _check_ports(ir_ports(ir), options.ports)
-    skip = _clock_ports(ir)
-    inputs = [p for p in ir._ports if p.kind == 'input' and id(p) not in skip]
-    outputs = [p for p in ir._ports if p.kind == 'output']
-    regs = registers(ir)
-    v = _Visitor({id(p): lean_ident(p.name) for p in inputs}, _unique_names(regs), flat=options.flat)
-    fields = lambda items, term: [f"    {n} := {term(x)}{',' if ix + 1 < len(items) else ''}" for ix, (n, x) in enumerate(items)]
-    roots = [*outputs, *(r._driver for r in regs)]      # a fold may be reachable through a register's driver only
-    folds = [] if options.flat else sorted({id(n): n for n in iter_structured(roots) if isinstance(n, Iter)}.values(),
-                                          key=lambda f: f.uid)
-    for f in folds:                                     # a leaf may be a register: the defs then take the state too
-        f.binders, f.args = ('(s : State) (i : Inputs)', 's i') if regs else ('(i : Inputs)', 'i')
-    structured = bool(folds) or (not options.flat and next(iter_structured(roots), None) is not None)
+    if options.ports is not None:
+        _check_ports(ir_ports(ir), options.ports)
+    # State addressing uses the same register order as flat simulation. Whole-call cycles
+    # (including registered feedback) also require signal-level scheduling.
+    if ir._instances and (options.inline or options.state_addressing):
+        ir = ir.for_backend()
+    names, bodies, state, unreset = {}, [], set(), set()
+    structured = False
+
+    def emit(body):
+        nonlocal structured
+        if body in names:
+            return
+        order = instance_order(body)
+        for inst in order:
+            emit(inst.target)
+        name = f"Child{len(names)}"
+        names[body] = name
+        regs = body._internals_of(("reg",))
+        if regs or any(i.target in state for i in order):
+            state.add(body)
+        if any(r._no_reset for r in regs) or any(i.target in unreset for i in order):
+            unreset.add(body)
+        roots = [*body._ports_of("output"), *(r._driver for r in regs), *(p for i in order for p in i.inputs)]
+        nodes = [] if options.flat else list(iter_structured(roots))
+        structured |= bool(nodes)
+        folds = sorted((e for e in nodes if isinstance(e, Iter)), key=lambda e: e.uid)
+        if folds and order:  # top-level step definitions cannot reference eval's local child lets
+            raise CycleError()
+        if body is not ir:
+            bodies.append(interface_to_lean(ir_ports(body), module=name))
+            bodies.append(f"namespace {name}")
+        bodies.extend(_module_lean(body, options, regs, order, names, state, unreset, folds))
+        if body is not ir:
+            bodies.append(f"end {name}\n")
+
+    try:
+        emit(ir)
+    except CycleError:
+        flat = ir.for_backend()
+        flat.analyze()  # reject actual combinational loops before expression translation
+        return ir_to_lean(flat, options=options)
+
     mods = [options.semantics_import, options.interface_module] + ([STRUCTURED_MODULE] if structured else [])
-    head = [f"-- GENERATED by spire.design_db.lean.bridge from the lowered Spire netlist '{options.source_name or options.namespace}'; do not edit.",
-            *(f'import {m}' for m in mods), '', f"open {' '.join(mods)}", 'set_option maxRecDepth 100000',
-            'set_option maxHeartbeats 0  -- a flat netlist is one `let` per gate; the lake budget bounds the time', '',
-            f'namespace {options.namespace}', '']
-    outs = [(lean_ident(p.name), p) for p in outputs]
-    reserved = set(v.input_names.values()) | set(v.reg_names.values())
-    # structured designs: each fold's `stepAt<n>` / `init<n>` / `fold<n>` are top-level defs (nameable by a proof)
-    # preceding `eval` (sequential: `next` and `out`), which refers to `fold<n> i` (`fold<n> s i`). The generic
-    # library is the imported `Structured`. Rendered before any `let` prelude exists, so their leaves are inlined,
-    # never named out of scope.
-    pre = [*(d for f in folds for d in f.lean_defs(v.visit)), ''] if folds else []
-    if not regs:
+    return '\n'.join([
+        f"-- GENERATED by spire.design_db.lean.bridge from the lowered Spire netlist "
+        f"'{options.source_name or options.namespace}'; do not edit.",
+        *(f'import {m}' for m in mods), '', f"open {' '.join(mods)}", 'set_option maxRecDepth 100000',
+        'set_option maxHeartbeats 0  -- a flat netlist is one `let` per gate; the lake budget bounds the time', '',
+        f'namespace {options.namespace}', '', *bodies, f'end {options.namespace}', ''])
+
+
+def _module_lean(ir, options, regs, order, names, state, unreset, folds):
+    outputs = ir._ports_of("output")
+    v = _Visitor({id(p): lean_ident(p.name) for p in ir.data_ports("input")}, _unique_names(regs), flat=options.flat)
+    reserved = {"i", "s", *v.input_names.values(), *v.reg_names.values()}
+    calls, children = [], {}
+    for k, inst in enumerate(order):
+        child = names[inst.target]
+        field = f"child{k}"
+        while field in reserved:
+            field += "_"
+        reserved.add(field)
+        arg, result = f"pins{k}", f"result{k}"
+        reserved.update((arg, result))
+        calls.extend(_shared_lets(inst.inputs, v, reserved))
+        args = ", ".join(v.visit(pin) for pin in inst.inputs)
+        calls.append(f"  let {arg} : {child}.Inputs := " + ("⟨" + args + "⟩" if args else "{}"))
+        if inst.target in state:
+            children[field] = (inst.target, arg)
+            fn = f"{child}.out s.{field}"
+        else:
+            fn = f"{child}.eval"
+        calls.append(f"  let {result} := {fn} {arg}")
+        for p, pin in zip(inst.target.data_ports("output"), inst.outputs, strict=True):
+            v.pins[id(pin)] = f"{result}.{lean_ident(p.name)}"
+
+    def record(pairs):
+        return ['  {', ',\n'.join(f"    {n} := {value}" for n, value in pairs), '  }', '']
+
+    def declaration(name, types):
+        return [f'structure {name} where', *(f'  {n} : {t}' for n, t in types), '']
+
+    def outputs_body():
         lets = _shared_lets(outputs, v, reserved)
-        return '\n'.join(head + pre + ['def eval (i : Inputs) : Outputs :=', *lets, '  {', *fields(outs, v.visit), '  }', '', f'end {options.namespace}', ''])
-    rn = v.reg_names; st = [(rn[id(r)], r) for r in regs]
-    init = lambda r: v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
-    # registers without reset: their values after reset are unknown, so the start state takes them as a parameter
-    # `u : Unreset` and the gate's statement holds for every `u` (quantify_no_reset); no `init`/`machine` then
-    nr = [(n, r) for n, r in st if r._no_reset]
-    start = ['def init : State :=', '  {', *fields(st, init), '  }', ''] if not nr else [
-        '/-- The registers without reset: their values after reset are unknown. -/', 'structure Unreset where',
-        *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in nr], '',
-        'def initFrom (u : Unreset) : State :=', '  {',
-        *fields(st, lambda r: f'u.{rn[id(r)]}' if r._no_reset else init(r)), '  }', '']
-    machine = ('def machine : Machine Inputs Outputs State := ⟨init, next, out⟩' if not nr else
-               'def machineFrom (u : Unreset) : Machine Inputs Outputs State := ⟨initFrom u, next, out⟩')
-    # each def gets its own let-prelude from its own roots (_shared_lets resets v.bound + the cache)
-    next_lets = _shared_lets([r._driver for r in regs], v, reserved)
-    next_body = [f"    {n} := {v._fit(r._driver, r.typ.width)}{',' if ix + 1 < len(st) else ''}" for ix, (n, r) in enumerate(st)]
-    out_lets = _shared_lets(outputs, v, reserved)
-    return '\n'.join(head + [
-        '@[ext] structure State where', *[f'  {n} : {lean_type_comment(r.typ.width, r.typ.signed)}' for n, r in st], '',
-        *(_state_addressing(st) if options.state_addressing else []),
-        *start, *pre,
-        'def next (s : State) (i : Inputs) : State :=', *next_lets, '  {', *next_body, '  }', '',
-        'def out (s : State) (i : Inputs) : Outputs :=', *out_lets, '  {', *fields(outs, v.visit), '  }', '',
-        machine, '', f'end {options.namespace}', ''])
+        return [*calls, *lets, *record((lean_ident(p.name), v.visit(p)) for p in outputs)]
 
+    # Copies of a structured child in an inlined design may carry the same original UID.
+    seen = set()
+    fresh = max((f.uid for f in folds), default=-1) + 1
+    for f in folds:
+        if f.uid in seen:
+            f.uid, fresh = fresh, fresh + 1
+        seen.add(f.uid)
+        f.binders, f.args = ('(s : State) (i : Inputs)', 's i') if ir in state else ('(i : Inputs)', 'i')
+    pre = [line for f in folds for line in f.lean_defs(v.visit)]
+    if ir not in state:
+        return [*pre, 'def eval (i : Inputs) : Outputs :=', *outputs_body()]
 
-def _all_exprs(ir):
-    seen = set(); stack = [p for p in ir._ports if p.kind == 'output'] + [r._driver for r in registers(ir)]
-    while stack:
-        e = stack.pop()
-        if e is None or id(e) in seen: continue
-        seen.add(id(e)); yield e
-        stack.extend(_kids(e, True))
+    st = [(v.reg_names[id(r)], r) for r in regs]
+    types = [(n, lean_type_comment(r.typ.width, r.typ.signed)) for n, r in st]
+    types.extend((n, f"{names[t]}.State") for n, (t, _) in children.items())
+    result = declaration('State', types)
+    result[0] = '@[ext] ' + result[0]
+    if options.state_addressing:
+        result.extend(_state_addressing(st))
+
+    unknown, initial = [], []
+    for n, r in st:
+        if r._no_reset:
+            unknown.append((n, lean_type_comment(r.typ.width, r.typ.signed)))
+            value = f"u.{n}"
+        else:
+            value = v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
+        initial.append((n, value))
+    for n, (t, _) in children.items():
+        if t in unreset:
+            unknown.append((n, f"{names[t]}.Unreset"))
+            initial.append((n, f"{names[t]}.initFrom u.{n}"))
+        else:
+            initial.append((n, f"{names[t]}.init"))
+    if unknown:
+        result.extend(declaration("Unreset", unknown))
+        result.append("def initFrom (u : Unreset) : State :=")
+        machine = 'def machineFrom (u : Unreset) : Machine Inputs Outputs State := ⟨initFrom u, next, out⟩'
+    else:
+        result.append("def init : State :=")
+        machine = 'def machine : Machine Inputs Outputs State := ⟨init, next, out⟩'
+    lets = _shared_lets([r._driver for r in regs], v, reserved)
+    nxt = [(n, v._fit(r._driver, r.typ.width)) for n, r in st]
+    nxt.extend((n, f"{names[t]}.next s.{n} {arg}") for n, (t, arg) in children.items())
+    return [*result, *record(initial), *pre, 'def next (s : State) (i : Inputs) : State :=',
+            *calls, *lets, *record(nxt), 'def out (s : State) (i : Inputs) : Outputs :=',
+            *outputs_body(), machine, '']
 
 
 def ir_to_lean_file(ir, path, *, options): Path(path).write_text(ir_to_lean(ir, options=options))

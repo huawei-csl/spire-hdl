@@ -553,7 +553,7 @@ class AigerExporter:
     """
 
     def __init__(self, ir: Any):
-        self.m = ir
+        self.m = ir.for_backend()
         self.aig = _AIG()
 
         # id-based maps so we never invoke __eq__
@@ -641,9 +641,9 @@ class AigerExporter:
         for p in self.m._ports:
             if p.kind != "output":
                 continue
-            if p._driver is None and not p._no_emit_drive:
+            if p._driver is None:
                 raise ValueError(f"Signal '{p.name}' (output) has no driver.")  # same error as the simulator
-            drv_bits = self._eval_expr_bits(p._driver) if p._driver is not None else [lit_const0()] * p.typ.width
+            drv_bits = self._eval_expr_bits(p._driver)
             drv_bits = self._fit_bits(drv_bits, p.typ.width, signed=getattr(p.typ, "signed", False))
 
             # AIGER supports only single-bit outputs, so multi-bit ports are always flattened.
@@ -665,7 +665,7 @@ class AigerExporter:
         # like a wire (membership, not raw kind, decides what's a primary input).
         if s.kind in WIRE_LIKE_KINDS:
             # protect against comb loops
-            if s._driver is None and not s._no_emit_drive:
+            if s._driver is None:
                 raise ValueError(f"Signal '{s.name}' ({s.kind}) has no driver.")  # same error as the simulator
             visiting = self._expr_eval._visiting
             vk = ("sig", key)
@@ -673,7 +673,7 @@ class AigerExporter:
                 raise RuntimeError(f"Combinational loop involving '{s.name}'.")
             visiting.add(vk)
             try:
-                bits = self._expr_eval.visit(s._driver) if s._driver is not None else [lit_const0()]
+                bits = self._expr_eval.visit(s._driver)
                 bits = self._fit_bits(bits, s.typ.width, signed=getattr(s.typ, "signed", False))
             finally:
                 visiting.remove(vk)

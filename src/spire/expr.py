@@ -14,7 +14,7 @@ from spire.shape import Bool, HDLType, Shape, SInt, UInt
 
 # Keep the existing spire.expr imports bound to the same sharing state.
 from spire.sharing import (
-    _SharedCache as _SharedCache,
+    shared_cache,
     _create_new_shared_wire,
     _maybe_share,
     flat_emit as flat_emit,
@@ -205,11 +205,8 @@ class Signal(Expr, Assignable):
         self._init: Optional[Expr] = None  # for reg
         self._no_reset: bool = False  # for reg: the framework reset does not touch it (Register(..., reset=False))
         self._auto_generated: bool = False  # for internal use
-        # Custom-verilog tagging — when a Component opts to emit a hand-written Verilog block in place of its
-        # auto-generated logic, the framework tags the elaborate()-created signals so the emitter knows to skip
-        # them. Sim still uses `_driver` normally (these flags are emission-time only).
-        self._no_emit_decl: bool = False   # skip `wire …;` / `reg …;` declaration
-        self._no_emit_drive: bool = False  # skip the `assign` or always-block driver line
+        self._scope = shared_cache().scope
+        self._source_instance = None  # sole source of a child result in the parent graph
 
     def _copy_name_from(self, source: Signal) -> None:
         """Keep the resolved path and the explicit name used when nesting again."""
@@ -220,6 +217,8 @@ class Signal(Expr, Assignable):
         self._drive(rhs.to_bits() if isinstance(rhs, HDLValue) else rhs)
 
     def _drive(self, driver: ExprLike) -> None:
+        if self._source_instance is not None:
+            raise ValueError(f"Instance output '{self.name}' already has a driver")
         self._driver = fit_width(as_expr(driver), self.typ)
 
     def _set_reset(self, init: Optional[ExprLike], reset: bool) -> None:

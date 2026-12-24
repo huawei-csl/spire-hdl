@@ -96,7 +96,7 @@ def test_component_forwards_constructor_arguments_and_finalizes_once():
 
     comp = Tagged(tag="mul")
     assert events == [("new", "mul"), ("init", "mul"), ("finalize", "p")]
-    assert comp.io.p._owning_component is comp
+    assert comp.to_ir()._ports_of("output") == [comp.io.p]
     assert not hasattr(comp, "_ctor_args")
 
 

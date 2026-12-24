@@ -31,7 +31,7 @@ from spire.construction import Input, Output, Register, Wire
 from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
+from spire.primitives.primitive_memory import _elem_bit_width
 
 
 class FifoIO(IORecord):
@@ -67,6 +67,7 @@ class FIFOPrimitive(CustomVerilogComponent):
       | ``count``   | out | ``log2(depth)+1``            |
     """
 
+    requires_reset = True
     io: FifoIO
 
     def __init__(
@@ -86,8 +87,7 @@ class FIFOPrimitive(CustomVerilogComponent):
         self._elem_w = _elem_bit_width(elem_type)
         self._addr_w = (depth - 1).bit_length()    # log2(depth) for power-of-2 depth
         self._count_w = self._addr_w + 1           # count goes 0..depth inclusive
-        self._uid = _next_uid()
-        self._instance_name = name or f"fifo_{self._uid}"
+        self._instance_name = name or "fifo"
 
         self.io = FifoIO(
             push  = Input(Bool()),
@@ -100,41 +100,31 @@ class FIFOPrimitive(CustomVerilogComponent):
         )
         self.elaborate()
 
-    @property
-    def name(self) -> str:
-        return f"FIFOPrimitive_{self._uid}"
-
     # --------------------------------------------------------- sim model
 
     def elaborate(self) -> None:
         """Python sim model: O(1) ``_MemoryArray`` data array + pointer/count/flag logic.
 
-        Combinational intermediates are wrapped in tagged ``Wire``s so the
-        ``_apply_custom_verilog_tags`` walker marks them no-emit (otherwise CSE
-        might lift a duplicate sub-expression into an auto-generated wire that the
-        emitter does *not* skip, leaking into the Verilog output). The store reads
-        ``mem[rd_ptr]`` combinationally (pre-edge) and writes ``mem[wr_ptr]`` at the
-        edge — matching the via_reg model and the verilog NBA semantics.
+        The store reads ``mem[rd_ptr]`` combinationally (pre-edge) and writes ``mem[wr_ptr]`` at the
+        edge, matching the via_reg model and Verilog NBA semantics.
         """
         from spire.memory import _MemoryArray
 
-        u = self._uid
         elem_w = self._elem_w
         addr_w = self._addr_w
         count_w = self._count_w
         depth = self._depth
 
         store = _MemoryArray(UInt(elem_w), depth, name=f"{self._instance_name}__store")
-        wr_ptr   = Register(UInt(addr_w),  init=0, name=f"wrptr_{u}")
-        rd_ptr   = Register(UInt(addr_w),  init=0, name=f"rdptr_{u}")
-        count_r  = Register(UInt(count_w), init=0, name=f"cnt_{u}")
-        dout_r   = Register(UInt(elem_w),  init=0, name=f"dout_r_{u}")
+        wr_ptr   = Register(UInt(addr_w),  init=0, name="wrptr")
+        rd_ptr   = Register(UInt(addr_w),  init=0, name="rdptr")
+        count_r  = Register(UInt(count_w), init=0, name="cnt")
+        dout_r   = Register(UInt(elem_w),  init=0, name="dout_r")
 
-        # Combinational intermediates wrapped in Wires so the tag walker reaches them.
-        empty_w = Wire(Bool(), name=f"empty_w_{u}")
-        full_w  = Wire(Bool(), name=f"full_w_{u}")
-        do_push = Wire(Bool(), name=f"do_push_{u}")
-        do_pop  = Wire(Bool(), name=f"do_pop_{u}")
+        empty_w = Wire(Bool(), name="empty_w")
+        full_w  = Wire(Bool(), name="full_w")
+        do_push = Wire(Bool(), name="do_push")
+        do_pop  = Wire(Bool(), name="do_pop")
 
         empty_w <<= count_r == 0
         full_w  <<= count_r == depth
@@ -172,7 +162,6 @@ class FIFOPrimitive(CustomVerilogComponent):
     # ------------------------------------------------- synthesis verilog
 
     def custom_verilog(self) -> str:
-        u = self._uid
         W = self._elem_w
         D = self._depth
         AW = self._addr_w
@@ -198,7 +187,7 @@ class FIFOPrimitive(CustomVerilogComponent):
         dpo    = f"{n}__do_pop"
 
         L: list[str] = []
-        L.append(f"  // --- FIFOPrimitive (uid={u}, depth={D}, width={W}) ---")
+        L.append(f"  // --- FIFOPrimitive (depth={D}, width={W}) ---")
         L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
         L.append(f"  reg [{AW-1}:0] {wr_ptr};")
         L.append(f"  reg [{AW-1}:0] {rd_ptr};")

@@ -1,9 +1,7 @@
 """Capture via `_SharedCache` snapshot/diff.
 
-Records the wires the framework's CSE machinery (`_maybe_share` in `spire.expr`) appends to
-`_SharedCache.wires` during a ``with`` block, without resetting the cache (unlike
-`optimize.optimize._push_shared_state`, which discards inner wires). The auto-wrapped wires are the "roots" the
-encoding-search walker traverses to find State Consts.
+Records the wires appended by `spire.sharing._maybe_share` in the expression scope
+active at entry. Child constructors use separate scopes.
 
 The snapshot does *not* attempt to capture the user-named registers / outputs that ``Signal.__ilshift__``-d during
 the block — those are passed explicitly to the wrappers (`optimized_fsm(reg, ...)`,
@@ -38,13 +36,13 @@ class SharedCacheSnapshot:
         self._end_idx: int | None = None
 
     def __enter__(self) -> "SharedCacheSnapshot":
-        from spire.expr import _SharedCache
-        self._start_idx = len(_SharedCache.wires)
+        from spire.sharing import shared_cache
+        self._wires = shared_cache().wires
+        self._start_idx = len(self._wires)
         return self
 
     def __exit__(self, exc_type, exc, tb) -> bool:
-        from spire.expr import _SharedCache
-        self._end_idx = len(_SharedCache.wires)
+        self._end_idx = len(self._wires)
         return False
 
     @property
@@ -54,8 +52,7 @@ class SharedCacheSnapshot:
         Available after exiting the ``with`` block. If queried *during* the block, returns the wires added so far
         (live slice end).
         """
-        from spire.expr import _SharedCache
         if self._start_idx is None:
             raise RuntimeError("SharedCacheSnapshot.new_wires accessed before __enter__")
-        end = self._end_idx if self._end_idx is not None else len(_SharedCache.wires)
-        return _SharedCache.wires[self._start_idx:end]
+        end = self._end_idx if self._end_idx is not None else len(self._wires)
+        return self._wires[self._start_idx:end]

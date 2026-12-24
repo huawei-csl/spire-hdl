@@ -45,9 +45,9 @@ def test_snapshot_excludes_wires_added_before_with():
     # Only wires created inside the with-block should be in new_wires.
     # Check by object identity (Signal.__eq__ builds an Expr, so the usual
     # `in` / `.index()` operations don't work).
-    from spire.expr import _SharedCache
+    from spire.sharing import shared_cache
     new_ids = {id(w) for w in snap.new_wires}
-    pre_ids = {id(w) for w in _SharedCache.wires[:snap._start_idx]}
+    pre_ids = {id(w) for w in shared_cache().wires[:snap._start_idx]}
     assert new_ids.isdisjoint(pre_ids)
 
 

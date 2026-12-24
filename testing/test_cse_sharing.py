@@ -82,9 +82,7 @@ def test_force_share_after_prior_references():
     assert sim.get("y1") == 1
 
 
-def test_suppressed_drivers_mint_no_wires():
-    # A custom-Verilog component's simulation model is tagged _no_emit_drive; its subtrees must not
-    # seed CSE, or every duplicated subtree in the model emits a dead `assign sig_N = ...` line.
+def test_custom_model_does_not_seed_rtl_cse():
     from spire import CustomVerilogComponent, IORecord, Input, Output
 
     class _Dup(CustomVerilogComponent):

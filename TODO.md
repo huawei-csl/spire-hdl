@@ -3,6 +3,9 @@
 - Have the Design DB record the SHA-256 of the exact `design.v` bytes in `provenance.json` at admission. Add an integrity check that reports missing or modified Verilog and marks older entries without a digest as unverified.
 - remove is_bool flag, probably not necessary, just use length of 1
 - add better hierarchy capablities / all in graph.
+- Reject parent wiring that reads a child's internal signals, including in top-level components. Add a regression
+  test that rejects `self.io.y <<= stage.total` before Verilog emission and accepts `self.io.y <<= stage.io.y`.
+  Preserve simulator probes, externally supplied ports and imported components.
 - Uint(value), optional length bit?
 - simulation: get any signal in graph wich is there implicitly, run simulation just on function and after setting starting nodes to a value
 - unify get and peek (same thing but one is with sign conversion, the other is not)

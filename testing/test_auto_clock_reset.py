@@ -67,8 +67,9 @@ def test_spire_ir_round_trip_preserves_ports_and_logic():
     shell = ImportedComponent(IORecord(a=Input(UInt(8)), b=Input(UInt(8)), y=Output(UInt(9))))
     assert shell.load_ir(ir) is shell
     for component in (wrapped, shell):
-        assert component.io.a is adder.io.a
-        assert component.io.y is adder.io.y
+        assert component.io.a is not adder.io.a
+        assert component.io.y is not adder.io.y
+        assert component.io.y._source_instance.target is ir
         sim = Simulator(component)
         sim.set("a", 255).set("b", 1)
         sim.eval()

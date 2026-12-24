@@ -273,6 +273,8 @@ def test_switch_register_hold_with_onehot():
     v = m.input(UInt(8), "v")
     reg = m.reg(UInt(8), "r")
     reg.set_init(0)
+    out = m.output(reg.typ, "out")
+    out <<= reg
     with selection_topology("onehot"):
         with switch_(s):
             for i in range(16):
@@ -465,6 +467,8 @@ def test_tail_reference_is_not_a_reduction():
         s = m.input(UInt(4), "s")
         reg = m.reg(UInt(8), "r")
         reg.set_init(0)
+        out = m.output(reg.typ, "out")
+        out <<= reg
         with _region(mode):
             with switch_(s):
                 for i in range(16):

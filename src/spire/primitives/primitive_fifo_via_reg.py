@@ -20,13 +20,14 @@ from spire.construction import Input, Output, Register, Wire
 from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
+from spire.primitives.primitive_memory import _elem_bit_width
 from spire.primitives.primitive_fifo import FifoIO
 
 
 class FIFOPrimitive_via_reg(CustomVerilogComponent):
     """Register-bank sync FIFO (O(depth) sim). Same ``.io`` as ``FIFOPrimitive``."""
 
+    requires_reset = True
     io: FifoIO
 
     def __init__(
@@ -46,8 +47,7 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
         self._elem_w = _elem_bit_width(elem_type)
         self._addr_w = (depth - 1).bit_length()    # log2(depth) for power-of-2 depth
         self._count_w = self._addr_w + 1           # count goes 0..depth inclusive
-        self._uid = _next_uid()
-        self._instance_name = name or f"fifo_{self._uid}"
+        self._instance_name = name or "fifo"
 
         self.io = FifoIO(
             push  = Input(Bool()),
@@ -60,31 +60,25 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
         )
         self.elaborate()
 
-    @property
-    def name(self) -> str:
-        return f"FIFOPrimitive_via_reg_{self._uid}"
-
     # --------------------------------------------------------- sim model
 
     def elaborate(self) -> None:
         """Python sim model: register file + pointers + count + dout register."""
-        u = self._uid
         elem_w = self._elem_w
         addr_w = self._addr_w
         count_w = self._count_w
         depth = self._depth
 
-        cells = [Register(UInt(elem_w), init=0, name=f"fcell_{u}_{i}") for i in range(depth)]
-        wr_ptr   = Register(UInt(addr_w),  init=0, name=f"wrptr_{u}")
-        rd_ptr   = Register(UInt(addr_w),  init=0, name=f"rdptr_{u}")
-        count_r  = Register(UInt(count_w), init=0, name=f"cnt_{u}")
-        dout_r   = Register(UInt(elem_w),  init=0, name=f"dout_r_{u}")
+        cells = [Register(UInt(elem_w), init=0, name=f"fcell_{i}") for i in range(depth)]
+        wr_ptr   = Register(UInt(addr_w),  init=0, name="wrptr")
+        rd_ptr   = Register(UInt(addr_w),  init=0, name="rdptr")
+        count_r  = Register(UInt(count_w), init=0, name="cnt")
+        dout_r   = Register(UInt(elem_w),  init=0, name="dout_r")
 
-        # Combinational intermediates wrapped in Wires so the tag walker reaches them.
-        empty_w = Wire(Bool(), name=f"empty_w_{u}")
-        full_w  = Wire(Bool(), name=f"full_w_{u}")
-        do_push = Wire(Bool(), name=f"do_push_{u}")
-        do_pop  = Wire(Bool(), name=f"do_pop_{u}")
+        empty_w = Wire(Bool(), name="empty_w")
+        full_w  = Wire(Bool(), name="full_w")
+        do_push = Wire(Bool(), name="do_push")
+        do_pop  = Wire(Bool(), name="do_pop")
 
         empty_w <<= count_r == 0
         full_w  <<= count_r == depth
@@ -121,7 +115,6 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
     # ------------------------------------------------- synthesis verilog
 
     def custom_verilog(self) -> str:
-        u = self._uid
         W = self._elem_w
         D = self._depth
         AW = self._addr_w
@@ -147,7 +140,7 @@ class FIFOPrimitive_via_reg(CustomVerilogComponent):
         dpo    = f"{n}__do_pop"
 
         L: list[str] = []
-        L.append(f"  // --- FIFOPrimitive_via_reg (uid={u}, depth={D}, width={W}) ---")
+        L.append(f"  // --- FIFOPrimitive_via_reg (depth={D}, width={W}) ---")
         L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
         L.append(f"  reg [{AW-1}:0] {wr_ptr};")
         L.append(f"  reg [{AW-1}:0] {rd_ptr};")

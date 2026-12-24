@@ -162,8 +162,8 @@ def test_multiple_blackboxes_each_emit_and_stub():
 
     m = TwoBlackboxes().to_ir(name="TwoBlackboxes", with_clock=False, with_reset=False)
     v = m.to_verilog()
-    # Two custom blocks emitted.
-    assert v.count("// --- blackbox adder ---") == 2
+    assert v.count("// --- blackbox adder ---") == 1
+    assert v.count("  BlackboxAdder u") == 2
 
     sim = Simulator(m)
     # Both outputs read as 0 (no Python model on either blackbox).

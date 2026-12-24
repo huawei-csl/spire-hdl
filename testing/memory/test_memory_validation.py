@@ -110,9 +110,9 @@ class _DupTop(Component):
             out <<= mem.io.read_data
 
 
-def test_duplicate_instance_names_emit_uniquified_arrays():
+def test_repeated_memory_emits_one_array_and_two_instances():
     reset_shared_cache()
     v = _DupTop().to_verilog("dup_top", with_clock=True, with_reset=True)
     decls = [l for l in v.splitlines() if l.strip().startswith("reg [7:0] dup")]
-    names = {l.split()[2].split("[0:")[0] for l in decls}
-    assert len(decls) == 2 and len(names) == 2, f"array decls must be uniquified: {decls}"
+    assert len(decls) == 1
+    assert v.count("  MemoryPrimitive u") == 2

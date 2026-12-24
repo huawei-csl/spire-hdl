@@ -22,7 +22,7 @@ from spire.construction import Input, Output, Register
 from spire.expr import Bool, Const, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid, MemoryIO
+from spire.primitives.primitive_memory import _elem_bit_width, MemoryIO
 from spire.primitives._ram_template import norm_elem_values
 
 
@@ -76,8 +76,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
         self._reset_value = norm_elem_values([self._reset_value], width=self._elem_w, signed=signed,
                                              what="reset_value")[0]
         self._addr_w = max(1, (depth - 1).bit_length())
-        self._uid = _next_uid()
-        self._instance_name = name or f"mem_{self._uid}"
+        self._instance_name = name or "mem"
 
         kwargs = dict(
             write_addr   = Input(UInt(self._addr_w)),
@@ -94,10 +93,6 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
         self.io = MemoryIO(**kwargs)
         self.elaborate()
 
-    @property
-    def name(self) -> str:
-        return f"MemoryPrimitive_via_reg_{self._uid}"
-
     # --------------------------------------------------------- sim model
 
     def elaborate(self) -> None:
@@ -105,7 +100,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
         cells = []
         for i in range(self._depth):
             init_v = self._init[i] if self._init is not None else 0
-            c = Register(UInt(self._elem_w), init=init_v, name=f"cell_{self._uid}_{i}")
+            c = Register(UInt(self._elem_w), init=init_v, name=f"cell_{i}")
             cells.append(c)
 
         # write (with optional reset arm taking priority)
@@ -125,7 +120,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
             read_expr = mux(self.io.read_addr == i, cells[i], read_expr)
 
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), name=f"rd_{self._uid}", reset=False)
+            rd = Register(UInt(self._elem_w), name="rd", reset=False)
             rd <<= mux(self.io.read_enable, read_expr, rd)
             self.io.read_data <<= rd
         else:
@@ -144,7 +139,7 @@ class MemoryPrimitive_via_reg(CustomVerilogComponent):
         rd_port = self.io.read_data.name
 
         lines: list[str] = []
-        lines.append(f"  // --- MemoryPrimitive_via_reg (uid={self._uid}, depth={D}, width={W}) ---")
+        lines.append(f"  // --- MemoryPrimitive_via_reg (depth={D}, width={W}) ---")
         lines.append(f"  reg [{W-1}:0] {n}[0:{D-1}];")
 
         if self._registered_read:

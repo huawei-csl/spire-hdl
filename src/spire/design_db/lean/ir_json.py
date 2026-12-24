@@ -16,13 +16,22 @@ from spire.design_db.lean.structured.ir import Fold, IRComposite, Iter, NDSlice,
 from spire.design_db.lean.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
 from spire.expr import Concat, Const, Expr, HDLType, Op1, Op2, Resize, Signal, Slice, Ternary, flat_emit
-from spire.ir import SpireIR
+from spire.ir import Instance, SpireIR
+from spire.sharing import expression_scope
 
 
 def encode(ir: SpireIR, constants: dict) -> str:
     """Index shared nodes once. Reserve the index before following feedback edges."""
     ir.collect_signals()
     _reject_custom_verilog(ir)
+    if not ir._instances:
+        return json.dumps(_body(ir, constants, {}), separators=(",", ":"))
+    ids = {body: ix for ix, body in enumerate(ir.definitions())}
+    bodies = [_body(body, constants if body is ir else {}, ids) for body in ids]
+    return json.dumps(dict(version=2, root=0, definitions=bodies), separators=(",", ":"))
+
+
+def _body(ir, constants, ids):
     nodes, indices, names = [], {}, []
 
     def ref(e):
@@ -73,8 +82,12 @@ def encode(ir: SpireIR, constants: dict) -> str:
             return ["array" if isinstance(e, IRComposite) else "concat", *map(ref, e.parts)]
         raise DesignDBError(f"unsupported Lean IR node: {type(e).__name__}")
 
-    return json.dumps(dict(name=ir.name, clk=ref(ir.clk), rst=ref(ir.rst), ports=list(map(ref, ir._ports)),
-                           signals=list(map(ref, ir._signals)), nodes=nodes, names=names, constants=constants), separators=(",", ":"))
+    data = dict(name=ir.name, clk=ref(ir.clk), rst=ref(ir.rst), ports=list(map(ref, ir._ports)),
+                signals=list(map(ref, ir._signals)), nodes=nodes, names=names, constants=constants)
+    if ir._instances:
+        data["instances"] = [[i.name, ids[i.target], list(map(ref, i.inputs)), list(map(ref, i.outputs))]
+                             for i in ir._instances]
+    return data
 
 
 def _nat(x):
@@ -90,7 +103,7 @@ def _type(t):
     return HDLType(_nat(w), signed, bit)
 
 
-def _decode(data: dict) -> tuple[SpireIR, dict]:
+def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
     nodes = data["nodes"]
     built = {}
 
@@ -173,7 +186,7 @@ def _decode(data: dict) -> tuple[SpireIR, dict]:
 
     ir = SpireIR(data["name"], False, False)
     # The graph already contains its shared wires. Only iteration unrolling needs fresh ones.
-    with flat_emit():
+    with expression_scope(module=True), flat_emit():
         ir._ports = list(map(get, data["ports"]))
         ir._signals = list(map(get, data["signals"]))
         ir.clk, ir.rst = get(data["clk"]), get(data["rst"])
@@ -182,7 +195,6 @@ def _decode(data: dict) -> tuple[SpireIR, dict]:
         if not isinstance(expr, Expr) or not isinstance(name, str):
             raise ValueError("invalid expression name")
         expr._suggested_name = name
-    ir.with_clock, ir.with_reset = ir.clk is not None, ir.rst is not None
     if any(not isinstance(s, Signal) for s in ir._signals + ir._ports):
         raise ValueError("invalid signal list")
     if len({p.name for p in ir._ports}) != len(ir._ports):
@@ -193,6 +205,23 @@ def _decode(data: dict) -> tuple[SpireIR, dict]:
     for name, port in (("clk", ir.clk), ("rst", ir.rst)):
         if port is not None and not (ir.is_global_io(port, "input") and port.name == name and port.typ.width == 1):
             raise ValueError("invalid framework port")
+    local = {id(s) for s in ir._signals}
+    if len(local) != len(ir._signals) or any(id(p) not in local for p in ir._ports):
+        raise ValueError("invalid local signal list")
+    pins = set()
+    for name, target, inputs, outputs in data.get("instances", []):
+        if resolve is None or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9$]*", name):
+            raise ValueError("invalid instance")
+        child = resolve(_nat(target))
+        inst = Instance(name, child, list(map(get, inputs)), list(map(get, outputs)))
+        for pin in inst.inputs + inst.outputs:
+            if id(pin) not in local or id(pin) in pins or pin.kind != "wire":
+                raise ValueError("invalid instance pin")
+            pins.add(id(pin))
+        for pin in inst.outputs:
+            pin._source_instance = inst
+        inst.validate()
+        ir._instances.append(inst)
     constants = data["constants"]
     if any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in constants):
         raise ValueError("invalid constant name")
@@ -202,8 +231,43 @@ def _decode(data: dict) -> tuple[SpireIR, dict]:
 def decode(text: str) -> tuple[SpireIR, dict]:
     """Accept only the expression vocabulary supported by the Lean bridge."""
     try:
-        return _decode(json.loads(text))
-    except (TypeError, ValueError, AttributeError, IndexError, KeyError, RecursionError) as exc:
+        data = json.loads(text)
+        if "version" not in data:
+            return _decode(data)
+        if _nat(data["version"]) != 2:
+            raise ValueError("unsupported IR version")
+        bodies, active = {}, set()
+
+        def resolve(index):
+            if index in active:
+                raise ValueError("recursive instance graph")
+            if index not in bodies:
+                active.add(index)
+                ir, constants = _decode(data["definitions"][index], resolve)
+                expected = ir._instances
+                ir.collect_signals()
+                if expected != ir._instances:
+                    raise ValueError("unreachable or unordered instance")
+                if ir.needs_clock() and not ir.with_clock:
+                    raise ValueError("missing clock")
+                for s in ir._signals:
+                    if s.kind == "input":
+                        if not ir.is_global_io(s):
+                            raise ValueError("nonlocal input")
+                    elif s._driver is None and s._source_instance is None:
+                        raise ValueError(f"undriven signal {s.name}")
+                if not ir._instances:
+                    ir.analyze()
+                bodies[index] = (ir, constants)
+                active.remove(index)
+            return bodies[index][0]
+
+        root = _nat(data["root"])
+        resolve(root)
+        if len(bodies) != len(data["definitions"]):
+            raise ValueError("unreachable definition")
+        return bodies[root]
+    except (TypeError, ValueError, AttributeError, IndexError, KeyError, RuntimeError) as exc:
         raise DesignDBError(f"invalid elaborated IR: {exc}") from None
 
 
