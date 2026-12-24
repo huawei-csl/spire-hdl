@@ -175,22 +175,17 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
               with_reset: Optional[bool] = None) -> SpireIR:
-        """Lower to Spire IR. Infer framework ports unless overridden. Custom RTL keeps required pins."""
+        """Infer framework ports for new definitions and preserve them on existing instances unless overridden."""
         if hasattr(self, "_instance"):
             ir = copy(self._instance.target)
             ir.name = name or ir.name
             ir._probes = [(None, pin, formal) for formal, pin in self._instance.bindings()]
-            if ir._custom_verilog is not None:
-                if ir.with_clock and with_clock is False:
-                    raise ValueError(f"{ir.name} requires a clock, emit with with_clock=True")
-                if ir.with_reset and with_reset is False:
-                    raise ValueError(f"{ir.name} requires reset, emit with with_reset=True")
-                with_clock = ir.with_clock or with_clock
-                with_reset = ir.with_reset or bool(with_reset)
-            ir._ports = [p for p in ir._ports if p is not ir.clk and p is not ir.rst]
-            ir._signals = [s for s in ir._signals if s is not ir.clk and s is not ir.rst]
-            ir.clk = ir.rst = None
-            ir._attach_clock_reset(with_clock, with_reset)
+            ir._ports = ir._ports.copy()
+            ir._signals = ir._signals.copy()
+            if with_clock is not None or with_reset is not None:
+                clock = (ir.with_clock or bool(with_reset)) if with_clock is None else with_clock
+                reset = (ir.with_reset and clock) if with_reset is None else with_reset
+                ir._set_clock_reset(clock, reset)
             return ir
         # Deterministic default name: the component's class name. Clock/reset are attached after signal
         # collection, once the auto mode can see the registers.
@@ -218,7 +213,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             missing = [p.name for p in ir._ports_of("output") if p._driver is None]
             if missing and not ir.is_blackbox:
                 raise ValueError(f"Partial custom model {ir.name}: missing outputs {missing}")
-        ir._attach_clock_reset(with_clock, with_reset)   # None resolves against the collected design
+        ir._set_clock_reset(with_clock, with_reset)   # None resolves against the collected design
         return ir
 
     def load_ir(self, ir: SpireIR, group=False) -> Self:

@@ -1,4 +1,5 @@
 import random
+from functools import cached_property
 
 from spire.component import Component
 from spire.ir import SpireIR
@@ -151,10 +152,10 @@ class Simulator(SimulatorBase):
         if isinstance(ir, Component):
             ir = ir.to_ir()
         self.m = ir.for_backend(blackboxes="zero", probes=True)
-        self.inputs = [s for s in self.m._signals if self.m.is_global_io(s, "input")]
-        self.outputs = [s for s in self.m._signals if self.m.is_global_io(s, "output")]
+        self.inputs = self.m._ports_of("input")
+        self.outputs = self.m._ports_of("output")
         self.regs = [s for s in self.m._signals if s.kind == "reg"]
-        self.wires = [s for s in self.m._signals if s.kind in WIRE_LIKE_KINDS and not self.m.is_global_io(s)]
+        self.wires = self.m._internals_of(WIRE_LIKE_KINDS)
         self.mems = [s for s in self.m._signals if s.kind == "mem"]
 
         self._by_name = {}
@@ -174,9 +175,7 @@ class Simulator(SimulatorBase):
         self._cache_sig: dict[int, int] = {}
         self._time_steps = 0
 
-        # logging
         self.trace_enabled = False
-        self.traced_expressions = self.m.all_exprs()
         self.trace_history = []
 
         # Use ids instead of Signal objects
@@ -474,6 +473,10 @@ class Simulator(SimulatorBase):
         self._watch_values = out
 
     # logging
+    @cached_property
+    def traced_expressions(self):
+        return self.m.all_exprs()
+
     def log_expression_states(self, expr_list):
         return self._get_expr_snapshot(expr_list)
 

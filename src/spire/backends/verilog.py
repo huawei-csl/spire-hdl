@@ -102,10 +102,11 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     """Emit the top first and each referenced RTL definition once."""
     if collect_signals:
         ir.collect_signals()
+    expanded = None
     if inline and ir._instances and ir._custom_verilog is None:
-        ir = expand(ir, keep_custom=True)
+        expanded = expand(ir, keep_custom=True)
     symbols, used = {}, set()
-    for body in ir.definitions(rtl=True):
+    for body in (expanded or ir).definitions(rtl=True):
         symbol = body.name
         n = 0
         while symbol in used:
@@ -116,14 +117,10 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     lines = [VERILOG_BANNER]
     for body, symbol in symbols.items():
         with expression_scope():
-            module = local_copy(body)
+            module = body if body is expanded else local_copy(body)
             module.name = symbol
             if not ir.with_reset and module.rst is not None:
-                if module._custom_verilog is not None:
-                    raise ValueError(f"{body.name} requires reset, emit with with_reset=True")
-                module._ports = [p for p in module._ports if p is not module.rst]
-                module._signals = [p for p in module._signals if p is not module.rst]
-                module.rst = None
+                module._set_clock_reset(module.with_clock, False)
             lines.append("")
             lines.extend(_emit_module(module, symbols, collect_signals, simplify, cse, balance_mux_trees,
                                       balance_mux_min_n, selection_emission, selection_cfg))

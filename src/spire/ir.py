@@ -63,27 +63,34 @@ class SpireIR:
         self._custom_verilog: str | None = None
         self.clk: Optional[Signal] = None
         self.rst: Optional[Signal] = None
-        self._attach_clock_reset(with_clock, with_reset)   # default clock/reset inputs
+        self._set_clock_reset(with_clock, with_reset)   # default clock/reset inputs
 
-    def _attach_clock_reset(self, with_clock: Optional[bool], with_reset: Optional[bool]) -> None:
-        """Infer framework ports from local state and the reachable child interfaces."""
+    def _set_clock_reset(self, with_clock: Optional[bool], with_reset: Optional[bool]) -> None:
+        """Apply framework port overrides, inferring unspecified ports from the collected design."""
         if with_clock is None:
             with_clock = bool(with_reset) or self.needs_clock()
         if with_reset is None:
             with_reset = with_clock and (bool(self._clocked_internals())
                                          or any(i.target.with_reset for i in self._instances))
 
-        def framework_input(name: str, pos: int) -> Signal:
+        def framework_input(pin: Optional[Signal], enabled: bool, name: str, pos: int) -> Optional[Signal]:
+            if enabled == (pin is not None):
+                return pin
+            if not enabled:
+                if self._custom_verilog is not None:
+                    option = "clock" if name == "clk" else "reset"
+                    raise ValueError(f"{self.name} requires {option}, emit with with_{option}=True")
+                self._ports = [p for p in self._ports if p is not pin]
+                self._signals = [s for s in self._signals if s is not pin]
+                return None
             self._check_port_name(name)
             s = Signal(typ=Bool(), kind="input", name=name)
             self._signals.insert(pos, s)
             self._ports.insert(pos, s)
             return s
 
-        if with_clock and self.clk is None:
-            self.clk = framework_input("clk", 0)
-        if with_reset and self.rst is None:
-            self.rst = framework_input("rst", 1 if self.clk is not None else 0)
+        self.clk = framework_input(self.clk, with_clock, "clk", 0)
+        self.rst = framework_input(self.rst, with_reset, "rst", int(with_clock))
 
     @property
     def with_clock(self) -> bool:
@@ -208,7 +215,8 @@ class SpireIR:
         return self._is_port(s)
 
     def _internals_of(self, kinds) -> List[Signal]:
-        return [s for s in self._signals if s.kind in kinds and not self.is_global_io(s)]
+        port_ids = {id(p) for p in self._ports}
+        return [s for s in self._signals if s.kind in kinds and id(s) not in port_ids]
 
     def get_spec(self) -> Dict[str, HDLType]:
         spec = {}
@@ -361,7 +369,6 @@ class _SignalCollector(ExprVisitor[None]):
         super().__init__()
         self.m = ir
         self.port_ids = {id(p) for p in ir._ports}
-        self.in_list = set(self.port_ids)
         self._seen_instances: set[Instance] = set()
         self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
         self._auto_ix = 0  # per-design counter for the auto-wire naming scheme
@@ -389,9 +396,7 @@ class _SignalCollector(ExprVisitor[None]):
                 s.name = f"sig_{self._auto_ix}"
                 self._auto_ix += 1
             self._uniquify(s)
-            if sid not in self.in_list:
-                self.m._signals.append(s)
-                self.in_list.add(sid)
+            self.m._signals.append(s)
         # Walk children explicitly. Unlike `expr_children` (which treats regs as comb-depth-zero leaves for
         # analyzer purposes), the collector must traverse reg drivers too — otherwise externally-created
         # Registers/Wires chained to design outputs would be missed.

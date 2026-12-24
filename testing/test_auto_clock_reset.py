@@ -76,6 +76,19 @@ def test_spire_ir_round_trip_preserves_ports_and_logic():
         assert sim.peek("y") == 256
 
 
+def test_wrapped_ir_preserves_explicit_framework_ports_and_isolates_overrides():
+    for ir in (_Acc().to_ir(with_reset=False), _Adder().to_ir(with_clock=True, with_reset=True)):
+        wrapped = Component.from_ir(ir)
+        original = _port_names(ir)
+        view = wrapped.to_ir()
+        assert _port_names(view) == original
+        assert view.clk is ir.clk and view.rst is ir.rst
+        data = [name for name in original if name not in ("clk", "rst")]
+        assert _port_names(wrapped.to_ir(with_reset=False)) == ["clk", *data]
+        assert _port_names(wrapped.to_ir(with_reset=True)) == ["clk", "rst", *data]
+        assert _port_names(ir) == original
+
+
 def test_combinational_design_gets_no_clock_or_reset():
     reset_shared_cache()
     m = _Adder().to_ir("add")
