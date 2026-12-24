@@ -344,6 +344,19 @@ def test_unsupported_config_falls_back_and_captures_are_rejected():
         Pair(Capture)
 
 
+def test_parent_must_use_child_ports_for_wiring():
+    class Parent(Inc):
+        def elaborate(self):
+            stage = Acc()
+            stage.io.x <<= self.io.x
+            self.io.y <<= stage.total
+
+    with pytest.raises(ValueError, match="foreign signal 'total'"):
+        Parent().to_ir()
+    with pytest.raises(ValueError, match="foreign signal 'total'"):
+        Pair(Parent)
+
+
 def test_two_rams_share_rtl_and_keep_independent_stores():
     from spire.primitives.primitive_ram import RamPrimitive
 
@@ -433,7 +446,7 @@ def test_occurrence_skips_new_and_rebinds_port_aliases():
     calls = []
 
     class Tagged(Inc):
-        __slots__ = ("tag",)
+        __slots__ = ("tag", "result")
 
         def __new__(cls, *, tag):
             calls.append(tag)
@@ -443,11 +456,13 @@ def test_occurrence_skips_new_and_rebinds_port_aliases():
             super().__init__()
             self.tag = tag
             self.result = self.io.y
+            self.operand = self.io.x
 
     top = Pair(lambda width: Tagged(tag=width))
     assert calls == [4]
     assert top.hi.tag == 4
     assert top.lo.result is top.lo.io.y and top.hi.result is top.hi.io.y
+    assert top.lo.operand is top.lo.io.x and top.hi.operand is top.hi.io.x
 
 
 def test_unused_output_of_live_occurrence_is_probeable():

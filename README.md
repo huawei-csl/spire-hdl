@@ -265,7 +265,7 @@ class Sum3Hierarchical(Component):
         add_abc.io.b <<= self.io.c
         self.io.sum <<= add_abc.io.sum
 
-print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # one flat module, built from embedded components
+print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # top module and two adder definitions
 ```
 
 ### Reusing a component
@@ -280,7 +280,9 @@ standalone register in a direct IR design, connect it to an output.
 
 The default assumes that constructor arguments and build context determine the hardware. Treat
 shared configuration, internal signals and module definitions as read-only after elaboration.
-Wire each occurrence through its own `.io`. Use `class Adder(Component, shareable=False)` for per-call
+Wire each occurrence through its own `.io`. Reading a child register directly in parent logic raises
+an error during lowering. Expose the value through a child output or use a simulator probe to inspect it.
+Use `class Adder(Component, shareable=False)` for per-call
 side effects, mutable state or fresh randomness. This also keeps enclosing modules from reusing
 that occurrence. Unsupported configuration values fall back to fresh elaboration.
 

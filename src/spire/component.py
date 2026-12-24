@@ -55,7 +55,9 @@ class _ComponentMeta(abc.ABCMeta):
                 obj, target = definitions[key]
                 return obj._occurrence(target)
 
-            with expression_scope(module=True) as local, fresh_condition_scope():
+            # Standalone designs can be wired or rewritten after construction. Only
+            # nested definitions need a private scope to protect their internals.
+            with expression_scope(module=not root) as local, fresh_condition_scope():
                 obj = super().__call__(*args, **kwargs)
                 obj._finalize()
                 if root and not isinstance(obj, CustomVerilogComponent):
@@ -64,11 +66,6 @@ class _ComponentMeta(abc.ABCMeta):
                     # Shells can receive their graph later through load_ir().
                     return obj
                 target = obj.to_ir()
-                for s in target._signals:
-                    # Formal IO can be supplied by the caller. Only a reference that
-                    # bypasses that interface captures an enclosing signal.
-                    if s._scope is not local.scope and not target._is_port(s):
-                        raise ValueError(f"{cls.__name__} captured foreign signal '{s.name}', use an input port")
                 if any(p._driver is not None for p in target.data_ports("input")):
                     local.shareable = False
 
@@ -107,13 +104,10 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         child = object.__new__(type(self))
         state = object.__getstate__(self)
         attrs, slots = state if isinstance(state, tuple) else (state, {})
-        child.__dict__.update(attrs or {})
-        for name, value in slots.items():
-            object.__setattr__(child, name, value)
-        child.io = self.get_ios().get_wire_clone()
+        io = self.get_ios().get_wire_clone()
         inst = Instance("", target, [], [])
         pins = {}
-        for formal, pin in zip(self.get_ios().signals(), child.io.signals(), strict=True):
+        for formal, pin in zip(self.get_ios().signals(), io.signals(), strict=True):
             pins[id(formal)] = pin
             pin._pin_direction = formal.kind
             if formal.kind == "input" and formal._driver is not None:
@@ -121,9 +115,9 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
                 pin._driver, formal._driver = formal._driver, None
             if formal.kind == "output":
                 pin._source_instance = inst
-        for name, value in vars(child).items():
-            if id(value) in pins:  # aliases such as self.result = self.io.result
-                setattr(child, name, pins[id(value)])
+        for name, value in ((attrs or {}) | slots).items():
+            object.__setattr__(child, name, pins.get(id(value), value))
+        child.io = io
         inst.inputs = [pins[id(p)] for p in target.data_ports("input")]
         inst.outputs = [pins[id(p)] for p in target.data_ports("output")]
         child._instance = inst
@@ -206,6 +200,10 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             else:
                 raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
         ir.collect_signals()
+        scope = shared_cache().scope
+        for s in ir._signals:
+            if s._scope is not scope and not ir._is_port(s):
+                raise ValueError(f"{self.name} captured foreign signal '{s.name}', connect through component IO")
         if isinstance(self, CustomVerilogComponent):
             with_clock = self.requires_clock or with_clock
             with_reset = self.requires_reset or bool(with_reset)
