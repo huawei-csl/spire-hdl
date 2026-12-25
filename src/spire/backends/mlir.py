@@ -36,7 +36,6 @@ class _MlirEmitter(ExprVisitor[str]):
         self._next = 0
         self._constants: Dict[Tuple[int, int], str] = {}
         self._clock: Optional[str] = None
-        self._port_ids = {id(p) for p in ir._ports}
         self._firmem: Dict[int, str] = {}   # id(memory) -> type, for the memories emitted as seq.firmem
 
     # ------------------------------------------------------------- module
@@ -117,8 +116,7 @@ class _MlirEmitter(ExprVisitor[str]):
         return self._constant(e.value, e.typ.width)
 
     def visit_signal(self, e: Signal) -> str:
-        # Inputs of embedded components keep their kind; only the design's own ports are module arguments.
-        if e.kind == "reg" or (e.kind == "input" and id(e) in self._port_ids):
+        if e.kind in ("input", "reg"):
             return f"%{e.name}"
         if e._driver is None:
             raise ValueError(f"Signal '{e.name}' ({e.kind}) has no driver.")

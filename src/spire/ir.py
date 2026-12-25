@@ -96,8 +96,9 @@ class SpireIR:
         self.clk = port(self.clk, "clk", clock or reset, 0)
         self.rst = port(self.rst, "rst", reset, 1)
 
-    def data_ports(self, kind: str):
-        return [p for p in self._ports if p.kind == kind and p is not self.clk and p is not self.rst]
+    def data_ports(self, kind: str | None = None) -> list[Signal]:
+        return [p for p in self._ports if p is not self.clk and p is not self.rst
+                and (kind is None or p.kind == kind)]
 
     @property
     def is_blackbox(self) -> bool:
@@ -407,19 +408,12 @@ class _SignalCollector(ExprVisitor[None]):
             peers = (*inst.inputs, *inst.outputs)
         if sid not in self.port_ids:
             self.m._signals.append(s)
-        # Walk children explicitly. Unlike `expr_children` (which treats regs as comb-depth-zero leaves for
-        # analyzer purposes), the collector must traverse reg drivers too — otherwise externally-created
-        # Registers/Wires chained to design outputs would be missed.
-        if isinstance(s, _MemoryArray):
-            for p in s._iter_ports():
-                self.visit(p)
-        else:
-            parent = getattr(s, "_memory_parent", None)
-            if parent is not None:
-                self.visit(parent)
-            if s._driver is not None and not (sid in self.port_ids and s.kind == "input"):
-                # Never cross this design's own input ports: their drivers belong to an enclosing design.
+        # Collection also follows register drivers and inline inputs before localization.
+        if s.kind == "reg" or (s.kind == "input" and sid not in self.port_ids):
+            if s._driver is not None:
                 self.visit(s._driver)
+        else:
+            self._walk(s)
         for peer in peers:
             self.visit(peer)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import List
 
 from spire import VERILOG_BANNER
-from spire.expr import WIRE_LIKE_KINDS, Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, fit_width
+from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, fit_width
 from spire.memory import _ArrayIndex
 from spire.sharing import expression_scope
 from spire.hierarchy import expand, local_copy
@@ -197,7 +197,7 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
         if s.kind == "mem":
             raise ValueError(f"Memory {s.name} requires a custom Verilog implementation")
 
-    wires = ir._internals_of(WIRE_LIKE_KINDS)
+    wires = ir._internals_of(("wire",))
     regs = ir._internals_of(("reg",))
     lines.append('// Wires')
     for w in wires:

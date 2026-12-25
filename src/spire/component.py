@@ -254,7 +254,6 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         an ``ImportedComponent``. Non-identifier ports (a[0]) get sanitized field names; the Signal keeps ``.name``.
         """
         ir.collect_signals()
-        port_signals = [p for p in ir._ports if p is not ir.clk and p is not ir.rst]
 
         def sanitize(n: str) -> str:
             s = ''.join(c if (c.isalnum() or c == '_') else '_' for c in n)
@@ -264,7 +263,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
         used: Dict[str, int] = {}
         values: Dict[str, Signal] = {}
-        for sig in port_signals:
+        for sig in ir.data_ports():
             base = sanitize(sig.name)
             idx = used.get(base, 0)
             used[base] = idx + 1

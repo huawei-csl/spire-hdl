@@ -152,9 +152,13 @@ def test_child_only_clock_state_and_probes():
     assert ir.clk is not None and ir.rst is not None
     assert detect_class(ir) == "sequential"
     sim = Simulator(ir).set("a", 2).set("b", 5)
+    sim.watch(top.hi.io.y, alias="hi")
+    assert sim.peek_next("u1.total") == 6
     sim.step()
     assert sim.peek_outputs() == {"y": 3, "z": 6}
-    assert sim.peek("u1.total") == 6
+    assert sim.get_watch("hi") == sim.peek("u1.total") == 6
+    snapshot = sim.log_expression_states([top.lo.io.y, top.hi.io.y])
+    assert [value for _, value in snapshot] == [3, 6]
     with pytest.raises(ValueError, match="Ambiguous"):
         sim.peek(top.hi.definition.ir._internals_of(("reg",))[0])
     assert len(sim.regs) == 2

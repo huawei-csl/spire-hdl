@@ -54,15 +54,10 @@ class InterfaceMismatch(ValueError):
 Port = Dict[str, object]          # {"name", "width", "signed", "dir"} — the design_db port_spec format
 
 
-def _clock_ports(ir) -> set:
-    return {id(x) for x in (getattr(ir, 'clk', None), getattr(ir, 'rst', None)) if x is not None}
-
-
 def ir_ports(ir) -> List[Port]:
     """Data ports only: the framework clock/reset are not part of the Lean interface."""
-    skip = _clock_ports(ir)
     return [{"name": p.name, "width": p.typ.width, "signed": bool(getattr(p.typ, "signed", False)), "dir": p.kind}
-            for p in ir._ports if p.kind in ("input", "output") and id(p) not in skip]
+            for p in ir.data_ports()]
 
 
 def data_ports(ports: Sequence[Port], clock: Optional[Dict[str, Optional[str]]]) -> List[Port]:

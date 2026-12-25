@@ -6,7 +6,7 @@ from typing import Dict, List, Tuple, Optional, Any
 
 from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import AbstractAdapter, conv_aag_into_graph
-from spire.expr import Concat, Resize, Signal, Ternary, Bool, Const, Op1, Op2, WIRE_LIKE_KINDS, Slice
+from spire.expr import Concat, Resize, Signal, Ternary, Bool, Const, Op1, Op2, Slice
 from spire.visitor import ExprVisitor
 
 # ---- AIGER literals helpers -------------------------------------------------
@@ -655,11 +655,8 @@ class AigerExporter:
         key = id(s)
         if key in self._sig_bits:
             return self._sig_bits[key]
-        # Top inputs & regs are pre-allocated (and thus cached above); wires/outputs are computed
-        # from drivers. A signal with kind=="input" that reaches here is *not* a top port (those hit
-        # the cache) — it's a sub-component input spliced in by composition, so it follows its driver
-        # like a wire (membership, not raw kind, decides what's a primary input).
-        if s.kind in WIRE_LIKE_KINDS:
+        # Inputs and registers are already cached.
+        if s.kind in ("wire", "output"):
             # protect against comb loops
             if s._driver is None:
                 raise ValueError(f"Signal '{s.name}' ({s.kind}) has no driver.")  # same error as the simulator

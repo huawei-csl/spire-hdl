@@ -3,8 +3,7 @@ from functools import cached_property
 
 from spire.component import Component
 from spire.ir import SpireIR
-from spire.expr import *
-from spire.expr import Signal, Expr, Const, Op1, Op2, Ternary, Concat, Slice, Resize, WIRE_LIKE_KINDS
+from spire.expr import Signal, Expr, Const, Op1, Op2, Ternary, Concat, Slice, Resize
 from spire.memory import _MemoryArray, _ArrayIndex
 from spire.simulator_base import SimulatorBase
 from spire.visitor import ExprVisitor
@@ -155,7 +154,7 @@ class Simulator(SimulatorBase):
         self.inputs = self.m._ports_of("input")
         self.outputs = self.m._ports_of("output")
         self.regs = [s for s in self.m._signals if s.kind == "reg"]
-        self.wires = self.m._internals_of(WIRE_LIKE_KINDS)
+        self.wires = self.m._internals_of(("wire",))
         self.mems = [s for s in self.m._signals if s.kind == "mem"]
 
         self._by_name = {}
@@ -184,13 +183,7 @@ class Simulator(SimulatorBase):
 
         rng = random.Random(seed)
         for r in self.regs:
-            init_bits = 0
-            if r._no_reset:
-                init_bits = rng.getrandbits(r.typ.width)
-            elif r._init is not None:
-                init_bits = self._eval_expr_bits(r._init)
-                init_bits = _resize_bits(init_bits, r._init.typ.width, r.typ.width, r._init.typ.signed)
-            self._reg[_sid(r)] = _to_unsigned(init_bits, r.typ.width)
+            self._reg[_sid(r)] = rng.getrandbits(r.typ.width) if r._no_reset else self._reset_bits(r)
 
         # Memory contents: { id(mem) -> list[int] of length depth }. Initialisation comes from
         # Memory.init_sim_state (zeros, or `init=…` if given).
@@ -254,14 +247,8 @@ class Simulator(SimulatorBase):
         self._in[_sid(self.m.rst)] = 1 if asserted else 0
         if asserted:
             for r in self.regs:
-                if r._no_reset:
-                    continue
-                if r._init is not None:
-                    v = self._eval_expr_bits(r._init)
-                    v = _resize_bits(v, r._init.typ.width, r.typ.width, r._init.typ.signed)
-                else:
-                    v = 0
-                self._reg[_sid(r)] = _to_unsigned(v, r.typ.width)
+                if not r._no_reset:
+                    self._reg[_sid(r)] = self._reset_bits(r)
         self._invalidate()  # the rst line changed either way — combinational cones must recompute
         self._capture_watches()
         return self
@@ -292,7 +279,7 @@ class Simulator(SimulatorBase):
     # Internals
     # -----------------------------
 
-    def _resolve(self, ref: Union[str, Signal]) -> Signal:
+    def _resolve(self, ref: str | Signal) -> Signal:
         if isinstance(ref, Signal):
             mapped = self._by_id.get(id(ref), ref)
             if mapped is None:
@@ -309,30 +296,21 @@ class Simulator(SimulatorBase):
         self._expr_eval.clear_cache()
         self._cache_sig.clear()
 
-    def _compute_next_state(self) -> dict[int, int]:
-        """Compute next-state values for all registers without committing.
+    @staticmethod
+    def _reset_bits(reg: Signal) -> int:
+        return _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
 
-        A memory's registered read is an ordinary capture ``Register`` in the primitive (it
-        has a real ``_driver``), so there is no longer any externally-managed register to skip
-        here — it evaluates like any other reg, sampling pre-edge memory before ``step`` runs.
-        """
-        res: dict[int, int] = {}
-        rst_high = self.m.rst is not None and self._in.get(_sid(self.m.rst), 0) != 0
-        for r in self.regs:
-            if rst_high and not r._no_reset:
-                if r._init is not None:
-                    init_bits = self._eval_expr_bits(r._init)
-                    v = _resize_bits(init_bits, r._init.typ.width, r.typ.width, r._init.typ.signed)
-                else:
-                    v = 0
-                res[_sid(r)] = _to_unsigned(v, r.typ.width)
-            else:
-                drv = r._driver
-                if drv is None:
-                    raise ValueError(f"Register '{r.name}' has no next-state assignment.")
-                nxt_bits = self._eval_expr_bits(drv)
-                res[_sid(r)] = _resize_bits(nxt_bits, drv.typ.width, r.typ.width, drv.typ.signed)
-        return res
+    def _next_bits(self, reg: Signal) -> int:
+        if not reg._no_reset and self.m.rst is not None and self._in[_sid(self.m.rst)]:
+            return self._reset_bits(reg)
+        drv = reg._driver
+        if drv is None:
+            raise ValueError(f"Register '{reg.name}' has no next-state assignment.")
+        return _resize_bits(self._eval_expr_bits(drv), drv.typ.width, reg.typ.width, drv.typ.signed)
+
+    def _compute_next_state(self) -> dict[int, int]:
+        """Sample all register inputs before committing any updates."""
+        return {_sid(r): self._next_bits(r) for r in self.regs}
 
     # ------- Expression evaluation (to bit patterns) -------
 
@@ -341,13 +319,11 @@ class Simulator(SimulatorBase):
         if sid in self._cache_sig:
             return self._cache_sig[sid]
 
-        if self.m.is_global_io(s, "input"):
-            bits = _to_unsigned(self._in.get(_sid(s), 0), s.typ.width)
-
+        if s.kind == "input":
+            bits = self._in[sid]
         elif s.kind == "reg":
-            bits = _to_unsigned(self._reg.get(_sid(s), 0), s.typ.width)
-
-        elif s.kind in WIRE_LIKE_KINDS:
+            bits = self._reg[sid]
+        elif s.kind in ("wire", "output"):
             if s._driver is None:
                 raise ValueError(f"Signal '{s.name}' ({s.kind}) has no driver.")
             visiting = self._expr_eval._visiting
@@ -372,17 +348,6 @@ class Simulator(SimulatorBase):
         """Evaluate expression *e* to a bit-pattern of width ``e.typ.width``."""
         return self._expr_eval.visit(e)
 
-    # --- helpers to convert ---
-    def _bits_to_int(self, bits):
-        """Convert either an int or a list of 0/1 bits (LSB first) to Python int."""
-        if isinstance(bits, int):
-            return bits
-        v = 0
-        for i, b in enumerate(bits):
-            if b & 1:
-                v |= 1 << i
-        return v
-
     def _resolve_expr(self, what):
         """Resolve string or Signal/Expr into an Expr. Avoid equality tests."""
         if isinstance(what, (str, Signal)):
@@ -396,15 +361,10 @@ class Simulator(SimulatorBase):
         """All signal names (inputs, outputs, wires, regs)."""
         return [s.name for s in self.m._signals]
 
-    def peek(self, what): # not converted to sign
-        """Return current integer value of a Signal or Expr."""
+    def peek(self, what) -> int:
+        """Return the unsigned bit pattern of a signal or expression."""
         e = self._resolve_expr(what)
-
-        if isinstance(e, Signal) and e.kind == "reg":
-            bits = self._reg[_sid(e)]  # use the register state
-        else:
-            bits = self._eval_signal_bits(e) if isinstance(e, Signal) else self._eval_expr_bits(e)
-        return self._bits_to_int(bits)
+        return self._eval_signal_bits(e) if isinstance(e, Signal) else self._eval_expr_bits(e)
 
     def peek_next(self, reg_name):
         """Compute a register's next-state value."""
@@ -412,20 +372,10 @@ class Simulator(SimulatorBase):
         reg = self._resolve(reg_name)
         if reg.kind != "reg":
             raise KeyError(f"{reg_name} is not a register.")
-        if self.m.rst is not None and self._in.get(_sid(self.m.rst), 0) and not reg._no_reset:
-            # While reset is asserted, the next state is the init value, not the driver.
-            init_bits = _to_unsigned(reg._init.value if reg._init is not None else 0, reg.typ.width)
-            return self._bits_to_int(init_bits)
-        drv = reg._driver
-        if drv is None:
-            raise ValueError(f"Register '{reg_name}' has no next-state.")
-        # evaluate next expression and resize to reg width
-        nxt_bits = self._eval_expr_bits(drv)
-        nxt_bits = _resize_bits(nxt_bits, drv.typ.width, reg.typ.width, drv.typ.signed)
-        return self._bits_to_int(nxt_bits)
+        return self._next_bits(reg)
 
     def watch(self, what, alias: str | None = None):
-        """Register a probe; value captured at each eval()/tick()."""
+        """Capture a probe on eval(), step() and reset()."""
         e = self._resolve_expr(what)
         name = alias
         if name is None:
@@ -450,18 +400,7 @@ class Simulator(SimulatorBase):
     def _capture_watches(self):
         if not hasattr(self, "_watches"):
             return
-        out = {}
-        for name, e in self._watches.items():
-            if isinstance(e, Signal) and e.kind == "input":
-                bits = self._in[_sid(e)]
-            elif isinstance(e, Signal) and e.kind == "reg":
-                bits = self._reg[_sid(e)]  # use the register state
-            elif isinstance(e, Signal):
-                bits = self._eval_signal_bits(e)
-            else:
-                bits = self._eval_expr_bits(e)
-            out[name] = self._bits_to_int(bits)
-        self._watch_values = out
+        self._watch_values = {name: self.peek(e) for name, e in self._watches.items()}
 
     # logging
     @cached_property
@@ -469,20 +408,12 @@ class Simulator(SimulatorBase):
         return self.m.all_exprs()
 
     def log_expression_states(self, expr_list):
-        return self._get_expr_snapshot(expr_list)
-
-    def _get_expr_snapshot(self, expr_list):
-        values = []
-        for e in expr_list:
-            v_bits = self._eval_signal_bits(e) if isinstance(e, Signal) else self._eval_expr_bits(e)
-            values.append((e, self._bits_to_int(v_bits)))
-        return values
+        return [(e, self.peek(e)) for e in expr_list]
 
     def record_expr_snapshot(self):
         if self.trace_enabled:
-            state = self._get_expr_snapshot(self.traced_expressions)
-            state_id_dict = dict([(id(e), v) for e, v in state])
-            self.trace_history.append(state_id_dict)
+            state = self.log_expression_states(self.traced_expressions)
+            self.trace_history.append({id(e): v for e, v in state})
 
     def get_traced_expr_names(self):
         names_dict = {}
