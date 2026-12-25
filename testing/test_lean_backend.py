@@ -5,9 +5,9 @@ import sys
 
 import pytest
 
-from spire import SpireIR, UInt
+from spire import Component, SpireIR, UInt
 from spire.backends.lean import LeanExportOptions, export_project
-from spire.structured import IRComposite, Scan
+from spire.structured import Fold, IRComposite, Scan
 
 
 def test_source_and_project_need_neither_lake_nor_database(tmp_path):
@@ -41,6 +41,27 @@ def test_source_options_and_legacy_api():
     assert bridge.ir_to_lean(ir, options=options) == ir.to_lean(options=options)
     assert "namespace Alternate" in ir.to_lean(options=options)
     assert "namespace Circuit" in ir.to_lean()
+
+
+@pytest.mark.lean
+def test_parent_fold_feeds_earlier_child_fold(tmp_path):
+    child = SpireIR("Child")
+    x = child.input(UInt(4), "x")
+    y = child.output(UInt(4), "y")
+    inner = Fold(lambda h, k: h, IRComposite([x]), [0])
+    y <<= inner[0]
+
+    parent = SpireIR("Parent")
+    stage = Component.from_ir(child)
+    outer = Fold(lambda h, k: h, IRComposite([parent.input(UInt(4), "x")]), [0])
+    stage.io.x <<= outer[0]
+    result = parent.output(UInt(4), "y")
+    result <<= stage.io.y
+
+    project = export_project(parent, tmp_path)
+    source = (project / "Circuit.lean").read_text()
+    assert source.index(f"def fold{outer.uid} ") < source.index(f"def init{inner.uid} ")
+    subprocess.run(["lake", "build"], cwd=project, check=True)
 
 
 @pytest.mark.lean

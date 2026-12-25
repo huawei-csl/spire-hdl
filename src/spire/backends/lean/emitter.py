@@ -332,7 +332,8 @@ def ir_to_lean(ir, *, options: LeanExportOptions | None = None) -> str:
         roots = [*body._ports_of("output"), *(r._driver for r in regs), *(p for i in order for p in i.inputs)]
         nodes = [] if options.flat else list(iter_structured(roots))
         structured |= bool(nodes)
-        folds = sorted((e for e in nodes if isinstance(e, Iter)), key=lambda e: e.uid)
+        # Inlining can make an earlier-created child fold depend on a later parent fold.
+        folds = [e for e in nodes if isinstance(e, Iter)]
         if folds and order:  # top-level step definitions cannot reference eval's local child lets
             raise CycleError()
         if body is not ir:

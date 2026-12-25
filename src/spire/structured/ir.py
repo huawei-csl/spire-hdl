@@ -164,16 +164,23 @@ def _select(x, spec, d: int, k: int = 1):
 
 
 def iter_structured(roots) -> Iterator[IRComposite]:
-    """Every structured node reachable from `roots`, following expression children *and* the structural
-    links (`NDSlice.base`, `Iter.init`, a structured `Iter.over`) that `expr_children` does not know."""
-    seen, stack = set(), list(roots)
+    """Yield each structured node once, after its hardware and structural dependencies."""
+    seen, stack = set(), [(root, False) for root in roots]
     while stack:
-        e = stack.pop()
+        e, emit = stack.pop()
+        if emit:
+            yield e
+            continue
         if e is None or id(e) in seen:
             continue
         seen.add(id(e))
         if isinstance(e, IRComposite):
-            yield e
-            stack += [x for x in (getattr(e, "base", None), getattr(e, "init", None), getattr(e, "over", None))
-                      if isinstance(x, IRComposite)]
-        stack += expr_children(e)
+            stack.append((e, True))
+        # Unrolled parts can omit values used by the structured representation.
+        if isinstance(e, NDSlice):
+            stack.append((e.base, False))
+        elif isinstance(e, Iter):
+            stack.append((e.init, False))
+            if isinstance(e.over, IRComposite):
+                stack.append((e.over, False))
+        stack.extend((child, False) for child in expr_children(e))
