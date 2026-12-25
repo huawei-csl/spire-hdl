@@ -1,5 +1,4 @@
 import abc
-from copy import copy
 from dataclasses import dataclass
 import warnings
 from typing import Dict, List, Optional
@@ -147,30 +146,27 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         """Lower to Spire IR and analyze combinational cones."""
         return self.to_ir(name).analyze(**opts)
 
+    def _check_scope(self, ir: SpireIR) -> None:
+        # VerifiedComponent may request IR during build(), before _finalize().
+        scope = getattr(self, "_scope", shared_cache().scope)
+        for s in ir._signals[len(ir._ports):]:
+            if s._scope is not scope:
+                raise ValueError(f"{ir.name} captured foreign signal '{s.name}', connect through component IO")
+
     def to_ir(self, name: Optional[str] = None) -> SpireIR:
         """Lower one definition with the framework ports required by its hardware."""
         if hasattr(self, "_instance"):
-            ir = copy(self._instance.target)
-            ir.name = name or ir.name
-            # Direct custom RTL already has aliases for both its pins and model.
-            if not isinstance(self, CustomVerilogComponent):
-                ir._probes = [(None, pin, formal) for formal, pin in self._instance.bindings()]
-            ir._ports = ir._ports.copy()
-            ir._signals = ir._signals.copy()
-            return ir
+            target = self._instance.target
+            probes = target._probes if isinstance(self, CustomVerilogComponent) else [
+                (None, pin, formal) for formal, pin in self._instance.bindings()]
+            return target._view(name=name, probes=probes)
         ir = SpireIR(name or self.name)
         for sig in self.get_ios().signals():
             if sig.name in ("clk", "rst"):
                 raise ValueError(f"IO leaf '{sig.name}' is reserved for framework clock and reset inputs")
-            if sig.kind == "input":
-                ir.add_input(sig)
-            elif sig.kind == "output":
-                ir.add_output(sig)
-            else:
-                raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
+            ir._add_port(sig)
         custom = isinstance(self, CustomVerilogComponent)
-        # VerifiedComponent may request IR during build(), before _finalize().
-        ir._collect_signals(scope=getattr(self, "_scope", shared_cache().scope))
+        ir._collect_signals(component=self)
         ir._infer_ports(self if custom else None)
         if custom:
             ir._custom_verilog = self.custom_verilog()

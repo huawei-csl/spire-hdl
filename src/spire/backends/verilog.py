@@ -117,7 +117,10 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     lines = [VERILOG_BANNER]
     for body, symbol in symbols.items():
         with expression_scope():
-            module = body if body is expanded else local_copy(body)
+            if body._custom_verilog is not None:
+                module = body._view()  # Only the module name can change.
+            else:
+                module = body if body is expanded else local_copy(body)
             module.name = symbol
             lines.append("")
             lines.extend(_emit_module(module, symbols, collect_signals, simplify, cse, balance_mux_trees,

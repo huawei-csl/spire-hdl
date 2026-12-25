@@ -21,10 +21,6 @@ from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
 
 
-# Only Component lowering checks construction scopes. None is a valid outer scope.
-_UNCHECKED = object()
-
-
 @dataclass(eq=False)
 class Instance:
     """One occurrence. Bindings are parent-local nets in formal port order per direction."""
@@ -141,14 +137,18 @@ class SpireIR:
         self.collect_signals()
         return expand(self, blackboxes=blackboxes, probes=True)
 
+    def _view(self, *, name=None, probes=()) -> SpireIR:
+        """Share logic while keeping collection, port inference and probe aliases local."""
+        view = copy(self)
+        view.name = name or self.name
+        view._ports = self._ports.copy()
+        view._signals = self._signals.copy()
+        view._instances = self._instances.copy()
+        view._probes = probes
+        return view
+
     def for_backend(self, *, blackboxes="reject", probes=False) -> SpireIR:
-        # Recollecting only live outputs must not remove state or framework
-        # ports from a probeable graph still in use by a simulator.
-        view = self
-        if self._probes and not probes:
-            view = copy(self)
-            view._ports = self._ports.copy()
-            view._probes = ()
+        view = self._view() if self._probes and not probes else self
         view.collect_signals(probes=probes)
         if view._instances or view.is_blackbox:
             from spire.hierarchy import expand
@@ -160,37 +160,29 @@ class SpireIR:
         if any(p.name == name for p in self._ports):
             raise ValueError(f"Duplicate port name {name!r}")
 
-    def input(self, typ: HDLType, name: str) -> Signal:
-        self._check_port_name(name)
-        s = Signal(typ=typ, kind="input", name=name)
-        self._signals.append(s)
-        self._ports.append(s)
-        return s
-
-    def add_input(self, signal: Signal) -> None:
-        if signal.kind != "input":
-            signal.kind = "input"
-        if id(signal) in [id(s) for s in self._signals]:
+    def _add_port(self, signal: Signal, kind: str | None = None) -> Signal:
+        kind = kind or signal.kind
+        if kind not in ("input", "output"):
+            raise ValueError(f"Signal {signal.name} has unsupported kind '{kind}'")
+        if any(signal is s for s in self._signals):
             raise ValueError("Signal already exists in module.")
         self._check_port_name(signal.name)
+        signal.kind = kind
         self._signals.append(signal)
         self._ports.append(signal)
+        return signal
+
+    def input(self, typ: HDLType, name: str) -> Signal:
+        return self._add_port(Signal(typ, "input", name))
 
     def output(self, typ: HDLType, name: str) -> Signal:
-        self._check_port_name(name)
-        s = Signal(typ=typ, kind="output", name=name)
-        self._signals.append(s)
-        self._ports.append(s)
-        return s
+        return self._add_port(Signal(typ, "output", name))
+
+    def add_input(self, signal: Signal) -> None:
+        self._add_port(signal, "input")
 
     def add_output(self, signal: Signal) -> None:
-        if signal.kind != "output":
-            signal.kind = "output"
-        if id(signal) in [id(s) for s in self._signals]:
-            raise ValueError("Signal already exists in module.")
-        self._check_port_name(signal.name)
-        self._signals.append(signal)
-        self._ports.append(signal)
+        self._add_port(signal, "output")
 
     def wire(self, typ: HDLType, name: str) -> Signal:
         s = Signal(typ=typ, kind="wire", name=name)
@@ -237,14 +229,23 @@ class SpireIR:
         if self._custom_verilog is None:
             self._infer_ports()
 
-    def _collect_signals(self, *, probes=False, scope=_UNCHECKED) -> None:
+    def _collect_signals(self, *, probes=False, component=None) -> None:
         """Rebuild from output drivers while preserving the interface during lowering."""
         self._signals = list(self._ports)
         self._instances = []
         seeds = self._ports_of("output")
         if probes:
             seeds.extend(s for _, _, s in self._probes)
-        _SignalCollector(self, scope).run(seeds)
+        collector = _SignalCollector(self)
+        for s in seeds:
+            collector.visit(s)
+        if component is not None:
+            component._check_scope(self)
+        # Inline IO needs local wire names without renaming the original ports.
+        if self._internals_of(("input", "output")) or any(p._driver is not None for p in self._ports_of("input")):
+            from spire.hierarchy import localize_ports
+            localize_ports(self)
+        collector.assign_names()
         if not self._instances:
             return
         from spire.hierarchy import expand, instance_order
@@ -378,10 +379,9 @@ class _SignalCollector(ExprVisitor[None]):
     `expr_children`, which knows about Memory port-wires and the port-wire back-edge to its parent.
     """
 
-    def __init__(self, ir: "SpireIR", scope=_UNCHECKED) -> None:
+    def __init__(self, ir: "SpireIR") -> None:
         super().__init__()
         self.m = ir
-        self.scope = scope
         self.port_ids = {id(p) for p in ir._ports}
         self._seen_instances: set[Instance] = set()
         self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
@@ -390,15 +390,7 @@ class _SignalCollector(ExprVisitor[None]):
         # (the 1..k rescan was O(k^2) per base and dominated emission on large structural designs).
         self._suffix_next: Dict[str, int] = {}
 
-    def run(self, seeds: List["Signal"]) -> None:
-        for s in seeds:
-            self.visit(s)
-        # Inline components still own their Python IO. Give their ports local
-        # wire names without changing the original component or its aliases.
-        if self.m._internals_of(("input", "output")) or any(
-                p._driver is not None for p in self.m._ports_of("input")):
-            from spire.hierarchy import localize_ports
-            localize_ports(self.m)
+    def assign_names(self) -> None:
         for s in self.m._signals[len(self.m._ports):]:
             if getattr(s, "_anonymous_name", False):
                 s.name = f"sig_{self._auto_ix}"
@@ -414,8 +406,6 @@ class _SignalCollector(ExprVisitor[None]):
             self.m._instances.append(inst)
             peers = (*inst.inputs, *inst.outputs)
         if sid not in self.port_ids:
-            if self.scope is not _UNCHECKED and s._scope is not self.scope:
-                raise ValueError(f"{self.m.name} captured foreign signal '{s.name}', connect through component IO")
             self.m._signals.append(s)
         # Walk children explicitly. Unlike `expr_children` (which treats regs as comb-depth-zero leaves for
         # analyzer purposes), the collector must traverse reg drivers too — otherwise externally-created
