@@ -214,7 +214,7 @@ def test_induction_detects_a_difference(old, new, error, tmp_path):
 def test_reused_definitions_and_inline_rtl(registered, tmp_path):
     from testing.test_hierarchy import Acc, Pair, Tile
 
-    top = Pair(Acc if registered else Tile)
+    top = Pair((Acc if registered else Tile).define())
     mlir = top.to_ir("gate").to_mlir()
     for inline in (False, True):
         rtl = top.to_verilog("gold", inline=inline)

@@ -32,6 +32,23 @@ class _Parent(Component):
         self.io.z <<= self.sub.io.out
 
 
+def test_custom_aliases_keep_the_original_ports():
+    class Aliased(_Scaler):
+        def __init__(self, src):
+            super().__init__(src)
+            self.operand = self.io.inp
+            self.result = self.io.out
+
+    top = SpireIR("top")
+    x = top.input(UInt(8), "x")
+    y = top.output(UInt(8), "y")
+    stage = Aliased(x)
+    assert stage.operand is stage.io.inp and stage.result is stage.io.out
+    y <<= stage.result
+    assert Simulator(top).set("x", 3).eval().get("y") == 4
+    assert Simulator(stage).set(stage.operand, 7).eval().get(stage.result) == 8
+
+
 def test_parent_wire_stays_in_parent():
     reset_shared_cache()
     m = _Parent().to_ir()

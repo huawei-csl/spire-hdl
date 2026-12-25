@@ -151,11 +151,12 @@ def test_multiple_blackboxes_each_emit_and_stub():
             )
             self.elaborate()
         def elaborate(self):
-            left = BlackboxAdder()
+            adder = BlackboxAdder.define()
+            left = adder()
             left.io.a <<= self.io.a
             left.io.b <<= self.io.b
             self.io.left_sum <<= left.io.sum
-            right = BlackboxAdder()
+            right = adder()
             right.io.a <<= self.io.c
             right.io.b <<= self.io.d
             self.io.right_sum <<= right.io.sum

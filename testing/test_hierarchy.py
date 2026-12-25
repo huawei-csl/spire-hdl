@@ -1,5 +1,7 @@
 """Shared definitions, independent bindings and consumer-specific lowering."""
 import json
+from dataclasses import dataclass
+
 import pytest
 
 from spire import (Component, CustomVerilogComponent, IORecord, Input, Output, Register, Simulator, SpireIR,
@@ -34,23 +36,38 @@ class Pair(Component):
         self.elaborate()
 
     def elaborate(self):
-        self.lo = self.make(4)
-        self.hi = self.make(width=4)
+        self.lo = self.make()
+        self.hi = self.make()
         self.lo.io.x <<= self.io.a
         self.hi.io.x <<= self.io.b
         self.io.y <<= self.lo.io.y
         self.io.z <<= self.hi.io.y
 
 
-def test_constructor_reuses_body_and_keeps_wiring_independent():
+def test_ordinary_components_elaborate_inline():
     Inc.builds = 0
     top = Pair()
+    assert Inc.builds == 2
+    assert isinstance(top.lo, Inc) and top.lo.width == 4
+    assert top.lo is not top.hi
+    ir = top.to_ir()
+    assert ir._instances == []
+    assert ir.to_verilog().count("module ") == 1
+    assert Simulator(ir).set(top.io.a, 3).set(top.io.b, 7).eval().peek_outputs() == {"y": 4, "z": 8}
+    assert top.lo.io.x.name == top.hi.io.x.name == "x"
+
+
+def test_definition_reuses_body_and_keeps_wiring_independent():
+    Inc.builds = 0
+    inc4 = Inc.define(width=4)
+    top = Pair(inc4)
     ir = top.to_ir()
     lo, hi = ir._instances
     assert Inc.builds == 1
     assert lo.target is hi.target and lo is not hi
     assert lo.outputs[0]._source_instance is lo
-    assert top.hi.width == 4 and isinstance(top.hi, Inc)
+    assert top.hi.definition is top.lo.definition is inc4
+    assert not hasattr(top.hi, "width")
     assert lo.inputs[0] is not hi.inputs[0]
     assert lo.target.data_ports("input")[0]._driver is None
     assert len(ir._signals) == 8
@@ -60,7 +77,8 @@ def test_constructor_reuses_body_and_keeps_wiring_independent():
     flat = ir.flatten()
     assert not flat._instances and all(s._source_instance is None for s in flat._signals)
     assert top.hi.to_verilog() == before
-    assert Pair().to_ir()._instances[0].target is not lo.target
+    assert Pair(inc4).to_ir()._instances[0].target is lo.target
+    assert Inc.define(4).ir is not lo.target
     assert Inc.builds == 2
     for m in (ir, flat):
         sim = Simulator(m).set("a", 15).set("b", 4).eval()
@@ -76,7 +94,8 @@ class Tile(Component):
         self.elaborate()
 
     def elaborate(self):
-        a, b = Inc(), Inc()
+        inc = Inc.define()
+        a, b = inc(), inc()
         a.io.x <<= self.io.x
         b.io.x <<= a.io.y
         self.io.y <<= b.io.y
@@ -94,35 +113,30 @@ def test_nested_reuse_reachability_and_regeneration():
             self.io.z <<= extra.io.y
 
     Inc.builds = 0
-    top = Top(Tile)
+    top = Top(Tile.define())
     ir = top.to_ir()
-    assert Inc.builds == 2  # one live width and one trial width
+    assert Inc.builds == 3  # one definition, one trial width and one inline addition
     assert len(list(ir.definitions())) == 3
     assert ir.clk is None
     assert ir.analyze().op_nodes == 5
     assert ir.analyze().output_depth == {"y": 2, "z": 3}
     assert Simulator(ir).set("a", 1).set("b", 3).eval().peek_outputs() == {"y": 3, "z": 6}
     top.io.z <<= top.lo.io.y
-    ir.collect_signals()
+    ir = top.to_ir()
     assert len(ir._instances) == 1
 
 
-def test_opt_out_propagates_through_enclosing_construction():
-    class Unique(Inc, shareable=False):
-        pass
-
-    class Wrapper(Tile):
-        def elaborate(self):
-            a, b = Unique(), Inc()
-            a.io.x <<= self.io.x
-            b.io.x <<= a.io.y
-            self.io.y <<= b.io.y
-
-    lo, hi = Pair(Wrapper).to_ir()._instances
-    assert lo.target is not hi.target
-    a, b = lo.target._instances
-    c, d = hi.target._instances
-    assert a.target is c.target and b.target is not d.target
+def test_inline_wrapper_preserves_only_explicit_boundaries():
+    inline = Pair(Tile).to_ir()
+    assert len(inline._instances) == 4
+    assert {inst.target.name for inst in inline._instances} == {"Inc"}
+    assert len(list(inline.definitions())) == 3  # Each Tile made its own Inc definition.
+    nested = Pair(Tile.define()).to_ir()
+    assert len(nested._instances) == 2
+    assert [body.name for body in nested.definitions()] == ["Pair", "Tile", "Inc"]
+    for ir in (inline, nested):
+        restored, _ = ir_json.decode(ir_json.encode(ir, {}))
+        assert Simulator(restored).set("a", 1).set("b", 3).eval().peek_outputs() == {"y": 3, "z": 5}
 
 
 class Acc(Inc):
@@ -133,7 +147,7 @@ class Acc(Inc):
 
 
 def test_child_only_clock_state_and_probes():
-    top = Pair(Acc)
+    top = Pair(Acc.define())
     ir = top.to_ir()
     assert ir.clk is not None and ir.rst is not None
     assert detect_class(ir) == "sequential"
@@ -142,7 +156,7 @@ def test_child_only_clock_state_and_probes():
     assert sim.peek_outputs() == {"y": 3, "z": 6}
     assert sim.peek("u1.total") == 6
     with pytest.raises(ValueError, match="Ambiguous"):
-        sim.peek(top.hi.total)
+        sim.peek(top.hi.definition.ir._internals_of(("reg",))[0])
     assert len(sim.regs) == 2
     assert AigerExporter(ir).get_aag() == AigerExporter(ir.flatten()).get_aag()
     assert "hw.module" in ir.to_mlir()
@@ -163,7 +177,7 @@ def test_wrapped_children_keep_independent_reset_semantics():
 
     class Mixed(Pair):
         def elaborate(self):
-            lo, hi = self.make(), Acc()
+            lo, hi = self.make.define()(), Acc.define()()
             lo.io.x <<= self.io.a
             hi.io.x <<= self.io.b
             self.io.y <<= lo.io.y
@@ -193,7 +207,7 @@ def test_wrapped_children_keep_independent_reset_semantics():
 
 
 def test_flattening_keeps_probes_without_rewiring_the_parent():
-    top = Pair(Acc)
+    top = Pair(Acc.define())
     ir = top.to_ir()
     rtl = ir.to_verilog()
     assert not ir._probes and not ir.for_backend()._probes
@@ -205,7 +219,7 @@ def test_flattening_keeps_probes_without_rewiring_the_parent():
         assert sim.peek("u0.total") == sim.get(top.lo.io.y) == 2
         assert sim.peek("u1.total") == sim.get(top.hi.io.y) == 5
         with pytest.raises(ValueError, match="Ambiguous"):
-            sim.peek(top.lo.total)
+            sim.peek(top.lo.definition.ir._internals_of(("reg",))[0])
     assert top.lo.io.y._source_instance is ir._instances[0]
     assert top.lo.io.y._driver is None
     assert ir.to_verilog() == rtl
@@ -228,12 +242,14 @@ def test_variant_scope_and_failed_construction_restore():
     class Top(Pair):
         def elaborate(self):
             cache = shared_cache()
-            v = V()
+            impl = V.define()
             with pytest.raises(RuntimeError, match="trial"):
-                Broken()
+                Broken.define()
             assert shared_cache() is cache
             with build_context("model"), flat_emit():
-                w = V()
+                model = V.define()
+                v = impl()
+            w = model()
             v.io.x <<= self.io.a
             w.io.x <<= self.io.b
             self.io.y <<= v.io.y
@@ -260,7 +276,7 @@ def test_import_twice_and_preserve_unbound_formals():
 def test_unbound_input_and_partial_model():
     class Bad(Tile):
         def elaborate(self):
-            self.io.y <<= Inc().io.y
+            self.io.y <<= Inc.define()().io.y
 
     with pytest.raises(ValueError, match="Unbound"):
         Bad().to_ir()
@@ -284,7 +300,7 @@ def test_blackbox_policies_and_custom_boundary():
         def custom_verilog(self):
             return "assign y = x;"
 
-    ir = Pair(Blackbox).to_ir()
+    ir = Pair(Blackbox.define()).to_ir()
     assert ir.to_verilog(inline=True).count("assign y = x;") == 1
     assert Simulator(ir).set("a", 7).eval().get("y") == 0
     report = ir.analyze()
@@ -298,7 +314,7 @@ def test_blackbox_policies_and_custom_boundary():
 
 @pytest.mark.parametrize("child", [Tile, Acc])
 def test_roundtrip_hierarchy(child):
-    ir = Pair(child).to_ir()
+    ir = Pair(child.define()).to_ir()
     payload = ir_json.encode(ir, {"DEPTH": 3})
     restored, constants = ir_json.decode(payload)
     assert constants == {"DEPTH": 3}
@@ -329,8 +345,8 @@ def test_real_prefix_adders_share_within_one_build(monkeypatch):
             self.elaborate()
 
         def elaborate(self):
-            lo = StageBasedPrefixAdder(8, 8)
-            hi = StageBasedPrefixAdder(8, 8)
+            adder8 = StageBasedPrefixAdder.define(8, 8)
+            lo, hi = adder8(), adder8()
             StageBasedPrefixAdder(7, 8)
             lo.io.a <<= self.io.x
             lo.io.b <<= 1
@@ -352,7 +368,7 @@ def test_feedback_checks_real_signal_dependencies():
         child = Acc
 
         def elaborate(self):
-            stage = self.child()
+            stage = self.child.define()()
             stage.io.x <<= stage.io.y
             self.io.y <<= stage.io.y
 
@@ -368,36 +384,142 @@ def test_feedback_checks_real_signal_dependencies():
         Feedback().to_ir()
 
 
-def test_unsupported_config_falls_back_and_captures_are_rejected():
+def test_configuration_is_read_at_elaboration_without_cache_keys():
+    from typing import NamedTuple
+
+    class Offset(NamedTuple):
+        value: int
+
+    @dataclass
+    class Config:
+        offset: Offset
+
     class Configured(Inc):
         def __init__(self, config):
             self.config = config
             super().__init__()
 
-    mutable = object()
-    lo, hi = Pair(lambda width: Configured(mutable)).to_ir()._instances
-    assert lo.target is not hi.target
+        def elaborate(self):
+            self.io.y <<= self.io.x + self.config.offset.value
 
+    config = Config(Offset(1))
+    inline = Configured(config)
+    first = Configured.define(config)
+    config.offset = Offset(3)
+    second = Configured.define(config)
+    for child in (inline, first()):
+        assert Simulator(child).set("x", 2).eval().get("y") == 3
+    for child in (Configured(config), second()):
+        assert Simulator(child).set("x", 2).eval().get("y") == 5
+
+
+def test_definition_uses_build_time_selection_overrides():
+    from spire.design_db.overrides import current_overrides, selection_overrides
+
+    class Selected(Inc):
+        def elaborate(self):
+            self.io.y <<= self.io.x + (1 if current_overrides()["adder"] == "area" else 2)
+
+    class Mixed(Pair):
+        def elaborate(self):
+            with selection_overrides({"adder": "area"}):
+                lo = Selected()
+                self.area = Selected.define()
+            with selection_overrides({"adder": "speed"}):
+                hi = Selected()
+            lo.io.x <<= self.io.a
+            hi.io.x <<= self.io.b
+            self.io.y <<= lo.io.y
+            self.io.z <<= hi.io.y
+
+    top = Mixed()
+    assert Simulator(top).eval().peek_outputs() == {"y": 1, "z": 2}
+    with selection_overrides({"adder": "speed"}):
+        reused = Pair(top.area)
+    assert Simulator(reused).eval().peek_outputs() == {"y": 1, "z": 1}
+
+
+def test_reference_lowering_uses_its_own_scope():
+    ref = Inc()
+
+    class Wrapper(Inc):
+        def elaborate(self):
+            child = Component.from_ir(ref.to_ir())
+            child.io.x <<= self.io.x
+            self.io.y <<= child.io.y
+
+    assert Simulator(Wrapper.define()()).set("x", 7).eval().get("y") == 8
+
+
+def test_definition_requires_unbound_inputs_and_driven_outputs():
+    class Bound(Inc):
+        def elaborate(self):
+            self.io.x <<= 3
+            super().elaborate()
+
+    class Missing(Inc):
+        def elaborate(self):
+            pass
+
+    with pytest.raises(ValueError, match="Bind Bound.x"):
+        Bound.define()
+    with pytest.raises(ValueError, match="Output 'y' has no driver in Missing"):
+        Missing.define()
+    for inline in (False, True):
+        with pytest.raises(ValueError, match="no driver"):
+            Pair(Missing).to_verilog(inline=inline)
+        child = Component.from_ir(Missing().to_ir())
+        with pytest.raises(ValueError, match="no driver in Missing"):
+            Pair(child.definition).to_verilog(inline=inline)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_arithmetic_replacement_respects_module_boundaries(explicit):
+    from spire.arithmetic.int_arithmetic_config import ArithmeticConfig, replace_arithmetic_ops
+
+    make = Inc.define() if explicit else Inc
+
+    class Twice(Inc):
+        def elaborate(self):
+            child = make()
+            child.io.x <<= self.io.x + 1
+            self.io.y <<= child.io.y
+
+    top = Twice()
+    assert top.analyze().by_class_incl_typ["Op2<+>"] == 2
+    replace_arithmetic_ops(top, ArithmeticConfig())
+    assert top.analyze().by_class_incl_typ.get("Op2<+>", 0) == (1 if explicit else 0)
+    assert Simulator(top).set("x", 15).eval().get("y") == 1
+
+
+def test_captures_are_rejected():
     class Capture(Inc):
         def elaborate(self):
             self.io.y <<= outer
 
     outer = Input(UInt(4), name="outside")
     with pytest.raises(ValueError, match="foreign signal"):
-        Pair(Capture)
+        Capture.define()
 
 
-def test_parent_must_use_child_ports_for_wiring():
+def test_inline_state_is_accessible_but_definition_state_is_private():
     class Parent(Inc):
         def elaborate(self):
             stage = Acc()
             stage.io.x <<= self.io.x
             self.io.y <<= stage.total
 
+    assert Simulator(Parent()).set("x", 2).step().get("y") == 3
+    acc = Acc.define()
+    assert not hasattr(acc(), "total")
+    private = acc.ir._internals_of(("reg",))[0]
+
+    class Invalid(Inc):
+        def elaborate(self):
+            self.io.y <<= private
+
     with pytest.raises(ValueError, match="foreign signal 'total'"):
-        Parent().to_ir()
-    with pytest.raises(ValueError, match="foreign signal 'total'"):
-        Pair(Parent)
+        Invalid().to_ir()
 
 
 def test_two_rams_share_rtl_and_keep_independent_stores():
@@ -405,8 +527,9 @@ def test_two_rams_share_rtl_and_keep_independent_stores():
 
     class Rams(Pair):
         def elaborate(self):
+            ram4 = RamPrimitive.define(UInt(4), 4)
             for data, output in [(self.io.a, self.io.y), (self.io.b, self.io.z)]:
-                ram = RamPrimitive(UInt(4), 4)
+                ram = ram4()
                 ram.io.w0_addr <<= 2
                 ram.io.w0_en <<= 1
                 ram.io.w0_data <<= data
@@ -423,10 +546,13 @@ def test_two_rams_share_rtl_and_keep_independent_stores():
 
 
 def test_standalone_occurrence_handles_survive_lowering():
-    for child in (Pair().lo, Pair(Tile).hi, Component.from_ir(Inc().to_ir())):
-        for top in (child, child.to_ir().flatten()):
+    for child, expected in ((Pair().lo, 5), (Pair(Inc.define()).lo, 5), (Pair(Tile.define()).hi, 6),
+                            (Component.from_ir(Inc().to_ir()), 5)):
+        ir = child.to_ir()
+        assert ir.data_ports("input")[0]._driver is None
+        for top in (child, ir.flatten()):
             sim = Simulator(top).set(child.io.x, 4).eval()
-            assert sim.get(child.io.y) == (6 if isinstance(child, Tile) else 5)
+            assert sim.get(child.io.y) == expected
 
 
 @pytest.mark.lean
@@ -452,7 +578,7 @@ def test_lean_hierarchy_agrees_with_flat_evaluation_and_trace(tmp_path):
     roots = ["Interface", "Check"]
     (tmp_path / "Interface.lean").write_text(interface_to_lean(ir_ports(Pair().to_ir())))
     for child in (Tile, Acc, Unreset, Folding):
-        ir, _ = ir_json.decode(ir_json.encode(Pair(child).to_ir(), {}))
+        ir, _ = ir_json.decode(ir_json.encode(Pair(child.define()).to_ir(), {}))
         for inline in (False, True):
             name = child.__name__ + ("Flat" if inline else "Hier")
             roots.append(name)
@@ -473,7 +599,7 @@ example (a b : BitVec 4) (i : Inputs) :
 
 
 def test_round_trip_rejects_reused_pins_and_invalid_drivers():
-    data = json.loads(ir_json.encode(Pair().to_ir(), {}))
+    data = json.loads(ir_json.encode(Pair(Inc.define()).to_ir(), {}))
     parent, child = data["definitions"]
     lo, hi = parent["instances"]
     hi[2], saved = lo[2], hi[2]
@@ -485,7 +611,7 @@ def test_round_trip_rejects_reused_pins_and_invalid_drivers():
         ir_json.decode(json.dumps(data))
 
 
-def test_occurrence_skips_new_and_rebinds_port_aliases():
+def test_inline_constructors_preserve_slots_and_aliases():
     calls = []
 
     class Tagged(Inc):
@@ -501,17 +627,54 @@ def test_occurrence_skips_new_and_rebinds_port_aliases():
             self.result = self.io.y
             self.operand = self.io.x
 
-    top = Pair(lambda width: Tagged(tag=width))
-    assert calls == [4]
+    top = Pair(lambda: Tagged(tag=4))
+    assert calls == [4, 4]
     assert top.hi.tag == 4
     assert top.lo.result is top.lo.io.y and top.hi.result is top.hi.io.y
     assert top.lo.operand is top.lo.io.x and top.hi.operand is top.hi.io.x
 
 
+@pytest.mark.parametrize("saved", [False, True])
+def test_verification_counts_only_output_reachable_state(saved):
+    from spire.design_db.lean.bridge import has_no_reset, is_sequential, registers
+
+    class Split(Component):
+        def __init__(self):
+            self.io = IORecord(x=Input(UInt(4)), y=Output(UInt(4)), saved=Output(UInt(4)))
+            self.elaborate()
+
+        def elaborate(self):
+            r = Register(UInt(4), reset=False)
+            r <<= self.io.x
+            self.io.y <<= self.io.x
+            self.io.saved <<= r
+
+    class Use(Inc):
+        def elaborate(self):
+            split = Split.define()
+            lo, hi = split(), split()
+            lo.io.x <<= self.io.x
+            hi.io.x <<= self.io.x
+            self.io.y <<= lo.io.y ^ (hi.io.saved if saved else hi.io.y)
+
+    ir = Use().to_ir()
+    for model in (ir, ir.flatten()):
+        assert len(Simulator(model).regs) == 2
+        assert detect_class(model) == ("sequential" if saved else "combinational")
+        assert is_sequential(model) == has_no_reset(model) == saved
+        assert len(registers(model)) == int(saved)
+        assert int(AigerExporter(model).get_aag()[0].split()[3]) == (4 if saved else 0)
+        for address in (True, False):
+            code = ir_to_lean(model, options=LeanExportOptions("Use", state_addressing=address))
+            assert ("def machineFrom" in code) == saved
+            assert ("def stateBits : Nat := 4" in code) == (saved and address)
+        assert len(Simulator(model).regs) == 2
+
+
 def test_unused_output_of_live_occurrence_is_probeable():
     class Half(Inc):
         def elaborate(self):
-            stage = Pair(Acc)
+            stage = Pair.define(Acc.define())()
             stage.io.a <<= self.io.x
             stage.io.b <<= 2
             self.io.y <<= stage.io.y
@@ -539,8 +702,9 @@ def test_shared_adder_proof_and_binding_change(tmp_path):
             self.elaborate()
 
         def elaborate(self):
+            adder8 = StageBasedPrefixAdder.define(8, 8)
             for k in range(8):
-                u = StageBasedPrefixAdder(8, 8)
+                u = adder8()
                 u.io.a <<= getattr(self.io, f"a{k}")
                 u.io.b <<= getattr(self.io, f"b{k}")
                 y = getattr(self.io, f"y{k}")
@@ -591,7 +755,7 @@ def test_custom_body_excludes_model_only_children_and_checks_required_pins():
         def custom_verilog(self):
             return "assign y = x + 4'd2;"
 
-    top = Pair(Model)
+    top = Pair(Model.define())
     assert Simulator(top).set("a", 2).set("b", 9).eval().peek_outputs() == {"y": 4, "z": 11}
     text = top.to_verilog()
     assert text.count("module ") == 2 and "module Inc " not in text
@@ -639,6 +803,6 @@ def test_custom_required_ports_survive_standalone_and_nested_emission():
             return "assign y = rst ? 0 : x;"
 
     assert Opaque().to_ir().clk is not None
-    top = Pair(Opaque)
+    top = Pair(Opaque.define())
     for inline in (False, True):
         assert top.to_verilog(inline=inline).count(".rst(rst)") == 2

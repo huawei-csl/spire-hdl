@@ -18,27 +18,11 @@ class _SharedCache:
     expr2sig: dict[int, expr.Signal] = field(default_factory=dict)
     wires: list[expr.Signal] = field(default_factory=list)
     index: int = 0
-    shareable: bool = True
     scope: object | None = None
 
 
-_definitions = ContextVar("spire_definitions", default=None)
 _expressions = ContextVar("spire_expressions", default=None)
 _opportunistic = ContextVar("spire_opportunistic", default=True)
-
-
-@contextmanager
-def definition_scope():
-    """Only the outermost constructor owns the dictionary."""
-    definitions = _definitions.get()
-    if definitions is not None:
-        yield definitions, False
-        return
-    token = _definitions.set({})
-    try:
-        yield _definitions.get(), True
-    finally:
-        _definitions.reset(token)
 
 
 def shared_cache() -> _SharedCache:

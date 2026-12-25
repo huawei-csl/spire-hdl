@@ -218,7 +218,7 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 
 ## Components and Spire IR
 
-- [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired.
+- [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and supports both inline construction and explicit module definitions.
 - `Component.io` requires an `IORecord` or another [`CompositeRecord`](src/spire/composite/record.py). To migrate a dictionary of ports, use `self.io = IORecord(**ports)` and access fields as `self.io.a`. Replace plain dataclasses, named tuples and other port containers with `IORecord(...)`. `get_ios()` returns the record itself. `get_spec()` maps flattened port names to types.
 - **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code
   generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the top module's ports, local
@@ -230,7 +230,7 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
   For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
 
-In the example below, `Sum3Hierarchical` connects two `SimpleAdder` instances. The second adder has a 9-bit input to accommodate the carry from the first.
+In the example below, `Sum3` connects two inline adders. The second adder has a 9-bit input to accommodate the carry from the first.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
@@ -248,7 +248,7 @@ class SimpleAdder(Component):
     def elaborate(self):
         self.io.sum <<= self.io.a + self.io.b
 
-class Sum3Hierarchical(Component):
+class Sum3(Component):
     def __init__(self):
         self.io = IORecord(
             a=Input(UInt(8)),
@@ -267,26 +267,42 @@ class Sum3Hierarchical(Component):
         add_abc.io.b <<= self.io.c
         self.io.sum <<= add_abc.io.sum
 
-print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # top module and two adder definitions
+print(Sum3().to_verilog())  # one module
 ```
 
-### Reusing a component
+### Inline components and reusable modules
 
-Within one parent construction, ordinary calls such as `lo = SimpleAdder(8)` and `hi = SimpleAdder(8)`
-create separate IO records. Matching calls can reuse one elaborated definition, including across nested
-parents in the same design. A new top-level construction starts a fresh cache.
+Ordinary calls such as `SimpleAdder(8)` run the constructor every time. Their logic becomes part of
+the enclosing module. You keep the original Python object, including any helpers and signal aliases.
+
+Use `.define()` to create a module boundary. The following code belongs in a parent's `elaborate()` method.
+
+```python
+adder8 = SimpleAdder.define(8)  # elaborate the body once
+lo = adder8()                   # fresh pins
+hi = adder8()                   # same body, independent pins
+lo.io.a <<= self.io.a
+lo.io.b <<= self.io.b
+hi.io.a <<= self.io.c
+hi.io.b <<= self.io.d
+self.io.sum_lo <<= lo.io.sum
+self.io.sum_hi <<= hi.io.sum
+```
+
+Each `.define()` call builds a new definition using the configuration and build context active at
+that call. You can pass a definition to other constructors or use it in multiple designs. No argument
+matching or cache is involved. Wire each instance through its own `.io`. Its `.definition` refers to
+the shared body. Constructor attributes and internal signals stay private to the definition.
+Treat `definition.ir` as read-only.
+
+You can mix both forms. An inline wrapper adds no module of its own and preserves any explicit
+instances it uses. Custom Verilog components and imported designs keep their module boundaries.
+To share custom RTL, call `.define()` once and instantiate the result as above.
 
 Collection follows drivers from outputs and preserves every top-level port. Disconnected logic drops
 out, including wires and registers created directly with `ir.wire()` and `ir.reg()`. To observe a
-standalone register in a direct IR design, connect it to an output.
-
-The default assumes that constructor arguments and build context determine the hardware. Treat
-shared configuration, internal signals and module definitions as read-only after elaboration.
-Wire each occurrence through its own `.io`. Reading a child register directly in parent logic raises
-an error during lowering. Expose the value through a child output or use a simulator probe to inspect it.
-Use `class Adder(Component, shareable=False)` for per-call
-side effects, mutable state or fresh randomness. This also keeps enclosing modules from reusing
-that occurrence. Unsupported configuration values fall back to fresh elaboration.
+standalone register in a direct IR design, connect it to an output. Call `component.to_ir()` again
+after changing the component's wiring.
 
 - `top.to_verilog()` emits the top followed by each referenced module once. Pass `inline=True` to
   inline native instances. [Custom Verilog](docs/README_custom_verilog.md) stays in its own module.

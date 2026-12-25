@@ -188,14 +188,11 @@ def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees,
     if ir._custom_verilog is not None:
         return [*lines, "// Custom Verilog", *ir._custom_verilog.splitlines(), "endmodule"]
 
+    ir.validate_drivers()
     for s in ir._signals:
         _check_identifier(s)
         if s.kind == "mem":
             raise ValueError(f"Memory {s.name} requires a custom Verilog implementation")
-        if s._driver is None and ir.is_global_io(s, "output"):
-            raise ValueError(f"Output '{s.name}' has no driver.")
-        if s.kind == "reg" and s._driver is None:
-            raise ValueError(f"Register '{s.name}' has no next-state assignment.")
 
     wires = ir._internals_of(WIRE_LIKE_KINDS)
     regs = ir._internals_of(("reg",))

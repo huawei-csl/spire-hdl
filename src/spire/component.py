@@ -1,8 +1,6 @@
 import abc
-import inspect
 from copy import copy
-from dataclasses import fields, is_dataclass
-from enum import Enum
+from dataclasses import dataclass
 import warnings
 from typing import Dict, List, Optional
 
@@ -16,116 +14,102 @@ from spire.analyzer import GraphReport
 from spire.composite.record import CompositeRecord
 from spire.control_structures import fresh_condition_scope
 from spire.expr import HDLType, Signal, UInt
-from spire.sharing import _opportunistic, definition_scope, expression_scope, shared_cache
+from spire.sharing import expression_scope, shared_cache
 
 # Re-exported here so existing `from spire.component import IOCollector/...` keep working.
 from spire.ir import (Instance, SpireIR, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
 
 
-def _key(value):
-    """Snapshot supported configuration values without invoking HDL equality."""
-    if value is None or type(value) in (bool, int, str, bytes) or isinstance(value, (type, Enum, HDLType)):
-        return type(value), value
-    if type(value) in (tuple, list):
-        return type(value), tuple(map(_key, value))
-    if type(value) is dict:
-        return dict, tuple((_key(k), _key(v)) for k, v in value.items())
-    if is_dataclass(value) and value.__dataclass_params__.frozen:
-        return type(value), tuple(_key(getattr(value, f.name)) for f in fields(value))
-    raise TypeError("unsupported configuration")
+@dataclass(frozen=True, eq=False)
+class Definition:
+    """One elaborated module. Calling it allocates only the pins of a new occurrence."""
 
+    ir: SpireIR
+    _interface: CompositeRecord
 
-def _definition_key(cls, args, kwargs):
-    from spire.component_verified import active_build_policy
-    if not cls.shareable:
-        return None
-    try:
-        bound = inspect.signature(cls.__init__).bind(None, *args, **kwargs)
-        bound.apply_defaults()
-        return cls, _key(bound.arguments), _key(active_build_policy()), _opportunistic.get()
-    except (TypeError, ValueError, RecursionError):
-        return None
+    def __call__(self) -> "ImportedComponent":
+        child = ImportedComponent(self._interface.get_wire_clone())
+        self._bind(child)
+        return child
+
+    def _bind(self, child: "Component") -> None:
+        # The IO tree preserves composite types and directions. IR bindings follow
+        # formal port order, which can differ from field order for imported designs.
+        pins = {pin.name: pin for pin in child.io.signals()}
+        inst = Instance(
+            "", self.ir,
+            [pins[p.name] for p in self.ir.data_ports("input")],
+            [pins[p.name] for p in self.ir.data_ports("output")],
+        )
+        for formal, pin in inst.bindings():
+            pin._pin_direction = formal.kind
+            if formal.kind == "output":
+                pin._source_instance = inst
+        child.definition = self
+        child._instance = inst
 
 
 class _ComponentMeta(abc.ABCMeta):
+    def _construct(cls, *args, **kwargs):
+        # An enclosing conditional gates wiring, never the child's elaboration.
+        with fresh_condition_scope():
+            obj = super().__call__(*args, **kwargs)
+            obj._finalize()
+            return obj
+
     def __call__(cls, *args, **kwargs):
-        with definition_scope() as (definitions, root):
-            key = None if root else _definition_key(cls, args, kwargs)
-            if key in definitions:
-                obj, target = definitions[key]
-                return obj._occurrence(target)
+        custom = issubclass(cls, CustomVerilogComponent)
+        with expression_scope(module=custom):
+            obj = cls._construct(*args, **kwargs)
+            if not custom:
+                return obj
 
-            # Standalone designs can be wired or rewritten after construction. Only
-            # nested definitions need a private scope to protect their internals.
-            with expression_scope(module=not root) as local, fresh_condition_scope():
-                obj = super().__call__(*args, **kwargs)
-                obj._finalize()
-                if root and not isinstance(obj, CustomVerilogComponent):
-                    return obj
-                if isinstance(obj, ImportedComponent):
-                    # Shells can receive their graph later through load_ir().
-                    return obj
-                target = obj.to_ir()
-                if any(p._driver is not None for p in target.data_ports("input")):
-                    local.shareable = False
-
-            child = obj._occurrence(target)
-            if not root:
-                if key is None or not local.shareable:
-                    shared_cache().shareable = False
-                else:
-                    definitions[key] = obj, target
-            else:
-                for pin in child.io.signals():
-                    pin.kind = pin._pin_direction
-            return child
+            # Hand-written RTL always needs a boundary. Snapshot the model and
+            # keep the original IO as pins so aliases and constructor wiring survive.
+            from spire.hierarchy import localize_ports
+            ir = obj.to_ir()
+            if not ir._probes:
+                localize_ports(ir)
+        for pin in obj.get_ios().signals():
+            pin._scope = shared_cache().scope
+            if pin.kind == "output":
+                pin._driver = None
+        Definition(ir, obj.get_ios())._bind(obj)
+        return obj
 
 
 class Component(abc.ABC, metaclass=_ComponentMeta):
     io: CompositeRecord
-    shareable = True
 
-    def __init_subclass__(cls, *, shareable=None, **kwargs):
-        super().__init_subclass__(**kwargs)
-        if shareable is not None:
-            cls.shareable = shareable
+    @classmethod
+    def define(cls, *args, **kwargs) -> Definition:
+        """Elaborate once in the active build context. Each call creates a distinct definition."""
+        with expression_scope(module=True):
+            body = cls._construct(*args, **kwargs)
+            interface = body.get_ios()
+            for port in interface.signals():
+                if port.kind == "input" and port._driver is not None:
+                    raise ValueError(f"Bind {body.name}.{port.name} on the instance, not the definition")
+            ir = body.to_ir()
+            ir.validate_drivers()
+            # A definition with inline children already owns a localized graph.
+            # Keep the IO layout without retaining the original graph a second time.
+            if ir._probes:
+                interface = interface.get_wire_clone()
+                ir._probes = ()
+            return Definition(ir, interface)
 
     def _finalize(self) -> None:
+        self._scope = shared_cache().scope
         io = self.get_ios()
         if not isinstance(io, CompositeRecord):
             raise TypeError(
                 f"{type(self).__name__}.io must be an IORecord or CompositeRecord, got {type(io).__name__}"
             )
 
-    def _occurrence(self, target: SpireIR):
-        """Keep component methods and configuration, giving each call its own IO bindings."""
-        # A user-defined __new__ may require arguments or have construction side effects.
-        # Reuse the finished configuration without invoking it, even for the first occurrence.
-        child = object.__new__(type(self))
-        state = object.__getstate__(self)
-        attrs, slots = state if isinstance(state, tuple) else (state, {})
-        io = self.get_ios().get_wire_clone()
-        inst = Instance("", target, [], [])
-        pins = {}
-        for formal, pin in zip(self.get_ios().signals(), io.signals(), strict=True):
-            pins[id(formal)] = pin
-            pin._pin_direction = formal.kind
-            if formal.kind == "input" and formal._driver is not None:
-                # Legacy constructors may connect an input during __init__.
-                pin._driver, formal._driver = formal._driver, None
-            if formal.kind == "output":
-                pin._source_instance = inst
-        for name, value in ((attrs or {}) | slots).items():
-            object.__setattr__(child, name, pins.get(id(value), value))
-        child.io = io
-        inst.inputs = [pins[id(p)] for p in target.data_ports("input")]
-        inst.outputs = [pins[id(p)] for p in target.data_ports("output")]
-        child._instance = inst
-        return child
-
     @property
     def name(self) -> str:
-        return self.__class__.__name__
+        return self._instance.target.name if hasattr(self, "_instance") else self.__class__.__name__
 
     @abc.abstractmethod
     def elaborate(self) -> None:
@@ -168,7 +152,9 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         if hasattr(self, "_instance"):
             ir = copy(self._instance.target)
             ir.name = name or ir.name
-            ir._probes = [(None, pin, formal) for formal, pin in self._instance.bindings()]
+            # Direct custom RTL already has aliases for both its pins and model.
+            if not isinstance(self, CustomVerilogComponent):
+                ir._probes = [(None, pin, formal) for formal, pin in self._instance.bindings()]
             ir._ports = ir._ports.copy()
             ir._signals = ir._signals.copy()
             return ir
@@ -183,15 +169,9 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             else:
                 raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
         custom = isinstance(self, CustomVerilogComponent)
-        if custom:
-            ir._collect_signals()
-            ir._infer_ports(self)
-        else:
-            ir.collect_signals()
-        scope = shared_cache().scope
-        for s in ir._signals:
-            if s._scope is not scope and not ir._is_port(s):
-                raise ValueError(f"{self.name} captured foreign signal '{s.name}', connect through component IO")
+        # VerifiedComponent may request IR during build(), before _finalize().
+        ir._collect_signals(scope=getattr(self, "_scope", shared_cache().scope))
+        ir._infer_ports(self if custom else None)
         if custom:
             ir._custom_verilog = self.custom_verilog()
             missing = [p.name for p in ir._ports_of("output") if p._driver is None]
@@ -229,8 +209,9 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
                           RuntimeWarning, stacklevel=2)
         self._finalize()
         ir.collect_signals()
-        occurrence = self._occurrence(ir)
-        self.io, self._instance = occurrence.io, occurrence._instance
+        definition = Definition(ir, self.io)
+        self.io = self.io.get_wire_clone()
+        definition._bind(self)
         return self
 
     def from_verilog(self, verilog_str: str, top=None, group=True) -> Self:
@@ -294,17 +275,14 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             field_name = base if idx == 0 else f"{base}_{idx}"
             values[field_name] = sig
 
-        shell = ImportedComponent(CompositeRecord(**values))
-        return shell._occurrence(ir)
+        return Definition(ir, CompositeRecord(**values))()
 
     def get_spec(self) -> Dict[str, HDLType]:
         return {s.name: s.typ for s in self.get_ios().signals()}
 
 
 class ImportedComponent(Component):
-    """A Component whose logic arrives via import (``from_ir`` / ``from_aag_lines`` /
-    ``from_verilog``) rather than ``elaborate()``. Satisfies the (now abstract) ``elaborate()``
-    with a no-op — its logic is reinjected by ``load_ir`` at import time, not built here."""
+    """An IO shell for a previously elaborated or imported module definition."""
 
     def __init__(self, io: CompositeRecord) -> None:
         self.io = io

@@ -185,11 +185,12 @@ def test_embedded_multiple_instances():
             )
             self.elaborate()
         def elaborate(self):
-            ab = CustomAdder()
+            adder = CustomAdder.define()
+            ab = adder()
             ab.io.a <<= self.io.a
             ab.io.b <<= self.io.b
             self.io.ab_sum <<= ab.io.sum
-            cd = CustomAdder()
+            cd = adder()
             cd.io.a <<= self.io.c
             cd.io.b <<= self.io.d
             self.io.cd_sum <<= cd.io.sum

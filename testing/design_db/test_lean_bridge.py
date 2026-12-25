@@ -191,7 +191,7 @@ def test_hierarchical_subcomponent_ports_translate(tmp_path):
 
         def elaborate(self):
             t = self.io.x ^ self.io.z                             # shared: bound as a `let` the inner input depends on
-            inner = Inner(); inner.io.a <<= t; inner.io.b <<= self.io.z
+            inner = Inner.define()(); inner.io.a <<= t; inner.io.b <<= self.io.z
             self.io.y <<= inner.io.y ^ t
 
     core = Outer(); ir = core.to_ir('outer'); ports = ir_ports(ir)

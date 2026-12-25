@@ -27,6 +27,24 @@ def instance_order(ir):
     return list(graph.static_order())
 
 
+def localize_ports(ir: SpireIR) -> None:
+    """Snapshot an inline graph before renaming its internal IO. Keep handles for simulation."""
+    memo = {id(i.target): i.target for i in ir._instances}
+    # A standalone view of an already wired component stops at its own inputs.
+    for p in ir._ports_of("input"):
+        memo[id(p)] = copy(p)
+        memo[id(p)]._driver = None
+    original = ir._signals
+    ir._signals, ir._instances = deepcopy((original, ir._instances), memo)
+    ir._ports = [memo[id(p)] for p in ir._ports]
+    ir.clk, ir.rst = memo.get(id(ir.clk)), memo.get(id(ir.rst))
+    ir._probes = [(None, s, memo[id(s)]) for s in original]
+    for s in ir._internals_of(("input", "output")):
+        if s._driver is None and s._source_instance is None:
+            raise ValueError(f"Inline {s.kind} '{s.name}' has no driver in {ir.name}")
+        s.kind = "wire"
+
+
 def local_copy(ir: SpireIR) -> SpireIR:
     """Copy one body, keeping definition references intact and avoiding probe metadata."""
     if ir._custom_verilog is not None:
@@ -46,6 +64,8 @@ def expand(ir: SpireIR, *, blackboxes="reject", keep_custom=False, probes=False)
     """
     if blackboxes not in ("reject", "zero", "unknown"):
         raise ValueError("blackboxes must be 'reject', 'zero' or 'unknown'")
+    for definition in ir.definitions(rtl=keep_custom):
+        definition.validate_drivers()
     flat = SpireIR(ir.name)
     flat.variant = getattr(ir, "variant", "impl")
     aliases = [] if probes else None

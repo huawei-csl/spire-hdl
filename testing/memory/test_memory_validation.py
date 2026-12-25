@@ -101,8 +101,9 @@ class _DupTop(Component):
         self.elaborate()
 
     def elaborate(self):
+        memory = MemoryPrimitive.define(UInt(8), depth=2, name="dup")
         for out in (self.io.r0, self.io.r1):
-            mem = MemoryPrimitive(UInt(8), depth=2, name="dup")
+            mem = memory()
             mem.io.write_addr <<= self.io.wa
             mem.io.write_data <<= self.io.wd
             mem.io.write_enable <<= self.io.we

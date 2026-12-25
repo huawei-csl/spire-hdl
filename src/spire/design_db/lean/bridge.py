@@ -11,6 +11,7 @@ The package never writes a proof; it translates, assembles, builds and audits.
 """
 from __future__ import annotations
 import re
+from functools import cache
 from graphlib import CycleError
 import shutil
 import subprocess
@@ -75,8 +76,7 @@ def registers(ir) -> list:
 
 
 def is_sequential(ir) -> bool:
-    ir.collect_signals()
-    return any(body._internals_of(("reg",)) for body in ir.definitions())
+    return bool(registers(ir))
 
 
 def interface_to_lean(ports: Sequence[Port], *, module: str = 'Interface') -> str:
@@ -116,8 +116,7 @@ def final_statement(circuit_module: str, *, sequential: bool, spec_module: str =
 
 def has_no_reset(ir) -> bool:
     """True iff the IR has registers without reset (Register(..., reset=False))."""
-    ir.collect_signals()
-    return any(r._no_reset for body in ir.definitions() for r in body._internals_of(("reg",)))
+    return any(r._no_reset for r in registers(ir))
 
 
 def quantify_no_reset(statement: str, circuit_module: str) -> str:
@@ -364,6 +363,25 @@ def _state_addressing(st: Sequence[Tuple[str, object]]) -> List[str]:
     return lines + ['  else s', '']
 
 
+def _lean_view(ir, options):
+    """Keep shared definitions only when they expose exactly the output-reachable state."""
+    if not ir._instances:
+        return ir
+    if options.inline or options.state_addressing:
+        return ir.for_backend()
+    if ir.clk is None:
+        return ir
+
+    @cache
+    def register_count(body):
+        return len(body._internals_of(("reg",))) + sum(register_count(i.target) for i in body._instances)
+
+    # Expansion can only discard registers, e.g. behind an unused output.
+    # In that case use the same register layout as AIGER and the proof gate.
+    flat = ir.for_backend()
+    return ir if register_count(ir) == len(flat._internals_of(("reg",))) else flat
+
+
 def ir_to_lean(ir, *, options: LeanExportOptions) -> str:
     """Emit a namespace per definition. Shared children have independent input and state records."""
     from spire.hierarchy import instance_order
@@ -371,10 +389,7 @@ def ir_to_lean(ir, *, options: LeanExportOptions) -> str:
     _reject_custom_verilog(ir)
     if options.ports is not None:
         _check_ports(ir_ports(ir), options.ports)
-    # State addressing uses the same register order as flat simulation. Whole-call cycles
-    # (including registered feedback) also require signal-level scheduling.
-    if ir._instances and (options.inline or options.state_addressing):
-        ir = ir.for_backend()
+    ir = _lean_view(ir, options)
     names, bodies, state, unreset = {}, [], set(), set()
     structured = False
 
