@@ -2,9 +2,9 @@
 # Graph analysis / metrics
 # -----------------------------
 from dataclasses import dataclass
-from typing import Dict, Set, Iterable, Optional
+from typing import Dict, Set, Optional
 
-from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
+from spire.expr import Concat, Const, Expr, Resize, Signal, Slice
 from spire.visitor import expr_children
 
 @dataclass
@@ -36,30 +36,14 @@ class _Analyzer:
     def _is_wiring(self, e: Expr) -> bool:
         return isinstance(e, (Concat, Slice, Resize))
 
-    def _is_const(self, e: Expr) -> bool:
-        return isinstance(e, Const)
-
-    def _is_signal(self, e: Expr) -> bool:
-        return isinstance(e, Signal)
-
-    def _is_logic_op(self, e: Expr) -> bool:
-        return isinstance(e, (Op1, Op2, Ternary))
-
     def _should_count(self, e: Expr) -> bool:
-        if self._is_signal(e):
+        if isinstance(e, Signal):
             return False
-        if self._is_const(e):
+        if isinstance(e, Const):
             return self.include_consts
         if self._is_wiring(e):
             return self.include_wiring
         return True  # Op1/Op2/Ternary
-
-    # ---- structural children (transparent through wiring) ----
-    def _children(self, e: Expr) -> Iterable[Expr]:
-        # Embedded inputs retain their port kind but act as wires in this design.
-        if isinstance(e, Signal) and e.kind == "input" and id(e) not in self._input_ids:
-            return (e._driver,) if e._driver is not None else ()
-        return expr_children(e)
 
     # ---- counting (unique nodes) ----
     def _count_walk(self, e: Expr):
@@ -81,7 +65,7 @@ class _Analyzer:
                     self._class_count_incl_op[cls_op] = self._class_count_incl_op.get(cls_op, 0) + 1
 
             # Always traverse children to reach ops behind wiring/signals
-            for ch in self._children(cur):
+            for ch in expr_children(cur):
                 st.append(ch)
 
     # ---- depth (logic levels) ----
@@ -101,12 +85,12 @@ class _Analyzer:
         elif isinstance(e, Signal):
             if getattr(e, "_unknown_source", False):
                 d = None
-            elif e.kind == "reg" or eid in self._input_ids or e._driver is None:
+            elif e.kind in ("reg", "input") or e._driver is None:
                 d = 0
             else:
                 d = self._depth(e._driver, visiting)
         else:
-            depths = [self._depth(ch, visiting) for ch in self._children(e)]
+            depths = [self._depth(ch, visiting) for ch in expr_children(e)]
             d = None if None in depths else max(depths, default=0) + int(not self._is_wiring(e))
 
         visiting.remove(eid)
@@ -115,7 +99,6 @@ class _Analyzer:
 
     # ---- public entry ----
     def run(self, m: "SpireIR") -> GraphReport:
-        self._input_ids = {id(p) for p in m._ports_of("input")}
         # Roots: all outputs with drivers; optionally register driver cones
         out_depth: Dict[str, Optional[int]] = {}
         for s in m._ports_of("output"):

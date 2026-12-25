@@ -220,7 +220,6 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
             pins.add(id(pin))
         for pin in inst.outputs:
             pin._source_instance = inst
-        inst.validate()
         ir._instances.append(inst)
     instances, clk, rst = ir._instances, ir.clk, ir.rst
     ir.collect_signals()

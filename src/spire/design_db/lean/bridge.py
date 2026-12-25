@@ -268,12 +268,9 @@ def _unique_names(signals) -> Dict[int, str]:
 
 def _kids(e, flat: bool = False):
     """Children for the let-sharing walk. A structured node renders itself structurally (its `lean`), so
-    its internal (unrolled) subexpressions are neither shared nor inlined here — unless emitting flat. A driven
-    `input` is a flattened sub-component's port (the IR's own inputs are undriven): follow its driver."""
+    its internal (unrolled) subexpressions are neither shared nor inlined here — unless emitting flat."""
     if isinstance(e, IRComposite) and not flat:
         return ()
-    if isinstance(e, Signal) and e.kind == 'input' and e._driver is not None:
-        return (e._driver,)
     return expr_children(e)
 
 
