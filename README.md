@@ -58,7 +58,7 @@ In its simplest form, Spire only needs these core files. This is intentional —
 
 - **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
 - **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expression nodes and operator type rules. **[`spire/sharing.py`](src/spire/sharing.py)** manages shared wires during construction.
-- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** renders expressions and emits flat Verilog modules from Spire IR.
+- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** emits one Verilog module per reachable RTL definition. Pass `inline=True` to inline native Spire instances.
 - **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
@@ -370,8 +370,8 @@ write_vcd(trace_by_names=sim.get_trace_by_names(), filename="run.vcd", top_modul
 Check out the `testing/examples/` directory for practical examples:
 
 - **[`simple_component.py`](testing/examples/simple_component.py)** – A minimal example showing how to define a Component with IO ports and generate Verilog
-- **[`component_example.py`](testing/examples/component_example.py)** – Comprehensive examples including hierarchical design and simulation
-- **[`composing_components.py`](testing/examples/composing_components.py)** – Shows how to compose a larger `Component` from smaller automatically embedded components
+- **[`component_example.py`](testing/examples/component_example.py)** combines an explicit adder instance with an inline comparator and simulates the result.
+- **[`composing_components.py`](testing/examples/composing_components.py)** shows how ordinary constructor calls compose components inline.
 - **[`direct_expression_basics.py`](testing/examples/direct_expression_basics.py)** – Minimal direct expression examples (`y = a + b`) plus `+`, `-`, unary `-`, `Const(..., SInt(...))`, typed/plain `False`, and a recursive Horner polynomial builder
 - **[`testing/riscv/rv32i.py`](testing/riscv/rv32i.py)** – Minimal RV32I core example; see [`testing/riscv/test_rv32i.py`](testing/riscv/test_rv32i.py) for simulation-based checks.
 
