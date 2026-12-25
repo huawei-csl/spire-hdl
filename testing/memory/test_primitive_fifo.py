@@ -15,14 +15,14 @@ import pytest
 
 from spire import Bool, Component, IORecord, Input, Output, Record, Simulator, UInt, Wire
 from spire.expr import reset_shared_cache
-from spire.primitives import FIFOPrimitive
+from spire.primitives import FIFOPrimitive, FIFOPrimitive_via_reg
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
+def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo", fifo_cls=FIFOPrimitive):
     """Wraps a FIFOPrimitive in a parent Component so it sits as the top of a SpireIR."""
     count_w = (depth - 1).bit_length() + 1
 
@@ -40,7 +40,7 @@ def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
             self.elaborate()
 
         def elaborate(self):
-            fifo = FIFOPrimitive(UInt(elem_w), depth=depth, name=name)
+            fifo = fifo_cls(UInt(elem_w), depth=depth, name=name)
             fifo.io.push <<= self.io.push
             fifo.io.pop  <<= self.io.pop
             fifo.io.din  <<= self.io.din
@@ -71,8 +71,9 @@ def test_depth_not_power_of_two_raises():
 # Verilog emission
 # ---------------------------------------------------------------------------
 
-def test_emits_fifo_block():
-    m = _build_fifo(depth=4, elem_w=8, name="myfifo")
+@pytest.mark.parametrize("fifo_cls", [FIFOPrimitive, FIFOPrimitive_via_reg])
+def test_emits_fifo_block(fifo_cls):
+    m = _build_fifo(fifo_cls=fifo_cls)
     v = m.to_verilog()
     # Storage + pointer + count regs all appear inside the custom block.
     assert "reg [7:0] myfifo__mem[0:3];" in v
@@ -83,18 +84,25 @@ def test_emits_fifo_block():
     # Push / pop gating wires.
     assert "myfifo__empty_w = (myfifo__cnt == 0);" in v
     assert "myfifo__full_w = (myfifo__cnt == 4);" in v
-    # Reset arm and write/read inside the always block.
-    assert "myfifo__mem[myfifo__wr] <= " in v
-    assert "myfifo__dout_r <= myfifo__mem[myfifo__rd];" in v
+    # Only the memory-backed FIFO writes in a separate clock-only block.
+    before_reset, control = v.split("always @(posedge clk or posedge rst)")
+    write = "myfifo__mem[myfifo__wr] <= "
+    assert v.count(write) == 1
+    if fifo_cls is FIFOPrimitive:
+        assert write in before_reset.split("always @(posedge clk)")[1]
+    else:
+        assert write in control
+    assert "myfifo__dout_r <= myfifo__mem[myfifo__rd];" in control
 
 
 # ---------------------------------------------------------------------------
 # Simulation
 # ---------------------------------------------------------------------------
 
-def test_sim_push_pop_basic():
+@pytest.mark.parametrize("fifo_cls", [FIFOPrimitive, FIFOPrimitive_via_reg])
+def test_sim_push_pop_basic(fifo_cls):
     """Push N items, pop them, verify FIFO order."""
-    m = _build_fifo(depth=4, elem_w=8)
+    m = _build_fifo(fifo_cls=fifo_cls)
     sim = Simulator(m)
     sim.deassert_reset()
     assert sim.get("empty") == 1

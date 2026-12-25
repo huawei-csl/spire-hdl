@@ -14,166 +14,21 @@ Semantics (one-cycle read latency, *not* first-word-fallthrough) — see
 
 from __future__ import annotations
 
-from typing import Optional
-
-from spire.construction import Input, Output, Register, Wire
-from spire.expr import Bool, Signal, UInt, mux
-from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width
-from spire.primitives.primitive_fifo import FifoIO
+from spire.construction import Register
+from spire.expr import Expr, Signal, UInt, mux
+from spire.primitives.primitive_fifo import FIFOPrimitive
 
 
-class FIFOPrimitive_via_reg(CustomVerilogComponent):
-    """Register-bank sync FIFO (O(depth) sim). Same ``.io`` as ``FIFOPrimitive``."""
+class FIFOPrimitive_via_reg(FIFOPrimitive):
+    """Register-bank sync FIFO (O(depth) sim). Same IO as FIFOPrimitive."""
 
-    requires_reset = True
-    io: FifoIO
+    _register_bank = True
 
-    def __init__(
-        self,
-        elem_type,
-        depth: int,
-        *,
-        name: Optional[str] = None,
-    ):
-        if depth < 2:
-            raise ValueError(f"FIFOPrimitive depth must be >= 2; got {depth}")
-        if (depth & (depth - 1)) != 0:
-            raise ValueError(f"FIFOPrimitive depth must be a power of two; got {depth}")
-
-        self._elem_type = elem_type
-        self._depth = depth
-        self._elem_w = _elem_bit_width(elem_type)
-        self._addr_w = (depth - 1).bit_length()    # log2(depth) for power-of-2 depth
-        self._count_w = self._addr_w + 1           # count goes 0..depth inclusive
-        self._instance_name = name or "fifo"
-
-        self.io = FifoIO(
-            push  = Input(Bool()),
-            pop   = Input(Bool()),
-            din   = Input(UInt(self._elem_w)),
-            dout  = Output(UInt(self._elem_w)),
-            full  = Output(Bool()),
-            empty = Output(Bool()),
-            count = Output(UInt(self._count_w)),
-        )
-        self.elaborate()
-
-    # --------------------------------------------------------- sim model
-
-    def elaborate(self) -> None:
-        """Python sim model: register file + pointers + count + dout register."""
-        elem_w = self._elem_w
-        addr_w = self._addr_w
-        count_w = self._count_w
-        depth = self._depth
-
-        cells = [Register(UInt(elem_w), init=0, name=f"fcell_{i}") for i in range(depth)]
-        wr_ptr   = Register(UInt(addr_w),  init=0, name="wrptr")
-        rd_ptr   = Register(UInt(addr_w),  init=0, name="rdptr")
-        count_r  = Register(UInt(count_w), init=0, name="cnt")
-        dout_r   = Register(UInt(elem_w),  init=0, name="dout_r")
-
-        empty_w = Wire(Bool(), name="empty_w")
-        full_w  = Wire(Bool(), name="full_w")
-        do_push = Wire(Bool(), name="do_push")
-        do_pop  = Wire(Bool(), name="do_pop")
-
-        empty_w <<= count_r == 0
-        full_w  <<= count_r == depth
-        do_push <<= self.io.push & ~full_w
-        do_pop  <<= self.io.pop  & ~empty_w
-
-        # Per-cell write
-        for i, c in enumerate(cells):
-            match = do_push & (wr_ptr == i)
-            c <<= mux(match, self.io.din, c)
-
-        # Pointers
-        wr_ptr <<= mux(do_push, wr_ptr + 1, wr_ptr)
-        rd_ptr <<= mux(do_pop,  rd_ptr + 1, rd_ptr)
-
-        # Count
-        push_only = do_push & ~do_pop
-        pop_only  = do_pop  & ~do_push
-        count_r <<= mux(push_only, count_r + 1,
-                        mux(pop_only, count_r - 1, count_r))
-
-        # Read: linear mux tree over cells, captured into dout_r when do_pop fires.
-        read_expr = cells[0]
-        for i in range(1, depth):
-            read_expr = mux(rd_ptr == i, cells[i], read_expr)
-        dout_r <<= mux(do_pop, read_expr, dout_r)
-
-        # Outputs
-        self.io.dout  <<= dout_r
-        self.io.full  <<= full_w
-        self.io.empty <<= empty_w
-        self.io.count <<= count_r
-
-    # ------------------------------------------------- synthesis verilog
-
-    def custom_verilog(self) -> str:
-        W = self._elem_w
-        D = self._depth
-        AW = self._addr_w
-        CW = self._count_w
-        n = self._instance_name
-
-        push  = self.io.push.name
-        pop   = self.io.pop.name
-        din   = self.io.din.name
-        dout  = self.io.dout.name
-        full  = self.io.full.name
-        empty = self.io.empty.name
-        count = self.io.count.name
-
-        mem    = f"{n}__mem"
-        wr_ptr = f"{n}__wr"
-        rd_ptr = f"{n}__rd"
-        cnt    = f"{n}__cnt"
-        dout_r = f"{n}__dout_r"
-        ep_w   = f"{n}__empty_w"
-        fl_w   = f"{n}__full_w"
-        dpu    = f"{n}__do_push"
-        dpo    = f"{n}__do_pop"
-
-        L: list[str] = []
-        L.append(f"  // --- FIFOPrimitive_via_reg (depth={D}, width={W}) ---")
-        L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
-        L.append(f"  reg [{AW-1}:0] {wr_ptr};")
-        L.append(f"  reg [{AW-1}:0] {rd_ptr};")
-        L.append(f"  reg [{CW-1}:0] {cnt};")
-        L.append(f"  reg [{W-1}:0] {dout_r};")
-        L.append(f"  wire {ep_w} = ({cnt} == 0);")
-        L.append(f"  wire {fl_w} = ({cnt} == {D});")
-        L.append(f"  wire {dpu} = {push} & ~{fl_w};")
-        L.append(f"  wire {dpo} = {pop}  & ~{ep_w};")
-        L.append(f"  always @(posedge clk or posedge rst) begin")
-        L.append(f"    if (rst) begin")
-        L.append(f"      {wr_ptr} <= 0;")
-        L.append(f"      {rd_ptr} <= 0;")
-        L.append(f"      {cnt}    <= 0;")
-        L.append(f"      {dout_r} <= 0;")
-        L.append(f"    end else begin")
-        L.append(f"      if ({dpu}) begin")
-        L.append(f"        {mem}[{wr_ptr}] <= {din};")
-        L.append(f"        {wr_ptr} <= {wr_ptr} + 1;")
-        L.append(f"      end")
-        L.append(f"      if ({dpo}) begin")
-        L.append(f"        {dout_r} <= {mem}[{rd_ptr}];")
-        L.append(f"        {rd_ptr} <= {rd_ptr} + 1;")
-        L.append(f"      end")
-        L.append(f"      case ({{{dpu}, {dpo}}})")
-        L.append(f"        2'b10: {cnt} <= {cnt} + 1;")
-        L.append(f"        2'b01: {cnt} <= {cnt} - 1;")
-        L.append(f"        default: ;")
-        L.append(f"      endcase")
-        L.append(f"    end")
-        L.append(f"  end")
-        L.append(f"  assign {dout}  = {dout_r};")
-        L.append(f"  assign {full}  = {fl_w};")
-        L.append(f"  assign {empty} = {ep_w};")
-        L.append(f"  assign {count} = {cnt};")
-        return "\n".join(L)
+    def _storage(self, wr_ptr: Signal, rd_ptr: Signal, do_push: Signal) -> Expr:
+        cells = [Register(UInt(self._elem_w), init=0, name=f"fcell_{i}") for i in range(self._depth)]
+        data = cells[0]
+        for i, cell in enumerate(cells):
+            cell <<= mux(do_push & (wr_ptr == i), self.io.din, cell)
+            if i:
+                data = mux(rd_ptr == i, cell, data)
+        return data
