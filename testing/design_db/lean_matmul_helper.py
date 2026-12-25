@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List
 
-from spire.design_db.lean.bridge import Port
+from spire.backends.lean.emitter import Port
 
 
 def exact_lemma(op, wa, wb, wo) -> str:

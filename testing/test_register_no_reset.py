@@ -1,6 +1,6 @@
 """`Register(..., reset=False)`: a register the framework reset does not touch. Verilog puts it in a clock-only block
 (random start under SPIRE_RANDOM_INIT), the simulator starts it random and leaves it alone on reset, AIGER writes an
-uninitialized latch, and the Lean bridge gives the start state a parameter `u : Unreset` that the statement
+uninitialized latch, and the Lean backend gives the start state a parameter `u : Unreset` that the statement
 quantifies. A golden must reset every register."""
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import pytest
 
 from spire import Bool, Component, IORecord, Input, Output, Register, Simulator, UInt
 from spire.aiger import AigerExporter
-from spire.design_db.lean.bridge import LeanExportOptions, has_no_reset, ir_to_lean, quantify_no_reset
+from spire.backends.lean import LeanExportOptions, has_no_reset, ir_to_lean
+from spire.design_db.lean.bridge import quantify_no_reset
 from spire.design_db.verify_lean import golden_lean_capture
 from spire.expr import mux
 

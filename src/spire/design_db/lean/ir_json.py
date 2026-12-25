@@ -11,7 +11,7 @@ import re
 import sys
 from pathlib import Path
 
-from spire.design_db.lean.bridge import _reject_custom_verilog
+from spire.backends.lean import validate_supported
 from spire.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
 from spire.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
@@ -23,7 +23,7 @@ from spire.sharing import expression_scope
 def encode(ir: SpireIR, constants: dict) -> str:
     """Index shared nodes once. Reserve the index before following feedback edges."""
     ir.collect_signals()
-    _reject_custom_verilog(ir)
+    validate_supported(ir)
     if not ir._instances:
         return json.dumps(_body(ir, constants, {}), separators=(",", ":"))
     ids = {body: ix for ix, body in enumerate(ir.definitions())}
@@ -234,7 +234,7 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
 
 
 def decode(text: str) -> tuple[SpireIR, dict]:
-    """Accept only the expression vocabulary supported by the Lean bridge."""
+    """Accept only the expression vocabulary supported by the Lean backend."""
     try:
         data = json.loads(text)
         if "version" not in data:

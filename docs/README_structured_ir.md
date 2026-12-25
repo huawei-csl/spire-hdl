@@ -14,7 +14,9 @@ column or every iteration. Constructing and simulating these designs requires on
 | `Fold(step, init, over)` | one step repeated over a schedule | the steps unrolled | `fold<n> i := over.foldl (fun acc k => stepAt<n> k acc) (init<n> i)` |
 | `Scan(step, init, over)` | every intermediate accumulator, `init` first | the steps unrolled | `scan<n> i`, the same with `scanl` |
 
-All are imported from `spire.structured`.
+Import the nodes from `spire.structured`. Existing imports through `spire.design_db.lean.structured`
+still refer to the same classes. For Lean source, use [`ir.to_lean()`](README_lean_export.md).
+To inspect the Lean definition for a single step, import `trace_step` from `spire.backends.lean`.
 
 **Leaves.** A leaf is a 1-bit expression (Lean `Bool`) or a word of width `k` (Lean `BitVec k`). All leaves of one
 node have the same width; mixed widths are refused, since a Lean list has one element type. A node used as a number

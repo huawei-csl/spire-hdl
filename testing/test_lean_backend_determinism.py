@@ -1,6 +1,4 @@
-"""spire.design_db.lean.bridge: the translation is the same text in every process. The let-sharing walk used to
-iterate a set of `id()`s (memory addresses), so the `let` order and the `w`, `w_2`, ... names changed from run to run
-(same meaning, different file). Needs no lake: runs in CI."""
+"""Lean export preserves let order across processes and fold names across repeated calls."""
 from __future__ import annotations
 
 import subprocess
@@ -9,7 +7,6 @@ import sys
 DESIGN = '''
 from spire import Component, IORecord, Input, Output, UInt
 from spire.expr import Register, fit_width
-from spire.design_db.lean.bridge import LeanExportOptions, ir_ports, ir_to_lean
 
 
 class Shared(Component):
@@ -27,7 +24,7 @@ class Shared(Component):
 
 
 ir = Shared().to_ir("shared")
-print(ir_to_lean(ir, options=LeanExportOptions(namespace="C", ports=ir_ports(ir))), end="")
+print(ir.to_lean(), end="")
 '''
 
 
@@ -44,7 +41,7 @@ def test_translation_is_identical_across_processes():
 def test_inlined_folds_have_distinct_stable_names_without_mutation():
     import re
     from spire import Component, SpireIR, UInt
-    from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean
+    from spire.backends.lean import LeanExportOptions
     from spire.structured import Fold, IRComposite
     from spire.structured.ir import iter_structured
 
@@ -66,8 +63,8 @@ def test_inlined_folds_have_distinct_stable_names_without_mutation():
     assert len(folds) == 2 and folds[0].uid == folds[1].uid
     before = [(f.uid, set(vars(f))) for f in folds]
     options = LeanExportOptions("Pair")
-    text = ir_to_lean(flat, options=options)
+    text = flat.to_lean(options=options)
     assert len(set(re.findall(r"^def fold(\d+) ", text, re.M))) == 2
-    assert ir_to_lean(flat, options=options) == text
-    assert ir_to_lean(ir, options=LeanExportOptions("Pair", inline=True)) == text
+    assert flat.to_lean(options=options) == text
+    assert ir.to_lean(options=LeanExportOptions("Pair", inline=True)) == text
     assert [(f.uid, set(vars(f))) for f in folds] == before

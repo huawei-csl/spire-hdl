@@ -1,4 +1,4 @@
-"""spire.design_db.lean.bridge: translation, project assembly, `lake build`, and the proof checker,
+"""Design DB integration with Lean export, project assembly, `lake build`, and the proof checker,
 on a full layered project (default spec, Mmac layer, layered proof, delta proof, second layer).
 `lake` must be on PATH; a missing lake is a hard error (never a skip). Marked `lean`: CI deselects it.
 """
@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (SEMANTICS_FILE, InterfaceMismatch, LeanExportOptions, ProofCheckError,
-                                         TheoremCheck, check_theorems, collect_signed_arith_shapes, default_spec_lean,
-                                         design_modules, interface_to_lean, lake_build, lean_imports, ir_ports,
-                                         ir_to_lean, write_lean_project)
+from spire.backends.lean import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes,
+                                 interface_to_lean, ir_ports, ir_to_lean, is_sequential, write_lean_project)
+from spire.backends.lean.project import SEMANTICS_FILE
+from spire.design_db.lean.bridge import (ProofCheckError, TheoremCheck, check_theorems, default_spec_lean,
+                                         design_modules, find_lake, lake_build, lean_imports)
 
 pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
@@ -134,7 +135,6 @@ def test_forged_bv_decide_named_axiom_is_rejected(proj, tmp_path):
 def _lean_eval(project: Path, module: str, inputs: dict, outputs: list, vectors: list) -> list:
     """Evaluate `module.eval` on each input vector via `#eval`; returns [[toNat per output]] in order."""
     import re, subprocess
-    from spire.design_db.lean.bridge import find_lake
     lines = [f'import {module}', 'open Interface']
     for vec in vectors:
         lit = ', '.join(f'{n} := BitVec.ofNat {w} {vec[n]}' for n, w in inputs.items())
@@ -283,7 +283,6 @@ def _sim_trace(ir, cycles, out_name, mask):
 def seq(tmp_path_factory):
     """MAC accumulator: golden, swap (same state), split (hi/lo halves), retimed (extra latency)."""
     from lean_matmul_helper import mac_components, machine_proof_lean
-    from spire.design_db.lean.bridge import default_spec_lean, is_sequential
     d = tmp_path_factory.mktemp('seq'); nets = {n: c() for n, c in mac_components().items()}
     ports = ir_ports(nets['golden'])
     assert all(is_sequential(n) for n in nets.values()) and {p['name'] for p in ports} == {'a', 'b', 'en', 'clear', 'y'}
@@ -312,7 +311,6 @@ def test_sequential_translation_shape(seq):
 def test_sequential_trace_matches_simulator(seq):
     """Lean `machine.trace` equals the simulator (reset, then per cycle: inputs → outputs → edge) on random cycles."""
     import random, re, subprocess
-    from spire.design_db.lean.bridge import find_lake
     ins = [(p['name'], p['width']) for p in seq['ports'] if p['dir'] == 'input']
     rng = random.Random(3); cycles = [{n: rng.randrange(1 << w) for n, w in ins} for _ in range(40)]
     for c in cycles[:3]: c['clear'] = 0
@@ -336,12 +334,12 @@ def test_retimed_design_is_not_provable_and_differs_in_simulation(seq):
     """Extra latency: the trace differs, and the same relation recipe yields a counterexample (not a proof)."""
     import random, subprocess
     from lean_matmul_helper import machine_proof_lean
-    from spire.design_db.lean.bridge import LeanBuildError, find_lake
     ins = [(p['name'], p['width']) for p in seq['ports'] if p['dir'] == 'input']
     rng = random.Random(5); cycles = [{n: rng.randrange(1 << w) for n, w in ins} for _ in range(20)]
     for c in cycles: c['clear'] = 0; c['en'] = 1
     assert _sim_trace(seq['nets']['golden'], cycles, 'y', 0xFFFFFF) != _sim_trace(seq['nets']['retimed'], cycles, 'y', 0xFFFFFF)
     c, p = seq['mods']['retimed']
+    lake_build(seq['dir'], c, 'Spec')
     (seq['dir'] / f'{p}.lean').write_text(machine_proof_lean(circuit_module=c, proof_module=p, relation='t.acc = s.acc'))
     out = subprocess.run([find_lake(), 'env', 'lean', f'{p}.lean'], cwd=seq['dir'], capture_output=True, text=True)
     assert out.returncode != 0 and 'counterexample' in out.stdout + out.stderr
@@ -354,7 +352,6 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
     import random, re, subprocess
     from spire import Component, IORecord, Input, Output, Register, UInt
     from spire.expr import fit_width
-    from spire.design_db.lean.bridge import find_lake
     from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 
     def compress(r):
@@ -407,8 +404,7 @@ def test_structured_model_survives_verilog_emission(tmp_path):
     design.write_text('''
 from spire.expr import UInt
 from spire.ir import SpireIR
-from spire.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
-                                             zip_with)
+from spire.structured import Fold, IRComposite, append, apply_at, cons, drop, head, tail, take, zip_with
 
 
 def compress(region):

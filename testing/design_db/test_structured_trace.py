@@ -8,7 +8,7 @@ import pytest
 from spire.expr import UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
-from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean, ir_ports
+from spire.backends.lean import LeanExportOptions, ir_ports, ir_to_lean
 from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 from spire.structured.symbolic import StepError
 

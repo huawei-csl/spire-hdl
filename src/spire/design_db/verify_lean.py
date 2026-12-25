@@ -92,7 +92,7 @@ def _project(workdir: Path, files: Dict[str, str], compiled: Optional[Path] = No
     """Write a Lake project. `compiled`: a slot's `lean/build`, the frozen files as compiled at freeze. A new project
     starts with a copy of it, and Lake compiles no module again whose source and imports are the frozen ones.
     `toolchain`: the Lean version, default the package's; a slot passes the one it was frozen on."""
-    from spire.design_db.lean.bridge import write_lean_project
+    from spire.backends.lean import write_lean_project
     workdir = Path(workdir); workdir.mkdir(parents=True, exist_ok=True)
     write_lean_project(workdir, [n[:-5] for n in files if n.endswith(".lean")], toolchain=toolchain)
     for name, text in files.items():
@@ -227,8 +227,9 @@ def golden_lean_capture(ir, ports, clock: Optional[Dict[str, Any]] = None, *,
     """Called by register_slot: the golden's Lean circuit model, or None when the translator does not
     cover it (the slot then cannot be Lean-gated). Clock/reset ports are not part of the model.
     `state_addressing` adds `stateBits` / `flipBit` (a contract freeze whose folder asks for them)."""
-    from spire.design_db.lean.bridge import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes, data_ports,
-                                             has_no_reset, is_sequential, ir_to_lean)
+    from spire.backends.lean import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes,
+                                     has_no_reset, ir_to_lean, is_sequential)
+    from spire.design_db.lean.bridge import data_ports
     if has_no_reset(ir):              # a golden defines the reset state: every register of it must reset
         return None
     try:
@@ -259,13 +260,14 @@ def freeze_lean_verification(spec_key: str, *, author: Optional[str] = None,
                              keep_dir: Optional[Path] = None, auto: bool = False,
                              settings: Optional[Dict[str, Any]] = None, proof_check: Optional[str] = None,
                              db: Optional[str | Path] = None) -> Dict[str, Any]:
-    """Freeze the Lean oracle: Spec = equivalence to the golden. Compiles the four frozen files once;
-    writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
+    """Freeze the Lean oracle: Spec = equivalence to the golden. Compiles the frozen modules once.
+    Writes nothing on failure or with `dry_run`; `keep_dir` keeps the project. `auto` freezes a
     `lean-sat` slot: the gate proves each candidate with a fixed whole-design `bv_decide` template
     (SAT-as-CEC), so no proof is authored or accepted — combinational slots only. `settings`: the slot's cost
     settings. Submitted proofs use strict checking by default."""
-    from spire.design_db.lean.bridge import (LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports, default_spec_lean,
-                                             interface_to_lean)
+    from spire.backends.lean import interface_to_lean
+    from spire.backends.lean.project import LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN
+    from spire.design_db.lean.bridge import data_ports, default_spec_lean
     d = DesignDB.open(db)
     slot, spec = _slot(d, spec_key)
     if auto and _sequential(spec):
@@ -446,8 +448,9 @@ def freeze_lean_contract(folder: str | Path, *, author: Optional[str] = None,
     from spire.design_db.insert import _elaborate_python, check_delay_limit
     from spire.design_db.keys import golden_and_key
     from spire.design_db.select import CYCLE_OBJECTIVES, MEAN_CYCLE_OBJECTIVES
-    from spire.design_db.lean.bridge import (FINAL_THEOREM, LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN, data_ports,
-                                             interface_to_lean)
+    from spire.backends.lean import interface_to_lean
+    from spire.backends.lean.project import LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN
+    from spire.design_db.lean.bridge import FINAL_THEOREM, data_ports
     from spire.design_db.store import register_slot
     src = read_contract_folder(folder)
     with tempfile.TemporaryDirectory(prefix="spire_ddb_ctr_") as td:
@@ -611,7 +614,8 @@ def add_spec(spec_key: str, name: str, spec_lean: Any, proof_lean: Any, *, autho
 
 def _candidate_circuit(ir, spec, circuit_mod, hash10, addressed) -> str:
     """Translate the original graph. Verilog rewrites only a private copy."""
-    from spire.design_db.lean.bridge import InterfaceMismatch, LeanExportOptions, data_ports, is_sequential, ir_to_lean
+    from spire.backends.lean import InterfaceMismatch, LeanExportOptions, ir_to_lean, is_sequential
+    from spire.design_db.lean.bridge import data_ports
     try:
         options = LeanExportOptions(namespace=circuit_mod, source_name=hash10,
                                     ports=data_ports(spec["ports"], spec.get("clock")), state_addressing=addressed)
@@ -631,8 +635,9 @@ def run_lean_gate(spec_key: str, ir, proof: Any, workdir: Path, *, hash10: str, 
     Only the golden can enter without an IR object. Ordinary seeding reuses its freeze record.
     A candidate without a proof gets a workspace and a diagnostic naming the required theorem."""
     from spire.design_db.insert import _is_golden
-    from spire.design_db.lean.bridge import (FINAL_THEOREM, design_modules, final_statement, has_no_reset,
-                                             lean_imports, quantify_no_reset)
+    from spire.backends.lean import has_no_reset
+    from spire.design_db.lean.bridge import (FINAL_THEOREM, design_modules, final_statement, lean_imports,
+                                             quantify_no_reset)
     d = DesignDB.open(db)
     slot_dir, spec = _slot(d, spec_key)
     verification = read_verification(d, spec_key, {})

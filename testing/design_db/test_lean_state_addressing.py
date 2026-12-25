@@ -1,4 +1,4 @@
-"""spire.design_db.lean.bridge: `LeanExportOptions.state_addressing` emits `stateBits` and `flipBit` for a sequential
+"""`LeanExportOptions.state_addressing` emits `stateBits` and `flipBit` for a sequential
 circuit, so that a proposition (e.g. a single-bit upset) can name any bit of any candidate's state. Off by default:
 then the translation is exactly what it was. The text checks need no lake; the Lean check is marked `lean`."""
 from __future__ import annotations
@@ -10,8 +10,9 @@ import subprocess
 import pytest
 
 from spire import Component, IORecord, Input, Output, UInt
-from spire.design_db.lean.bridge import (LeanExportOptions, find_lake, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, registers, write_lean_project)
+from spire.backends.lean import (LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, registers,
+                                 write_lean_project)
+from spire.design_db.lean.bridge import find_lake, lake_build
 from spire.expr import Register, fit_width
 
 WIDTHS = (3, 1, 8, 5)                                 # registers r0..r3, 17 state bits

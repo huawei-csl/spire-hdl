@@ -9,7 +9,7 @@ from spire import (Component, CustomVerilogComponent, IORecord, Input, Output, R
 from spire.aiger import AigerExporter
 from spire.design_db.keys import golden_and_key
 from spire.design_db.lean import ir_json
-from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean
+from spire.backends.lean import LeanExportOptions, ir_to_lean
 from spire.design_db.store import DesignDBError
 from spire.design_db.verify import detect_class
 from spire.expr import flat_emit
@@ -568,7 +568,8 @@ def test_standalone_occurrence_handles_survive_lowering():
 
 @pytest.mark.lean
 def test_lean_hierarchy_agrees_with_flat_evaluation_and_trace(tmp_path):
-    from spire.design_db.lean.bridge import interface_to_lean, ir_ports, lake_build, write_lean_project
+    from spire.backends.lean import interface_to_lean, ir_ports, write_lean_project
+    from spire.design_db.lean.bridge import lake_build
 
     from spire.structured import Fold, IRComposite, cons, head
     from spire.expr import fit_width
@@ -647,7 +648,7 @@ def test_inline_constructors_preserve_slots_and_aliases():
 
 @pytest.mark.parametrize("saved", [False, True])
 def test_verification_counts_only_output_reachable_state(saved):
-    from spire.design_db.lean.bridge import has_no_reset, is_sequential, registers
+    from spire.backends.lean import has_no_reset, is_sequential, registers
 
     class Split(Component):
         def __init__(self):
@@ -704,7 +705,8 @@ def test_unused_output_of_live_occurrence_is_probeable():
 @pytest.mark.lean
 def test_shared_adder_proof_and_binding_change(tmp_path):
     from spire.arithmetic.prefix_adders.adders import StageBasedPrefixAdder
-    from spire.design_db.lean.bridge import interface_to_lean, ir_ports, lake_build, write_lean_project
+    from spire.backends.lean import interface_to_lean, ir_ports, write_lean_project
+    from spire.design_db.lean.bridge import lake_build
 
     class Lanes(Component):
         def __init__(self):

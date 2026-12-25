@@ -11,7 +11,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 # Preserve imports used by existing designs and proof scripts.
 from spire.backends.lean import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes, has_no_reset,
                                  interface_to_lean, ir_ports, ir_to_lean, ir_to_lean_file, is_sequential,
-                                 registers, validate_supported as _reject_custom_verilog, write_lean_project)
+                                 registers, write_lean_project)
 from spire.backends.lean.emitter import SEMANTICS_MODULE, STRUCTURED_MODULE, Port, lean_ident, lean_type_comment
 from spire.backends.lean.project import LEAN_TOOLCHAIN, SEMANTICS_FILE, STRUCTURED_LEAN
 

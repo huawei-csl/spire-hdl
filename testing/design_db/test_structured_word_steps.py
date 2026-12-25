@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, write_lean_project)
+from spire.backends.lean import LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, write_lean_project
+from spire.design_db.lean.bridge import lake_build
 from spire.structured import Fold, IRComposite, cons, head, tail, zip_with
 from spire.expr import Const, SInt, UInt, fit_width
 from spire.ir import SpireIR

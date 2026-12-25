@@ -167,7 +167,7 @@ Even `inline=True` preserves custom module boundaries.
   Partial models raise an error. Verify the model against the custom RTL in your own tests.
 - Simulation expands the Python model once per occurrence. Only simulation substitutes zeros
   for a blackbox. Timing analysis reports `None` for depths that depend on a blackbox.
-  MLIR and AIGER need a model. The Lean bridge rejects custom RTL, including modeled blocks.
+  MLIR and AIGER need a model. The [Lean backend](README_lean_export.md) rejects custom RTL, including modeled blocks.
 - Model-only children do not appear in the custom module's emitted RTL.
 
 ## Real-world examples: the primitives library

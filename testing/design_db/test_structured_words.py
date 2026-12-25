@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from spire.composite.array import Array
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, write_lean_project)
+from spire.backends.lean import LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, write_lean_project
+from spire.design_db.lean.bridge import lake_build
 from spire.structured import IRComposite
 from spire.structured.ir import NDSlice
 from spire.backends.lean.structured import StructuredRenderer, _lean_type
@@ -20,7 +20,6 @@ from spire.expr import Const, UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 
-pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_lean_bridge import _lean_eval  # noqa: E402
@@ -109,6 +108,7 @@ def _word_design():
     return ir
 
 
+@pytest.mark.lean
 def test_word_lists_in_lean_match_the_simulator(tmp_path):
     ir = _word_design()
     ports = ir_ports(ir)
