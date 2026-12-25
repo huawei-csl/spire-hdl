@@ -549,6 +549,13 @@ def test_two_rams_share_rtl_and_keep_independent_stores():
     assert sim.get_mem("u1.ram")[2] == 11
 
 
+@pytest.mark.parametrize("name", ["not valid", "module", "3mod", ""])
+def test_invalid_module_name_rejected(name):
+    for child in (Inc(), Inc.define()()):
+        with pytest.raises(ValueError, match="not a legal Verilog identifier"):
+            child.to_verilog(name=name)
+
+
 def test_standalone_occurrence_handles_survive_lowering():
     for child, expected in ((Pair().lo, 5), (Pair(Inc.define()).lo, 5), (Pair(Tile.define()).hi, 6),
                             (Component.from_ir(Inc().to_ir()), 5)):

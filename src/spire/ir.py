@@ -54,10 +54,13 @@ class SpireIR:
     # Each entry gives an optional hierarchical name, original handle and local signal.
     _probes: Sequence[tuple[str | None, Signal, Signal]] = ()
 
-    def __init__(self, name: str):
+    def _set_name(self, name: str) -> None:
         if not is_legal_verilog_identifier(name):
             raise ValueError(f"Module name {name!r} is not a legal Verilog identifier")
         self.name = name
+
+    def __init__(self, name: str):
+        self._set_name(name)
         self._signals: List[Signal] = []
         self._ports: List[Signal] = []
         self._instances: list[Instance] = []
@@ -141,7 +144,8 @@ class SpireIR:
     def _view(self, *, name=None, probes=()) -> SpireIR:
         """Share logic while keeping collection, port inference and probe aliases local."""
         view = copy(self)
-        view.name = name or self.name
+        if name is not None:
+            view._set_name(name)
         view._ports = self._ports.copy()
         view._signals = self._signals.copy()
         view._instances = self._instances.copy()

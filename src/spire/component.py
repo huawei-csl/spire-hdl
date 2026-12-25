@@ -160,7 +160,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             probes = target._probes if isinstance(self, CustomVerilogComponent) else [
                 (None, pin, formal) for formal, pin in self._instance.bindings()]
             return target._view(name=name, probes=probes)
-        ir = SpireIR(name or self.name)
+        ir = SpireIR(self.name if name is None else name)
         for sig in self.get_ios().signals():
             if sig.name in ("clk", "rst"):
                 raise ValueError(f"IO leaf '{sig.name}' is reserved for framework clock and reset inputs")
