@@ -46,6 +46,42 @@ def test_hardware_from_the_traced_term_multiplies():
             assert sim.get("p") == a * b
 
 
+def flip_positions(position):
+    """Invert three selected bits of a six-bit input."""
+    ir = SpireIR("flip_positions")
+    x = ir.input(UInt(6), "x")
+    y = ir.output(UInt(6), "y")
+
+    def step(bits, k):
+        return apply_at(bits, position(k), lambda r: cons(~head(r), tail(r)))
+
+    y <<= Fold(step, IRComposite([x[i] for i in range(6)]), [0, 1, 2])
+    return ir
+
+
+@pytest.mark.parametrize("position, mask", [
+    (lambda k: k * 2, 0b010101),
+    (lambda k: 2 * k + 1, 0b101010),
+    (lambda k: k * k, 0b010011),
+])
+def test_position_products_round_trip(position, mask):
+    from spire.design_db.lean.ir_json import decode, encode
+
+    ir = flip_positions(position)
+    restored, _ = decode(encode(ir, {}))
+    assert " * " in translate(restored)
+    assert "*" not in restored.to_verilog()
+    sim = Simulator(restored)
+    for x in range(64):
+        assert sim.set("x", x).eval().get("y") == x ^ mask
+
+
+@pytest.mark.parametrize("stride", [-1, True, [1]])
+def test_position_product_requires_natural_numbers(stride):
+    with pytest.raises(StepError, match="natural numbers"):
+        flip_positions(lambda k: k * stride)
+
+
 @pytest.mark.parametrize("step", [
     lambda H, k: apply_at(H, k, compress) if k == 3 else H,         # branch on the index
     lambda H, k: apply_at(H, k, compress) if H else H,              # truth value of the accumulator

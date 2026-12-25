@@ -167,7 +167,7 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
                 return NDSlice(get(base), list(map(index, spec)))
             case ["term", op, *args] if op in (
                     "var", "lit", "list", "expr", "headD", "tail", "applyAt", "zipWith",
-                    "add", "div", "mod", "cons", "take", "drop", "append"):
+                    "add", "mul", "div", "mod", "cons", "take", "drop", "append"):
                 return Term(op, *map(arg, args))
             case ["leaf", t, term]:
                 return SymLeaf(_type(t), get(term))

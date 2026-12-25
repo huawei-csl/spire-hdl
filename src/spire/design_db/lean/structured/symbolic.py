@@ -97,8 +97,8 @@ def _symbolic(e: Expr) -> bool:
 
 # ---- Lean text ------------------------------------------------------------------------------------------------------
 
-_BIN = {"add": "({} + {})", "div": "({} / {})", "mod": "({} % {})", "cons": "({} :: {})", "take": "({}.take {})",
-        "drop": "({}.drop {})", "append": "({} ++ {})"}
+_BIN = {"add": "({} + {})", "mul": "({} * {})", "div": "({} / {})", "mod": "({} % {})",
+        "cons": "({} :: {})", "take": "({}.take {})", "drop": "({}.drop {})", "append": "({} ++ {})"}
 _BOOL = {"&": "({} && {})", "|": "({} || {})", "^": "(xor {} {})"}
 _BITVEC = {"&": "bitAnd", "|": "bitOr", "^": "bitXor"}
 
@@ -232,6 +232,10 @@ def _ev1(t: Term, sc: _Scope) -> Any:
     x, y = _ev(a[0], sc), _ev(a[1], sc)
     if o == "add":
         return x + y
+    if o == "mul":
+        if type(x) is not int or type(y) is not int or x < 0 or y < 0:
+            raise StepError("position multiplication requires natural numbers")
+        return x * y
     if o == "div":
         return x // y if y else 0                       # Nat division: n / 0 = 0
     if o == "mod":

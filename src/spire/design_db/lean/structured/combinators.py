@@ -48,14 +48,20 @@ class _Placeholder:
 
 
 class _Pos(_Placeholder):
-    """A schedule position: the entry `k` of an index schedule, a Lean `Nat`. `k + 1` is the next position, and
-    `//` / `%` unpack several positions from one entry (evaluated by `Nat.reduceDiv` / `Nat.reduceMod` on
-    literals). Positions say where `apply_at`, `take` and `drop` work; they never become hardware."""
+    """The entry `k` of an index schedule is a Lean `Nat`. Use `k + 1` for the next position, `k * n` for a stride,
+    and `//` and `%` to unpack several positions from one entry. Positions guide `apply_at`, `take` and `drop`
+    during elaboration and never become hardware."""
 
     __slots__ = ()
 
     def __add__(self, o) -> "_Pos":
         return _Pos(Term("add", self.term, _term(o)))
+
+    def __mul__(self, o) -> "_Pos":
+        return _Pos(Term("mul", self.term, _term(o)))
+
+    def __rmul__(self, o) -> "_Pos":
+        return _Pos(Term("mul", _term(o), self.term))
 
     def __floordiv__(self, o) -> "_Pos":
         return _Pos(Term("div", self.term, _term(o)))

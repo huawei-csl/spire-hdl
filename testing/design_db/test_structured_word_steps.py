@@ -44,6 +44,15 @@ def _check_lean(tmp_path, ir, module, inputs, outputs, vectors):
     return text, got
 
 
+def test_strided_positions_match_lean(tmp_path):
+    from test_structured_trace import flip_positions
+
+    ir = flip_positions(lambda k: 2 * k + 1)
+    vectors = [{"x": x} for x in range(64)]
+    text, _ = _check_lean(tmp_path, ir, "Strided", {"x": 6}, ["y"], vectors)
+    assert "((2 * k) + 1)" in text
+
+
 def _mac_step(t, minus=False):
     def step(acc, e):                                     # acc: [s];  e: [a_l, b_l]
         s, a, b = head(acc), head(e), head(tail(e))

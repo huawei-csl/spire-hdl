@@ -100,14 +100,14 @@ the schedule, instead of reasoning about the unrolled gates.
 | `zip_with(f, xs, ys)` | element-wise `f`, truncating to the shorter | `List.zipWith f xs ys` |
 | `^ & \| ~` | bit operations on bit leaves | `xor`, `&&`, `\|\|`, `!` |
 | `fit_width(c + a * b, UInt(w))` | Spire's operators and `fit_width` on word leaves | `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` |
-| `k + 1`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `/`, `%` |
+| `k + 1`, `k * n`, `n * k`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `*`, `/`, `%` |
 
 The schedule `over` is a list of integers (`List Nat`) or a structured list of elements. A step may not branch on,
 compare or measure its inputs in Python: the placeholders refuse `if`, `==`, `<`, `len`, iteration and indexing,
 since such a decision would be taken once at tracing and fixed for every schedule entry.
 
-The index `k` of an index schedule and arithmetic on it (`k + 1`, `k // 4`) are positions: plain `Nat` numbers that
-say where `apply_at`, `take` and `drop` work, computed while the circuit is built, never hardware.
+Positions are natural numbers computed while building the circuit. For example, `apply_at(xs, 2 * k + 1, f)`
+starts at positions 1, 3 and 5 for the schedule `[0, 1, 2]`. This stride adds no hardware multiplier.
 
 ## Leaves are Spire expressions
 
