@@ -5,9 +5,9 @@ import itertools
 from typing import Callable
 
 from spire.expr import Const, Expr, Op1, Op2, Resize, Signal
-from spire.design_db.lean.structured.combinators import trace_term
-from spire.design_db.lean.structured.ir import IRComposite, Iter, NDSlice, Scan, _leaf_width
-from spire.design_db.lean.structured.symbolic import SymLeaf, Term, _BITS, _WORD
+from spire.structured.combinators import trace_term
+from spire.structured.ir import IRComposite, Iter, NDSlice, Scan, _leaf_width
+from spire.structured.symbolic import SymLeaf, Term, _BITS, _WORD
 
 
 _BIN = {"add": "({} + {})", "mul": "({} * {})", "div": "({} / {})", "mod": "({} % {})",

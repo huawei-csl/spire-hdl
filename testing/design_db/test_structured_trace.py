@@ -9,8 +9,8 @@ from spire.expr import UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean, ir_ports
-from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
-from spire.design_db.lean.structured.symbolic import StepError
+from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
+from spire.structured.symbolic import StepError
 
 
 def compress(r):
@@ -107,3 +107,14 @@ def test_state_changed_after_construction_does_not_split_hardware_and_model():
 def test_schedule_past_the_data_is_an_error():
     with pytest.raises(StepError, match="head of an empty list"):
         mul3(lambda H, k: apply_at(H, k, compress), sched=(2, 3, 3))
+
+
+def test_legacy_structured_imports_share_the_same_nodes():
+    from spire.design_db.lean import structured as legacy
+    from spire.design_db.lean.structured.ir import Fold as LegacyFold
+    from spire.design_db.lean.structured.symbolic import Term as LegacyTerm
+    from spire.structured.symbolic import Term
+
+    assert legacy.Fold is LegacyFold is Fold
+    assert legacy.IRComposite is IRComposite and LegacyTerm is Term
+    assert "stepAt" in legacy.trace_step(lambda h, k: h)

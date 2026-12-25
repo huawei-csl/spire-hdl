@@ -570,7 +570,7 @@ def test_standalone_occurrence_handles_survive_lowering():
 def test_lean_hierarchy_agrees_with_flat_evaluation_and_trace(tmp_path):
     from spire.design_db.lean.bridge import interface_to_lean, ir_ports, lake_build, write_lean_project
 
-    from spire.design_db.lean.structured import Fold, IRComposite, cons, head
+    from spire.structured import Fold, IRComposite, cons, head
     from spire.expr import fit_width
 
     class Folding(Inc):

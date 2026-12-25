@@ -12,8 +12,8 @@ import sys
 from pathlib import Path
 
 from spire.design_db.lean.bridge import _reject_custom_verilog
-from spire.design_db.lean.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
-from spire.design_db.lean.structured.symbolic import SymLeaf, Term
+from spire.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
+from spire.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
 from spire.expr import Concat, Const, Expr, HDLType, Op1, Op2, Resize, Signal, Slice, Ternary, flat_emit
 from spire.ir import Instance, SpireIR

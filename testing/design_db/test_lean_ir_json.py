@@ -11,7 +11,7 @@ from spire.design_db.lean.ir_json import decode, encode
 from spire.design_db.store import DesignDBError
 from spire.expr import Const, UInt
 from spire.ir import SpireIR
-from spire.design_db.lean.structured import Fold, IRComposite, Scan, apply_at, cons, head, tail
+from spire.structured import Fold, IRComposite, Scan, apply_at, cons, head, tail
 
 sys.path.insert(0, str(Path(__file__).parent))
 from lean_matmul_helper import bits_components, mac_components, opzoo_component

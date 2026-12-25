@@ -45,8 +45,8 @@ def test_inlined_folds_have_distinct_stable_names_without_mutation():
     import re
     from spire import Component, SpireIR, UInt
     from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean
-    from spire.design_db.lean.structured import Fold, IRComposite
-    from spire.design_db.lean.structured.ir import iter_structured
+    from spire.structured import Fold, IRComposite
+    from spire.structured.ir import iter_structured
 
     child = SpireIR("Column")
     x = child.input(UInt(4), "x")

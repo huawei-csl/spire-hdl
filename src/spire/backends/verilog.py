@@ -85,8 +85,8 @@ class _VerilogExprVisitor(ExprVisitor[str]):
         return f"{{{{{tw - aw}{{{fill}}}}}, {value}}}"
 
     def visit_unsupported(self, e: Expr) -> str:
-        # Keep the Lean tracer out of the normal emission path.
-        from spire.design_db.lean.structured.symbolic import SymLeaf
+        # Keep the structured tracer out of the normal emission path.
+        from spire.structured.symbolic import SymLeaf
         if isinstance(e, SymLeaf):
             raise RuntimeError("a symbolic leaf of a traced step reached emission")
         return super().visit_unsupported(e)

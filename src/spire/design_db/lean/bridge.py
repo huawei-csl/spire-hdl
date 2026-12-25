@@ -22,7 +22,7 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
 from spire.visitor import ExprVisitor, expr_children
-from spire.design_db.lean.structured.ir import IRComposite, Iter, iter_structured
+from spire.structured.ir import IRComposite, Iter, iter_structured
 from spire.design_db.lean.render import StructuredRenderer
 
 # Strict checking uses leanexport, the Lake comparator and kernel replay.

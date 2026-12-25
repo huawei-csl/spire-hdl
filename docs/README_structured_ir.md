@@ -1,15 +1,9 @@
-# Structured IR: arrays, slices and folds that keep their shape in Lean
+# Structured IR for arrays, slices and schedules
 
-For a Lean-gated slot (`README_lean_gate.md`), Spire translates the elaborated IR into a Lean model of the
-circuit. A flat design reaches Lean as gates and word operations, one `let` per node. That is fine for small
-designs and for SAT-style proofs (`bv_decide`), but a proof that should hold "for every column" or "for every step"
-needs the design's structure. The structured IR keeps it: a few expression nodes that are ordinary concatenations to
-every hardware consumer (Verilog, simulator, AIG/CEC), and that the Lean bridge renders as lists, list projections
-and folds.
-
-Code: [`src/spire/design_db/lean/structured/`](../src/spire/design_db/lean/structured) (`ir.py` nodes,
-`combinators.py` step vocabulary, `symbolic.py` step terms, `Structured.lean` the generic Lean library). Worked
-proofs: the `design-db-structured-fold` skill in RTLScout.
+Use [spire.structured](../src/spire/structured) to express a computation over an array or a schedule.
+Spire traces each step once. The simulator and hardware emitters use the unrolled expressions.
+The Lean model can use the same step as a list operation, so a proof can reason about every
+column or every iteration. Constructing and simulating these designs requires only Spire.
 
 ## The nodes
 
@@ -20,7 +14,7 @@ proofs: the `design-db-structured-fold` skill in RTLScout.
 | `Fold(step, init, over)` | one step repeated over a schedule | the steps unrolled | `fold<n> i := over.foldl (fun acc k => stepAt<n> k acc) (init<n> i)` |
 | `Scan(step, init, over)` | every intermediate accumulator, `init` first | the steps unrolled | `scan<n> i`, the same with `scanl` |
 
-All are imported from `spire.design_db.lean.structured`.
+All are imported from `spire.structured`.
 
 **Leaves.** A leaf is a 1-bit expression (Lean `Bool`) or a word of width `k` (Lean `BitVec k`). All leaves of one
 node have the same width; mixed widths are refused, since a Lean list has one element type. A node used as a number
@@ -38,7 +32,7 @@ and are refused.
 
 ```python
 from spire.composite.array import Array
-from spire.design_db.lean.structured import IRComposite
+from spire.structured import IRComposite
 from spire.expr import UInt
 from spire.ir import SpireIR
 
@@ -63,7 +57,7 @@ is traced once into a symbolic term; the hardware is that term evaluated per sch
 term as `stepAt<n>`, so both come from one description.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, append, cons, drop, head, tail, take, zip_with
+from spire.structured import Fold, IRComposite, append, cons, drop, head, tail, take, zip_with
 from spire.expr import UInt
 from spire.ir import SpireIR
 
@@ -139,7 +133,7 @@ never sees a modulo.
 one operand pair.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail
+from spire.structured import Fold, IRComposite, cons, head, tail
 from spire.expr import Const, UInt, fit_width
 
 def mac(acc, e):                                   # acc: [s];  e: [a_l, b_l]
@@ -165,7 +159,7 @@ use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m`", with `foldl_o
 each step adds their outer product to the N x N accumulator.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, head, tail, zip_with
+from spire.structured import Fold, IRComposite, head, tail, zip_with
 from spire.expr import Const, UInt, fit_width
 
 def outer(acc, e):                                 # e: (column l of A, row l of B)

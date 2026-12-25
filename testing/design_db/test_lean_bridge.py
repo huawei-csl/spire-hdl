@@ -216,7 +216,7 @@ def test_structured_leaves_may_reach_shared_nodes(tmp_path):
     from spire.expr import UInt
     from spire.ir import SpireIR
     from spire.simulator import Simulator
-    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+    from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 
     def compress(r):
         c0, rest = head(r), tail(r)
@@ -355,7 +355,7 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
     from spire import Component, IORecord, Input, Output, Register, UInt
     from spire.expr import fit_width
     from spire.design_db.lean.bridge import find_lake
-    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+    from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 
     def compress(r):
         c0, rest = head(r), tail(r)
@@ -407,7 +407,7 @@ def test_structured_model_survives_verilog_emission(tmp_path):
     design.write_text('''
 from spire.expr import UInt
 from spire.ir import SpireIR
-from spire.design_db.lean.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
+from spire.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
                                              zip_with)
 
 
@@ -469,7 +469,7 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     from spire.expr import UInt
     from spire.ir import SpireIR
     from spire.simulator import Simulator
-    from spire.design_db.lean.structured import Fold, IRComposite, cons, drop, head, tail
+    from spire.structured import Fold, IRComposite, cons, drop, head, tail
 
     def comb(hi, lo):
         g, p, g2, p2 = head(hi), head(tail(hi)), head(lo), head(tail(lo))

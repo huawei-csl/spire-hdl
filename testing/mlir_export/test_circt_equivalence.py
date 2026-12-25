@@ -8,7 +8,7 @@ import pytest
 from spire import Component, Input, IORecord, Output, SInt, UInt
 from spire.arithmetic.floating_point.float_mult import FpMul
 from spire.cores.output_stationary_matmul import TiledMatmul, TiledMatmulConfig
-from spire.design_db.lean.structured import Fold, IRComposite, Scan, append, cons, drop, head, tail, take, zip_with
+from spire.structured import Fold, IRComposite, Scan, append, cons, drop, head, tail, take, zip_with
 from spire.expr import Bool, Register, flat_emit, mux, reset_shared_cache
 from spire.primitives import FIFOPrimitive, MemoryPrimitive, RamPrimitive, RomPrimitive
 from testing.differential.harness import fresh_ir, gen_random_module, output_like

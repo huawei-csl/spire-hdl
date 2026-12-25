@@ -63,7 +63,7 @@ def test_structured_translation_after_verilog_follows_the_slot_flag(tmp_path):
     design.write_text('''
 from spire.expr import Register, UInt
 from spire.ir import SpireIR
-from spire.design_db.lean.structured import IRComposite
+from spire.structured import IRComposite
 
 
 def build():
