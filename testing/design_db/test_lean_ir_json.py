@@ -1,6 +1,5 @@
 """The host must regenerate the circuit from data, including structured and sequential designs."""
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -43,8 +42,7 @@ def test_round_trip(build, tmp_path):
     assert constants == {"WORST_CYCLES": 75}
 
     def outputs(n):
-        # Fresh lambda binders are numbered across translations in the same process.
-        lean = re.sub(r"\bx\d+\b", "x", translate(n))
+        lean = translate(n)
         v = tmp_path / "candidate.v"
         v.write_text(n.to_verilog())
         return lean, _candidate_aag(v, tmp_path)

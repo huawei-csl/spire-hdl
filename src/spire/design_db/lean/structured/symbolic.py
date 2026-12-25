@@ -1,17 +1,7 @@
-"""A traced step as a term: the body of a `Fold`/`Scan` step, recorded once by `combinators.trace_term`.
+"""Trace terms and their evaluation over concrete schedule entries.
 
-The term is the single source of a structured step. `evaluate` gives it its meaning on concrete values, with the
-semantics of the Lean definitions it prints to (`applyAt` is the identity past the end, `Nat` division by zero is 0):
-that builds the hardware, one evaluation per schedule entry. `lean` prints it: that is the `stepAt` of the Lean
-model.
-
-The term language covers the list structure only: `headD`, `tail`, `cons`, `applyAt`, `take`, `drop`, `append`,
-`zipWith`, and `Nat` arithmetic on schedule positions. Leaves are Spire expressions. While tracing, a leaf of the
-accumulator or of a schedule element is a `SymLeaf`, typed like the wire it stands for, and a step combines leaves
-with Spire's own operators and `fit_width`; such an expression is one `expr` term. Its hardware is the expression
-rebuilt on the entry's concrete leaves. Its Lean text is `Bool` algebra for bits, and for words the exact `Nat`/`Int`
-value of the leaves truncated once per `fit_width`, `BitVec.ofNat w (s.toNat + a.toNat * b.toNat)`: literally what
-Spire's widening arithmetic followed by the fit computes.
+List operations describe the structure. Leaves are ordinary Spire expressions over typed
+placeholders. Rebuilding them for each entry yields the hardware used by every backend.
 """
 from __future__ import annotations
 
@@ -35,7 +25,7 @@ class Term:
         self.op, self.args = op, args
 
     def __repr__(self) -> str:
-        return lean(self)
+        return f"Term({self.op!r}, {self.args!r})"
 
 
 class SymLeaf(Expr):
@@ -94,77 +84,6 @@ def _symbolic(e: Expr) -> bool:
                         f"not {type(e).__name__} {getattr(e, 'op', '')}".rstrip())
     return any(sym)
 
-
-# ---- Lean text ------------------------------------------------------------------------------------------------------
-
-_BIN = {"add": "({} + {})", "mul": "({} * {})", "div": "({} / {})", "mod": "({} % {})",
-        "cons": "({} :: {})", "take": "({}.take {})", "drop": "({}.drop {})", "append": "({} ++ {})"}
-_BOOL = {"&": "({} && {})", "|": "({} || {})", "^": "(xor {} {})"}
-_BITVEC = {"&": "bitAnd", "|": "bitOr", "^": "bitXor"}
-
-
-def lean(t: Term) -> str:
-    o, a = t.op, t.args
-    if o == "var" or o == "opaque":
-        return a[0]
-    if o == "lit":
-        return ("true" if a[0] else "false") if isinstance(a[0], bool) else str(a[0])
-    if o == "list":
-        return "[" + ", ".join(lean(e) for e in a[0]) + "]"
-    if o == "expr":
-        return _lean_expr(a[0])
-    if o == "headD":
-        return f"({lean(a[0])}.headD default)"
-    if o == "tail":
-        return f"({lean(a[0])}.tail)"
-    if o == "applyAt":                                  # k, binder, body, xs
-        return f"(applyAt {lean(a[0])} (fun {a[1]} => {lean(a[2])}) {lean(a[3])})"
-    if o == "zipWith":                                  # x binder, y binder, body, xs, ys
-        return f"(List.zipWith (fun {a[0]} {a[1]} => {lean(a[2])}) {lean(a[3])} {lean(a[4])})"
-    return _BIN[o].format(lean(a[0]), lean(a[1]))
-
-
-def _lean_expr(e: Expr) -> str:
-    """A leaf expression as Lean: `Bool` algebra for a bit, a `BitVec` for a word."""
-    if isinstance(e, SymLeaf):
-        return lean(e.term)
-    if isinstance(e, Signal):
-        return _lean_expr(e._driver)
-    if isinstance(e, Const):
-        if e.typ.width == 1:
-            return "true" if e.value else "false"
-        w = e.typ.width
-        return f"(BitVec.ofInt {w} ({e.value}))" if e.typ.signed else f"(BitVec.ofNat {w} {e.value})"
-    if e.typ.width == 1:
-        if isinstance(e, Op1):
-            return f"(!{_lean_expr(e.a)})"
-        return _BOOL[e.op].format(_lean_expr(e.a), _lean_expr(e.b))
-    if isinstance(e, Op1):
-        return f"(bitNot ({_lean_expr(e.a)}))"
-    if isinstance(e, Op2) and e.op in _BITS:
-        return f"({_BITVEC[e.op]} {e.typ.width} ({_lean_expr(e.a)}) ({_lean_expr(e.b)}))"
-    inner = e.a if isinstance(e, Resize) else e        # a fit truncates (or extends) the value of what it wraps
-    return f"(BitVec.{'ofInt' if e.typ.signed else 'ofNat'} {e.typ.width} {_value(inner, e.typ.signed)})"
-
-
-def _value(e: Expr, signed: bool) -> str:
-    """The exact value of a word expression, as `Nat` or (if `signed`) `Int`: arithmetic stays exact, an extension
-    keeps the value, and anything else is read back from its bitvector."""
-    # Proofs can ignore the truncation: by `foldl_ofNat_toNat` in Structured.lean, a fold of this form computes the
-    # exact `Nat` sum as long as no intermediate value reaches `2 ^ w`.
-    if isinstance(e, Signal):
-        return _value(e._driver, signed)
-    if isinstance(e, Const):
-        return f"({e.value})"
-    if isinstance(e, Op2) and e.op in _WORD:
-        return f"({_value(e.a, signed)} {e.op} {_value(e.b, signed)})"
-    if isinstance(e, Resize) and e.to_width >= e.a.typ.width:
-        return _value(e.a, signed)
-    v = f"({_lean_expr(e)}.{'toInt' if e.typ.signed else 'toNat'})"
-    return f"(({v} : Int))" if signed and not e.typ.signed else v
-
-
-# ---- evaluation: Lean's semantics on concrete values ---------------------------------------------------------
 
 class _Scope:
     """Variables in scope, and the value of every term node already evaluated in it or in an enclosing scope: a node

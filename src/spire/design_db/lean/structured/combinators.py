@@ -1,24 +1,14 @@
-"""Generic nested-array vocabulary + tracer — the automatic Spire→Lean path for structured designs.
+"""Trace straight-line schedule steps once using array combinators and typed Spire leaves.
 
-A design's step logic is written *once* as a straight-line Python ``step(acc, k)`` composed from
-``head`` / ``tail`` / ``cons`` / ``apply_at`` / ``take`` / ``drop`` / ``append`` / ``zip_with``, with Spire's own
-operators and ``fit_width`` on the leaves. ``trace_term`` runs it once on placeholders: every combinator records the
-operation as a `symbolic.Term`, and a leaf is a typed `symbolic.SymLeaf` that Spire's operators build ordinary
-expression nodes over, so the result is the step's body as a term. A `Fold`/`Scan` builds its hardware by evaluating
-that term over the schedule (`symbolic.evaluate`) and its Lean model by printing it (`symbolic.lean`): one term, both
-outputs. A placeholder refuses plain-Python use (branching, comparing, measuring), since such a decision would be
-taken once at tracing and silently fixed for every schedule entry.
-
-Addressing (``apply_at``) maps to ``Structured.lean``'s generic ``applyAt`` (peeling), so the emitted ``stepAt``
-stays in a clean recursive shape. Nothing here is specific to any design.
+Python branching and comparisons on placeholders would fix a decision for every entry,
+so the placeholders reject them. The captured term drives both hardware and model generation.
 """
 from __future__ import annotations
 
 import itertools
-from pathlib import Path
 from typing import Callable, Optional, Tuple
 
-from spire.design_db.lean.structured.symbolic import SymLeaf, Term, as_term, lean, var
+from spire.design_db.lean.structured.symbolic import SymLeaf, Term, as_term, var
 from spire.expr import Expr, HDLType
 from spire.sharing import expression_scope
 
@@ -36,7 +26,7 @@ class _Placeholder:
         self.term = term if isinstance(term, Term) else var(term)
 
     def __repr__(self) -> str:
-        return f"{type(self).__name__}({lean(self.term)!r})"
+        return f"{type(self).__name__}({self.term!r})"
 
     def _refuse(self, *_):
         raise TypeError("a structured step cannot branch on, compare or measure its inputs in Python; "
@@ -216,25 +206,3 @@ def trace_term(step: Callable, acc: Shape = (2, None), elem: Optional[Shape] = N
     if acc[1] is not None:
         _check_leaves(body, acc[1])
     return body
-
-
-def step_def(body: Term, *, name: str = "stepAt", acc_type: str = "List (List α)", elem_type: str = "Nat",
-             binders: str = "{α : Type _} [Inhabited α]") -> str:
-    """The Lean definition of a traced step. ``acc_type`` / ``elem_type`` / ``binders`` set the Lean types of the
-    accumulator and of the iterated element (an index schedule → ``Nat``; structured elements → their own type)."""
-    sig = f"def {name}{(' ' + binders) if binders else ''} (k : {elem_type}) (H : {acc_type}) : {acc_type} :="
-    return f"{sig}\n  {lean(body)}"
-
-
-def trace_step(step: Callable, **kw) -> str:
-    """Trace ``step`` into its Lean definition (`trace_term` + `step_def`)."""
-    return step_def(trace_term(step), **kw)
-
-
-# The generic Lean module the emitted model imports (`applyAt`, `pack`, …). The bridge copies it into every
-# Lake project next to SpireSemantics.lean.
-STRUCTURED_LEAN = Path(__file__).with_name("Structured.lean")
-
-
-def structured_lean() -> str:
-    return STRUCTURED_LEAN.read_text()

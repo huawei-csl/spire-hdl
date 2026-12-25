@@ -22,13 +22,14 @@ from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
 from spire.visitor import ExprVisitor, expr_children
-from spire.design_db.lean.structured.combinators import STRUCTURED_LEAN
 from spire.design_db.lean.structured.ir import IRComposite, Iter, iter_structured
+from spire.design_db.lean.render import StructuredRenderer
 
 # Strict checking uses leanexport, the Lake comparator and kernel replay.
 LEAN_TOOLCHAIN = 'leanprover/lean4:v4.36.0'
 SEMANTICS_MODULE = 'SpireSemantics'
 STRUCTURED_MODULE = 'Structured'      # generic structured-IR library (applyAt, pack); design-agnostic
+STRUCTURED_LEAN = Path(__file__).with_name("structured") / "Structured.lean"
 SEMANTICS_FILE = Path(__file__).with_name(f'{SEMANTICS_MODULE}.lean')
 
 # (width, signed) per port name
@@ -164,8 +165,13 @@ _ARITH = {'+': 'add', '-': 'sub', '*': 'mul'}
 
 class _Visitor(ExprVisitor[str]):
     """SpireIR expression -> Lean term over SpireSemantics; mirrors spire.simulator node by node."""
-    def __init__(self, input_names: Dict[int, str], reg_names: Optional[Dict[int, str]] = None, flat: bool = False):
-        super().__init__(); self.input_names = input_names; self.reg_names = reg_names or {}; self.flat = flat
+    def __init__(self, input_names: Dict[int, str], reg_names: Dict[int, str], *,
+                 flat: bool, structured: StructuredRenderer):
+        super().__init__()
+        self.input_names = input_names
+        self.reg_names = reg_names
+        self.flat = flat
+        self.structured = structured
         # Nodes emitted as `let` bindings (see _shared_lets): any subexpression referenced ≥2 times
         # is bound once and referenced by name instead of re-inlined at every use. Spire's build
         # DAG shares nodes by identity, but the visitor's cache still *substitutes* the full string
@@ -205,7 +211,7 @@ class _Visitor(ExprVisitor[str]):
         return f"mux ({self.visit(e.sel)}) ({self._fit(e.a, e.typ.width)}) ({self._fit(e.b, e.typ.width)})"
     def visit_concat(self, e: Concat) -> str:
         if isinstance(e, IRComposite) and not self.flat:          # a structured node consumed as a bitvector
-            return e.as_bitvec(self.visit)
+            return self.structured.as_bitvec(e, self.visit)
         live = [p for p in e.parts if p.typ.width > 0]
         if not live:
             raise ValueError('cannot emit a zero-width concatenation')
@@ -262,7 +268,7 @@ def _unique_names(signals) -> Dict[int, str]:
 
 
 def _kids(e, flat: bool = False):
-    """Children for the let-sharing walk. A structured node renders itself structurally (its `lean`), so
+    """Children for the let-sharing walk. A structured node has its own Lean representation, so
     its internal (unrolled) subexpressions are neither shared nor inlined here — unless emitting flat."""
     if isinstance(e, IRComposite) and not flat:
         return ()
@@ -278,7 +284,7 @@ def _shared_lets(roots: Sequence, v: '_Visitor', reserved: set, indent: str = ' 
     visitor cache, so it is safe to call once per emission context (eval / next / out). ``roots``
     are the exprs whose values the context needs (output signals / reg drivers)."""
     def bindable(e) -> bool:
-        if isinstance(e, (Const, IRComposite)):    # structured nodes render themselves (IRComposite.lean)
+        if isinstance(e, (Const, IRComposite)):    # structured nodes are rendered as a unit
             return False
         if isinstance(e, Signal) and (e.kind == 'reg' or id(e) in v.input_names):
             return False
@@ -430,7 +436,8 @@ def ir_to_lean(ir, *, options: LeanExportOptions) -> str:
 
 def _module_lean(ir, options, regs, order, names, state, unreset, folds):
     outputs = ir._ports_of("output")
-    v = _Visitor({id(p): lean_ident(p.name) for p in ir.data_ports("input")}, _unique_names(regs), flat=options.flat)
+    v = _Visitor({id(p): lean_ident(p.name) for p in ir.data_ports("input")}, _unique_names(regs),
+                 flat=options.flat, structured=StructuredRenderer(folds, sequential=ir in state))
     reserved = {"i", "s", *v.input_names.values(), *v.reg_names.values()}
     calls, children = [], {}
     for k, inst in enumerate(order):
@@ -463,15 +470,7 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
         lets = _shared_lets(outputs, v, reserved)
         return [*calls, *lets, *record((lean_ident(p.name), v.visit(p)) for p in outputs)]
 
-    # Copies of a structured child in an inlined design may carry the same original UID.
-    seen = set()
-    fresh = max((f.uid for f in folds), default=-1) + 1
-    for f in folds:
-        if f.uid in seen:
-            f.uid, fresh = fresh, fresh + 1
-        seen.add(f.uid)
-        f.binders, f.args = ('(s : State) (i : Inputs)', 's i') if ir in state else ('(i : Inputs)', 'i')
-    pre = [line for f in folds for line in f.lean_defs(v.visit)]
+    pre = [line for f in folds for line in v.structured.definitions(f, v.visit)]
     if ir not in state:
         return [*pre, 'def eval (i : Inputs) : Outputs :=', *outputs_body()]
 

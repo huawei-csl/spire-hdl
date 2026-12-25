@@ -459,8 +459,7 @@ def build():
     assert all({k for _, k in r} == set(range(5)) for r in reads.values())            # every column
     ir.to_verilog()
     late = ir_to_lean(ir, options=options)
-    # Structured lambda names use a fresh global index at each rendering.
-    assert re.sub(r"\bx[0-9]+", "x", late) == re.sub(r"\bx[0-9]+", "x", pre)
+    assert late == pre
 
 
 def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):

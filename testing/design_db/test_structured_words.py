@@ -14,7 +14,8 @@ from spire.composite.array import Array
 from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
                                          ir_to_lean, write_lean_project)
 from spire.design_db.lean.structured import IRComposite
-from spire.design_db.lean.structured.ir import NDSlice, _lean_type
+from spire.design_db.lean.structured.ir import NDSlice
+from spire.design_db.lean.render import StructuredRenderer, _lean_type
 from spire.expr import Const, UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
@@ -45,7 +46,8 @@ def test_ircomposite_takes_an_array_directly():
     m = Array([Array(a[:2]), Array(a[2:])])
     direct, via_list = IRComposite(m), IRComposite(m.to_nested_list())
     assert direct.depth() == via_list.depth() == 2 and _lean_type(direct) == _lean_type(via_list)
-    assert direct.lean(lambda e: e.name) == via_list.lean(lambda e: e.name)
+    render = StructuredRenderer()
+    assert render.value(direct, lambda e: e.name) == render.value(via_list, lambda e: e.name)
     with pytest.raises(TypeError, match="no list form"):
         IRComposite(Array([FixedPoint(FixedPointType(width_total=8, width_frac=4, signed=False), name="q")]))
 
@@ -76,7 +78,7 @@ def test_bit_lists_keep_their_lean_form():
     a = ir.input(UInt(3), "a")
     bits = IRComposite([a[0], a[1], a[2]])
     assert _lean_type(bits) == "List Bool"
-    assert bits.as_bitvec(lambda e: "t").startswith("pack 3 ")
+    assert StructuredRenderer().as_bitvec(bits, lambda e: "t").startswith("pack 3 ")
 
 
 def test_mixed_leaf_widths_are_refused():
