@@ -12,13 +12,17 @@ from graphlib import CycleError
 import hashlib
 import random
 import time
-from typing import Any, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from spire.expr import Bool, Expr, ExprLike, HDLType, Signal, UInt, cat
 from spire.memory import _MemoryArray
 from spire.analyzer import _Analyzer, GraphReport
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
+
+
+if TYPE_CHECKING:
+    from spire.backends.lean import LeanExportOptions
 
 
 @dataclass(eq=False)
@@ -312,6 +316,11 @@ class SpireIR:
         )
         with open(filepath, "w") as f:
             f.write(verilog_str)
+
+    def to_lean(self, *, options: LeanExportOptions | None = None) -> str:
+        """Emit a Lean circuit module. Use spire.backends.lean.export_project for a complete project."""
+        from spire.backends.lean import ir_to_lean
+        return ir_to_lean(self, options=options)
 
     def to_mlir(self) -> str:
         """Emit the design as MLIR text in CIRCT's hw/comb/seq dialects (see docs/README_mlir_export.md)."""

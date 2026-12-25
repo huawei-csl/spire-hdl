@@ -15,7 +15,7 @@ from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, l
                                          ir_to_lean, write_lean_project)
 from spire.structured import IRComposite
 from spire.structured.ir import NDSlice
-from spire.design_db.lean.render import StructuredRenderer, _lean_type
+from spire.backends.lean.structured import StructuredRenderer, _lean_type
 from spire.expr import Const, UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator

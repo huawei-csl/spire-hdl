@@ -80,7 +80,8 @@ Deeper guides for specific features:
 - **[FSM optimization](docs/README_fsm_optimization.md)** — `optimized_fsm` and `optimized_encoding` (state minimisation + encoding search)
 - **[Arithmetic generators](docs/README_arithmetic_generator.md)** — evaluation scripts and extra tooling notes
 - **[Design DB](docs/README_design_db.md)** — verification-gated library of subcircuit implementations with deterministic selection and splice (`@from_design_db`); component-level slots via `VerifiedComponent` (`model()` as the spec, `elaborate()` gated) and `build_context`
-- **[Structured IR](docs/README_structured_ir.md)** — arrays, slices and folds (`IRComposite`, `NDSlice`, `Fold`, `Scan`) that keep their shape in the Lean model of a Lean-gated slot
+- **[Structured IR](docs/README_structured_ir.md)** — arrays, slices and schedules that retain their structure alongside the unrolled hardware
+- **[Lean export](docs/README_lean_export.md)** — emit an executable model with `SpireIR.to_lean()` or write a standalone Lake project
 - **[Model simulation benchmark](docs/README_model_bench.md)** — implementation graph vs `model()` under `build_context(variant="model")` on the matmul cores: per-vector and whole-run speedups
 - **[Tiled matmul accelerator](docs/README_output_stationary_matmul.md)** — parametrizable signed output-stationary matmul over a `T×T×T` core, with input/output RAMs and a `mode` + RAM-access interface
 - **[Custom Verilog](docs/README_custom_verilog.md)** — emit a raw Verilog block from a `CustomVerilogComponent`, with or without a Python sim model (blackbox)
@@ -197,6 +198,7 @@ verilog = demo.to_verilog(name="LogicDemo")   # synthesizable Verilog (str)
 aag     = demo.to_aag(name="LogicDemo")        # AIGER ASCII lines (list[str])
 ir: SpireIR = demo.to_ir(name="LogicDemo")
 mlir    = ir.to_mlir()                         # MLIR for CIRCT: hw/comb/seq dialects (str)
+lean    = ir.to_lean()                         # Lean circuit module (str)
 
 demo2 = Component.from_ir(ir)                 # re-import the IR
 
