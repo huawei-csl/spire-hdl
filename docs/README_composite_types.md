@@ -247,7 +247,7 @@ class AccDemo(Component):
         x_q = FixedPoint(q8_8, bits=as_expr(self.io.x) << q8_8.width_frac)
 
         acc <<= acc.add(x_q, out_type=q8_8)   # next-state assignment
-        self.io.y <<= acc.bits        # driving an output collects the register automatically
+        self.io.y <<= acc                      # driving an output collects the register automatically
 ```
 
 ### `CompositeRegister`
