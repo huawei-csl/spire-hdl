@@ -381,11 +381,31 @@ def test_feedback_checks_real_signal_dependencies():
     assert sim.peek_next("u0.total") == 2
     sim.step(3)
     assert sim.get("y") == 8
-    assert ir_to_lean(ir, options=LeanExportOptions("Feedback")) == ir_to_lean(
-        ir.flatten(), options=LeanExportOptions("Feedback"))
+    assert "Child0.observe s.child0" in ir.to_lean()
+    assert ir.to_lean(options=LeanExportOptions(inline=True)) == ir.flatten().to_lean()
     Feedback.child = Inc
     with pytest.raises(RuntimeError, match="Combinational cycle"):
         Feedback().to_ir()
+
+
+def test_mixed_output_feedback_still_expands():
+    class Mixed(Component):
+        def __init__(self):
+            self.io = IORecord(x=Input(UInt(4)), y=Output(UInt(4)), bypass=Output(UInt(4)))
+            self.elaborate()
+
+        def elaborate(self):
+            r = Register(UInt(4))
+            r <<= self.io.x
+            self.io.y <<= r
+            self.io.bypass <<= self.io.x
+
+    ir = SpireIR("MixedFeedback")
+    stage = Mixed.define()()
+    stage.io.x <<= stage.io.y + 1
+    y = ir.output(UInt(4), "y")
+    y <<= stage.io.bypass
+    assert ir.to_lean() == ir.flatten().to_lean()
 
 
 def test_configuration_is_read_at_elaboration_without_cache_keys():

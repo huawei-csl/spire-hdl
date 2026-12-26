@@ -9,7 +9,7 @@ from spire.ir import SpireIR
 from spire.visitor import expr_children
 
 
-def instance_sources(inst):
+def instance_sources(inst, observed=()):
     """Child outputs needed in the current cycle, stopping at parent registers."""
     seen, stack = set(), list(inst.inputs)
     while stack:
@@ -18,16 +18,17 @@ def instance_sources(inst):
             continue
         seen.add(id(e))
         if isinstance(e, Signal) and e._source_instance is not None:
-            yield e._source_instance
+            if e._source_instance.target not in observed:
+                yield e._source_instance
         else:
             stack.extend(expr_children(e))
 
 
-def instance_order(ir):
+def instance_order(ir, observed=()):
     """Order whole child calls. A module dependency cycle may be legal at signal level."""
     graph = TopologicalSorter()
     for inst in ir._instances:
-        graph.add(inst, *instance_sources(inst))
+        graph.add(inst, *instance_sources(inst, observed))
     return list(graph.static_order())
 
 

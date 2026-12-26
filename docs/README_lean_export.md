@@ -54,8 +54,15 @@ source = ir.to_lean(options=LeanExportOptions(namespace="CandidateCircuit", inli
 
 By default, the exporter emits shared child definitions once where possible. Set `inline=True`
 to expand instances. Independently, `flat=True` renders [structured operations](README_structured_ir.md)
-as unrolled hardware. The exporter may expand instances to preserve output-reachable state or resolve
-feedback between modules. `state_addressing=True` adds bit-level state access for sequential models.
+as unrolled hardware. The exporter may expand instances to preserve output-reachable state.
+`state_addressing=True` adds bit-level state access for sequential models and expands instances.
+
+When child calls form a cycle, the exporter first reads state-only outputs with `Child.observe s`.
+For example, two stages can feed each other when each stage outputs its register plus one. Both
+outputs are available before either stage needs its inputs to compute the next state. This also works
+for an indexed ring built with `GenerateFor`. All outputs of an observed child must be independent of
+its current inputs. If the remaining calls still form a cycle, the exporter expands the hierarchy
+and checks for combinational loops.
 
 Combinational designs expose `Circuit.eval`. Sequential designs expose `Circuit.machine` or
 `Circuit.machineFrom` when the caller must supply initial values for registers without reset.

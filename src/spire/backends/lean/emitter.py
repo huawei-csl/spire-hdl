@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 from spire.expr import Concat, Const, Op1, Op2, Resize, Signal, Slice, Ternary
-from spire.structured.ir import IRComposite, Iter, iter_structured
+from spire.structured.ir import IRComposite, Iter, NDSlice, iter_structured
 from spire.visitor import ExprVisitor, expr_children
 from .generate import calls_in_order
 from .structured import StructuredRenderer
@@ -306,9 +306,39 @@ def _lean_view(ir, options):
     return ir if register_count(ir) == len(flat._internals_of(("reg",))) else flat
 
 
+def _schedule(ir, flat):
+    """Retry cyclic schedules with state-only outputs available before any inputs."""
+    from spire.hierarchy import instance_order
+
+    @cache
+    def state_only(body):
+        if body.clk is None:
+            return False
+        seen, stack = set(), body._ports_of("output")
+        while stack:
+            e = stack.pop()
+            if id(e) in seen:
+                continue
+            seen.add(id(e))
+            if isinstance(e, Signal):
+                if e.kind == "input" or (e._source_instance and not state_only(e._source_instance.target)):
+                    return False
+            if not flat and isinstance(e, Iter):  # structured steps take an explicit Inputs argument
+                return False
+            if not flat and isinstance(e, NDSlice):
+                stack.append(e.base)
+            stack.extend(expr_children(e))
+        return True
+
+    try:
+        return {m: instance_order(m) for m in ir.definitions()}, set()
+    except CycleError:
+        observed = {m for m in ir.definitions() if state_only(m)}
+        return {m: instance_order(m, observed) for m in ir.definitions()}, observed
+
+
 def ir_to_lean(ir, *, options: LeanExportOptions | None = None) -> str:
     """Emit a namespace per definition. Shared children have independent input and state records."""
-    from spire.hierarchy import instance_order
     if options is None:
         options = LeanExportOptions()
     ir.collect_signals()
@@ -323,7 +353,7 @@ def ir_to_lean(ir, *, options: LeanExportOptions | None = None) -> str:
         nonlocal structured
         if body in names:
             return
-        order = instance_order(body)
+        order = orders[body]
         for inst in order:
             emit(inst.target)
         name = f"Child{len(names)}"
@@ -343,11 +373,12 @@ def ir_to_lean(ir, *, options: LeanExportOptions | None = None) -> str:
         if body is not ir:
             bodies.append(interface_to_lean(ir_ports(body), module=name))
             bodies.append(f"namespace {name}")
-        bodies.extend(_module_lean(body, options, regs, order, names, state, unreset, folds))
+        bodies.extend(_module_lean(body, options, regs, order, names, state, unreset, folds, observed))
         if body is not ir:
             bodies.append(f"end {name}\n")
 
     try:
+        orders, observed = _schedule(ir, options.flat)
         emit(ir)
     except CycleError:
         flat = ir.for_backend()
@@ -363,13 +394,13 @@ def ir_to_lean(ir, *, options: LeanExportOptions | None = None) -> str:
         f'namespace {options.namespace}', '', *bodies, f'end {options.namespace}', ''])
 
 
-def _module_lean(ir, options, regs, order, names, state, unreset, folds):
+def _module_lean(ir, options, regs, order, names, state, unreset, folds, observed):
     outputs = ir._ports_of("output")
     v = _Visitor({id(p): lean_ident(p.name) for p in ir.data_ports("input")}, _unique_names(regs),
                  flat=options.flat, structured=StructuredRenderer(folds, sequential=ir in state))
     reserved = {"i", "s", *v.input_names.values(), *v.reg_names.values()}
-    calls, children = [], {}
-    for k, (domain, group) in enumerate(calls_in_order(order)):
+    early, groups, children = [], [], {}
+    for k, (domain, group) in enumerate(calls_in_order(order, observed)):
         target = group[0].target
         child = names[target]
         field = f"child{k}"
@@ -379,19 +410,27 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
         arg, result = f"pins{k}", f"result{k}"
         reserved.update((arg, result, *domain.axes))
         reserved.update(f"r{j}" for j in range(len(domain.axes)))
-        calls.extend(_shared_lets([pin for inst in group for pin in inst.inputs], v, reserved))
-        pins = domain.inputs(group, v.visit)
-        calls.append(f"  let {arg} : {domain.arrow}{child}.Inputs := {domain.lam}{pins}")
         if target in state:
             children[field] = (target, arg, domain)
-            fn = f"{child}.out {domain.at('s.' + field)}"
-        else:
-            fn = f"{child}.eval"
-        typ = f" : {domain.arrow}{child}.Outputs" if domain.axes else ""
-        calls.append(f"  let {result}{typ} := {domain.lam}{fn} {domain.at(arg)}")
+        groups.append((domain, group, field))
+        if target in observed:
+            early.append(f"  let {result} : {domain.arrow}{child}.Outputs := "
+                         f"{domain.lam}{child}.observe {domain.at('s.' + field)}")
         for coord, inst in zip(domain.coords, group, strict=True):
             for p, pin in zip(target.data_ports("output"), inst.outputs, strict=True):
                 v.pins[id(pin)] = f"{domain.at(result, coord)}.{lean_ident(p.name)}"
+
+    calls = []
+    for k, (domain, group, field) in enumerate(groups):
+        target = group[0].target
+        child, arg = names[target], f"pins{k}"
+        calls.extend(_shared_lets([pin for inst in group for pin in inst.inputs], v, reserved))
+        pins = domain.inputs(group, v.visit)
+        calls.append(f"  let {arg} : {domain.arrow}{child}.Inputs := {domain.lam}{pins}")
+        if target not in observed:
+            fn = f"{child}.out {domain.at('s.' + field)}" if target in state else f"{child}.eval"
+            typ = f" : {domain.arrow}{child}.Outputs" if domain.axes else ""
+            calls.append(f"  let result{k}{typ} := {domain.lam}{fn} {domain.at(arg)}")
 
     def record(pairs):
         return ['  {', ',\n'.join(f"    {n} := {value}" for n, value in pairs), '  }', '']
@@ -401,11 +440,11 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
 
     def outputs_body():
         lets = _shared_lets(outputs, v, reserved)
-        return [*calls, *lets, *record((lean_ident(p.name), v.visit(p)) for p in outputs)]
+        return [*lets, *record((lean_ident(p.name), v.visit(p)) for p in outputs)]
 
     pre = [line for f in folds for line in v.structured.definitions(f, v.visit)]
     if ir not in state:
-        return [*pre, 'def eval (i : Inputs) : Outputs :=', *outputs_body()]
+        return [*pre, 'def eval (i : Inputs) : Outputs :=', *calls, *outputs_body()]
 
     st = [(v.reg_names[id(r)], r) for r in regs]
     types = [(n, lean_type_comment(r.typ.width, r.typ.signed)) for n, r in st]
@@ -440,9 +479,13 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
     nxt = [(n, v._fit(r._driver, r.typ.width)) for n, r in st]
     nxt.extend((n, f"{d.lam}{names[t]}.next {d.at('s.' + n)} {d.at(arg)}")
                for n, (t, arg, d) in children.items())
+    signature = 'def out (s : State) (i : Inputs) : Outputs :='
+    if ir in observed:
+        out = ['def observe (s : State) : Outputs :=', *early, *outputs_body(), signature + ' observe s', '']
+    else:
+        out = [signature, *early, *calls, *outputs_body()]
     return [*result, *record(initial), *pre, 'def next (s : State) (i : Inputs) : State :=',
-            *calls, *lets, *record(nxt), 'def out (s : State) (i : Inputs) : Outputs :=',
-            *outputs_body(), machine, '']
+            *early, *calls, *lets, *record(nxt), *out, machine, '']
 
 
 def ir_to_lean_file(ir, path, *, options: LeanExportOptions | None = None) -> None:

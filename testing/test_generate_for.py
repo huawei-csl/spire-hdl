@@ -186,8 +186,41 @@ def test_route_json_rejects_invalid_terms():
         ir_json.decode(json.dumps(data))
 
 
+class Ring(Component):
+    class Stage(Component):
+        def __init__(self):
+            self.io = IORecord(x=Input(WORD), y=Output(WORD))
+            self.elaborate()
+
+        def elaborate(self):
+            r = Register(WORD)
+            r <<= self.io.x
+            self.io.y <<= r + 1
+
+    def __init__(self):
+        self.io = IORecord(x=Input(WORD), y=Output(WORD))
+        self.elaborate()
+
+    def elaborate(self):
+        stage = self.Stage.define()
+        link = Wire(ArrayType(WORD, 3))
+        with GenerateFor(3) as k:
+            child = stage()
+            child.io.x <<= link[(k + 1) % 3] ^ self.io.x
+            link[k] <<= child.io.y
+        self.io.y <<= link[0]
+
+
+def test_registered_ring_keeps_indexed_state():
+    ir = Ring().to_ir()
+    text = ir.to_lean()
+    assert "Fin 3 → Child0.State" in text and "Child0.observe" in text
+    assert "Child0" not in ir.to_lean(options=LeanExportOptions(state_addressing=True))
+    assert Simulator(ir).step(3).get("y") == 4
+
+
 @pytest.mark.lean
-@pytest.mark.parametrize("component", [Grid, Line])
+@pytest.mark.parametrize("component", [Grid, Line, Ring])
 def test_wiring_lean(tmp_path, component):
     from spire.design_db.lean.bridge import lake_build
     ir, _ = ir_json.decode(ir_json.encode(component().to_ir(), {}))

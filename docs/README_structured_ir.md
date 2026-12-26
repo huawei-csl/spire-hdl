@@ -43,7 +43,8 @@ For irregular wiring, call a shared [definition](../README.md#inline-components-
 in a Python loop, e.g. `routers = [hop() for _ in range(n)]`.
 
 Lean groups complete, independent families using finite indices, e.g. `Fin 2 → Fin 3 → Child0.State`.
-Partial families and calls that depend on other children keep the usual per-instance schedule.
+This includes rings whose children expose [state-only outputs](README_lean_export.md#source-export-options).
+Partial families and calls that require other children's current inputs keep the usual per-instance schedule.
 
 The Lean exporter retains index expressions such as `c + 1` for direct array connections to grouped
 child inputs. It builds the lookup table from the actual pin drivers. Other expressions and parent

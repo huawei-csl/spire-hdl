@@ -5,9 +5,9 @@ from spire.structured.generate_for import position
 from .structured import lean
 
 
-def calls_in_order(order):
+def calls_in_order(order, observed):
     groups = {f: group for f, group in complete_families(order).items()
-              if not any(src for inst in group for src in instance_sources(inst))}
+              if not any(src for inst in group for src in instance_sources(inst, observed))}
     emitted = set()
     for inst in order:
         family = inst.generated and inst.generated[0]
