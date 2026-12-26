@@ -51,27 +51,17 @@ The area objective achieves a **51% transistor reduction** over default synthesi
 ## Usage
 
 ```python
-from dataclasses import dataclass
-from spire.expr import Signal, UInt
-from spire.component import Component
+from spire import Component, IORecord, Input, Output, UInt
 from spire.arithmetic.int_arithmetic_config import ArithmeticAutoConfig, replace_arithmetic_ops
-
-@dataclass
-class ALUIO:
-    a: Signal
-    b: Signal
-    y_add: Signal
-    y_sub: Signal
-    y_mul: Signal
 
 class ALU(Component):
     def __init__(self, w: int):
-        self.io = ALUIO(
-            a=Signal(typ=UInt(w), kind="input"),
-            b=Signal(typ=UInt(w), kind="input"),
-            y_add=Signal(typ=UInt(w + 1), kind="output"),
-            y_sub=Signal(typ=UInt(w + 1), kind="output"),
-            y_mul=Signal(typ=UInt(2 * w), kind="output"),
+        self.io = IORecord(
+            a=Input(UInt(w)),
+            b=Input(UInt(w)),
+            y_add=Output(UInt(w + 1)),
+            y_sub=Output(UInt(w + 1)),
+            y_mul=Output(UInt(2 * w)),
         )
         self.elaborate()
 
@@ -160,26 +150,17 @@ def add_chain(a, b, c, d, cin):
 A common DSP pattern where MAC fusion shines — each tap is `coeff[i] * x[i]` accumulated into a sum:
 
 ```python
-from dataclasses import dataclass
-from spire.expr import UInt, Signal
-from spire.component import Component
-from spire.composite.array import Array
+from spire import ArrayType, Component, IORecord, Input, Output, UInt
 from spire.arithmetic.int_arithmetic_config import ArithmeticAutoConfig, replace_arithmetic_ops
-
-@dataclass
-class FIRIO:
-    x: Array    # input samples
-    c: Array    # coefficients
-    y: Signal   # output
 
 class FIR(Component):
     """N-tap FIR filter: y = c[0]*x[0] + c[1]*x[1] + ... + c[N-1]*x[N-1]"""
     def __init__(self, n_taps: int = 4, w: int = 8):
         self.n_taps = n_taps
-        self.io = FIRIO(
-            x=Array([Signal(name=f"x{i}", typ=UInt(w), kind="input") for i in range(n_taps)]),
-            c=Array([Signal(name=f"c{i}", typ=UInt(w), kind="input") for i in range(n_taps)]),
-            y=Signal(typ=UInt(2 * w + 2), kind="output"),
+        self.io = IORecord(
+            x=Input(ArrayType(UInt(w), n_taps)),
+            c=Input(ArrayType(UInt(w), n_taps)),
+            y=Output(UInt(2 * w + 2)),
         )
         self.elaborate()
 

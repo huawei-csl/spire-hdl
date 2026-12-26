@@ -5,7 +5,7 @@ This is the neutral base layer shared by two consumers with opposite roles:
   * :mod:`spire.control_structures` (language semantics) uses
     :class:`DisjointnessTracker` to skip emitting redundant first-match
     gating (``cond & ~covered``) exactly where it is provably dead;
-  * :mod:`spire.selection_emission` (optional lowering optimization) uses
+  * :mod:`spire.passes.selection_emission` (optional lowering optimization) uses
     :func:`collect_chain` / :func:`analyze_chain` to validate and rebuild
     cascade topologies from the expression graph.
 
@@ -31,7 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
-from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
+from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, is_transparent_wire
 
 
 # ---------------------------------------------------------------------------
@@ -41,12 +41,12 @@ from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ter
 def _deref(e: Expr, spine: Optional[set] = None) -> Expr:
     """Look through auto-generated wrapper Signals (``_maybe_share``) and
     width-preserving Resize nodes. Without this, chains built through spire's
-    expression API are invisible: every mux is wrapped in a shared wire."""
+    expression API are invisible: every mux is wrapped in a shared wire. Stops
+    at a wire that changes the type: its driver has another value."""
     while True:
         if spine is not None:
             spine.add(id(e))
-        if (isinstance(e, Signal) and getattr(e, "_auto_generated", False)
-                and e._driver is not None):
+        if is_transparent_wire(e):
             e = e._driver
             continue
         if isinstance(e, Resize) and e.typ.width == e.a.typ.width:
@@ -139,7 +139,7 @@ class _SelectorKeys:
     unlimited (analysis-time callers)."""
 
     def __init__(self, budget: Optional[int] = None) -> None:
-        from spire.simplify import _KeyWalker
+        from spire.passes.simplify import _KeyWalker
         self._walker = _KeyWalker()
         self._reps: Dict[tuple, Expr] = {}
         self.budget = budget

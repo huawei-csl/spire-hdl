@@ -349,6 +349,6 @@ class FpMulSN(Component):
 
 def build_fp_mul_sn(name: str, EW: int, FW: int, *, subnormals: bool = True, always_subnormal_rounding: bool = False) -> "SpireIR":
     comp = FpMulSN(EW, FW, subnormals=subnormals, always_subnormal_rounding=always_subnormal_rounding)
-    return comp.to_ir(name, with_clock=False, with_reset=False)
+    return comp.to_ir(name)
 
 

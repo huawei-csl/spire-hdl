@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, write_lean_project)
-from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail, zip_with
+from spire.backends.lean import LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, write_lean_project
+from spire.design_db.lean.bridge import lake_build
+from spire.structured import Fold, IRComposite, cons, head, tail, zip_with
 from spire.expr import Const, SInt, UInt, fit_width
 from spire.ir import SpireIR
 from spire.simulator import Simulator
@@ -44,6 +44,15 @@ def _check_lean(tmp_path, ir, module, inputs, outputs, vectors):
     return text, got
 
 
+def test_strided_positions_match_lean(tmp_path):
+    from test_structured_trace import flip_positions
+
+    ir = flip_positions(lambda k: 2 * k + 1)
+    vectors = [{"x": x} for x in range(64)]
+    text, _ = _check_lean(tmp_path, ir, "Strided", {"x": 6}, ["y"], vectors)
+    assert "((2 * k) + 1)" in text
+
+
 def _mac_step(t, minus=False):
     def step(acc, e):                                     # acc: [s];  e: [a_l, b_l]
         s, a, b = head(acc), head(e), head(tail(e))
@@ -58,7 +67,7 @@ def _pairs(ir, w=8, signed=False, K=2):
 
 def test_dot_product_fold(tmp_path):
     K = 4
-    ir = SpireIR("dot", with_clock=False, with_reset=False)
+    ir = SpireIR("dot")
     dot = Fold(_mac_step(UInt(18)), IRComposite([Const(0, UInt(18))]), _pairs(ir, K=K))
     s = ir.output(UInt(18), "s")
     s <<= dot[0]
@@ -72,7 +81,7 @@ def test_dot_product_fold(tmp_path):
 
 def test_matmul_outer_product_fold(tmp_path):
     N, K, W, OW = 2, 3, 4, 10
-    ir = SpireIR("mm", with_clock=False, with_reset=False)
+    ir = SpireIR("mm")
     A = IRComposite([[ir.input(UInt(W), f"a{i}{l}") for l in range(K)] for i in range(N)])
     B = IRComposite([[ir.input(UInt(W), f"b{l}{j}") for j in range(N)] for l in range(K)])
 
@@ -100,7 +109,7 @@ def test_matmul_outer_product_fold(tmp_path):
 
 def test_signed_multiply_subtract_fold(tmp_path):
     K = 3
-    ir = SpireIR("smac", with_clock=False, with_reset=False)
+    ir = SpireIR("smac")
     acc = Fold(_mac_step(SInt(14), minus=True), IRComposite([Const(0, SInt(14))]), _pairs(ir, 6, True, K))
     s = ir.output(SInt(14), "s")
     s <<= acc[0]
@@ -114,9 +123,33 @@ def test_signed_multiply_subtract_fold(tmp_path):
         assert out == -sum(signed(v[f"a{l}"], 6) * signed(v[f"b{l}"], 6) for l in range(K)) % 2 ** 14
 
 
+def test_subtracting_unsigned_leaves(tmp_path):
+    """The difference of two unsigned leaves is exact, also when negative."""
+    ir = SpireIR("ud")
+    f = Fold(lambda acc, e: cons(fit_width(head(acc) + (head(e) - head(tail(e))), SInt(12)), []),
+             IRComposite([Const(0, SInt(12))]), _pairs(ir, K=2))
+    s = ir.output(SInt(12), "s")
+    s <<= f[0]
+    vectors = [{"a0": 3, "b0": 5, "a1": 0, "b1": 255}, {"a0": 255, "b0": 0, "a1": 7, "b1": 7}]
+    _, got = _check_lean(tmp_path, ir, "UdCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    assert got == [[-257 % 2 ** 12], [255]]
+
+
+def test_bitwise_step_on_signed_leaves(tmp_path):
+    """`&` and `^` of signed words are signed, so the sum extends their sign."""
+    ir = SpireIR("sb")
+    f = Fold(lambda acc, e: cons(fit_width(head(acc) + ((head(e) & head(tail(e))) ^ head(e)), SInt(12)), []),
+             IRComposite([Const(0, SInt(12))]), _pairs(ir, signed=True, K=2))
+    s = ir.output(SInt(12), "s")
+    s <<= f[0]
+    vectors = [{"a0": 255, "b0": 1, "a1": 0, "b1": 255}, {"a0": 128, "b0": 127, "a1": 5, "b1": 4}]
+    _, got = _check_lean(tmp_path, ir, "SbCircuit", {n: 8 for n in ("a0", "b0", "a1", "b1")}, ["s"], vectors)
+    assert got == [[-2 % 2 ** 12], [-127 % 2 ** 12]]
+
+
 def test_shared_subexpression_is_one_gate(tmp_path):
     """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
-    ir = SpireIR("sh", with_clock=False, with_reset=False)
+    ir = SpireIR("sh")
 
     def step(acc, e):
         p = head(e) * head(tail(e))
@@ -132,11 +165,11 @@ def test_shared_subexpression_is_one_gate(tmp_path):
 
 
 def test_misuse_is_refused():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     over, init = _pairs(ir), IRComposite([Const(0, UInt(18))])
     with pytest.raises(TypeError, match="fit it with fit_width"):               # the sum is 19 bits wide
         Fold(lambda acc, e: cons(head(acc) + head(e) * head(tail(e)), []), init, over)
-    with pytest.raises(TypeError, match="- on signed words"):                   # Spire's unsigned - wraps
+    with pytest.raises(TypeError, match="signed leaf for an unsigned"):         # a difference is always signed
         Fold(lambda acc, e: cons(fit_width(head(acc) - head(e), UInt(18)), []), init, over)
     with pytest.raises(TypeError, match="not Op2 =="):                          # no comparisons in a step
         Fold(lambda acc, e: cons(fit_width(head(acc) == head(e), UInt(18)), []), init, over)

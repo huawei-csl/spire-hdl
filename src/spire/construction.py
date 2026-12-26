@@ -1,77 +1,91 @@
-"""Dispatch hardware constructors while keeping scalar signal classes intact.
-
-Only structured construction needs the composite modules. Import them on that
-path so the scalar expression layer can define its classes independently.
-"""
+"""Construct scalar signals and expand composite descriptors into hardware."""
 from __future__ import annotations
 
-from abc import ABCMeta
-from typing import TYPE_CHECKING, overload
+from functools import partial
+from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
+from spire.expr import ExprLike, Signal
 from spire.hdl_traits import Assignable
-from spire.shape import HDLType, Shape
-from spire.signal_name_inference import infer_signal_name_from_assignment
+from spire.shape import HDLType, Shape, layout_of
+from spire.signal_name_inference import resolve_name
 
 if TYPE_CHECKING:
     from spire.composite.base import HDLComposite
-    from spire.composite.register import CompositeRegister
-    from spire.expr import ExprLike, Register, Signal
 
 
-def _build(port, spec, name):
-    """Expand a descriptor with fresh leaves of the requested port kind."""
-    from spire.composite.array import ArrayType
-    from spire.composite.fixed_point import FixedPoint, FixedPointType
-    from spire.composite.floating_point import FloatingPoint, FloatingPointType
-    from spire.composite.record import layout_of
-
-    spec = layout_of(spec)
-    if isinstance(spec, FixedPointType):
-        return FixedPoint(spec, bits=port(spec.to_hdl_type(), name=name))
-    if isinstance(spec, FloatingPointType):
-        return FloatingPoint(spec, bits=port(spec.to_hdl_type(), name=name))
+def _allocate(kind: str, typ: Shape, name: str | None = None) -> Signal | HDLComposite:
+    """Allocate the tree with local names only. The root supplies the full paths."""
+    spec = layout_of(typ)
+    if isinstance(spec, HDLType):
+        return Signal(spec, kind=kind, name=name, _infer_name=False)
 
     value_class = getattr(spec, "value_class", None)
     if value_class is None:
-        raise TypeError(f"Unsupported descriptor {type(spec).__name__}")
-    value = value_class.from_layout(spec, port)
-    prefix = name or ""
-    if isinstance(spec, ArrayType) and name is None:
-        prefix = infer_signal_name_from_assignment("array", "signal", __file__)
+        raise TypeError(f"Unsupported descriptor {type(spec).__name__}: it must define value_class, the HDLComposite "
+                        f"class to build (see 'Define your own type' in docs/README_type_system.md)")
+    value = value_class.from_layout(spec, partial(_allocate, kind))
     value._given_name = name
-    value._assign_port_names(prefix)
     return value
 
 
-class PortMeta(ABCMeta):
-    """Input, Output and Wire share the same structural expansion."""
-
-    @overload
-    def __call__[S: Signal](cls: type[S], typ: HDLType, name: str | None = None) -> S: ...
-    @overload
-    def __call__[T: Assignable](cls, typ: Shape[T], name: str | None = None) -> T: ...
-
-    def __call__(cls, typ, name=None):
-        if isinstance(typ, HDLType):
-            return super().__call__(typ, name=name)
-        return _build(cls, typ, name)
+def build[T: Assignable](kind: str, typ: Shape[T], name: str | None = None) -> T:
+    """Only the root infers a name and names its descendants."""
+    value = _allocate(kind, typ, name)
+    root = resolve_name(name, kind, __file__)
+    if isinstance(value, Signal):
+        value.name = root
+    else:
+        value._assign_port_names(root)
+    return cast(T, value)
 
 
-class RegisterMeta(ABCMeta):
-    """Composite registers store one packed word and expose a structured .value."""
+# Once Python 3.13 is the minimum, drop this block and write `class _Port[T: Assignable = Signal]:`, and the same for
+# Wire, Input, Output and Register. Python 3.12 has no type parameter defaults, so only the type checker sees this one.
+if TYPE_CHECKING:
+    from typing_extensions import TypeVar as _TypeVar
+    T = _TypeVar("T", bound=Assignable, default=Signal)   # `Input` alone means `Input[Signal]`
+else:
+    T = TypeVar("T")
 
-    @overload
-    def __call__(cls, typ: HDLType, init: ExprLike | None = None, name: str | None = None,
-                 *, reset: bool = True) -> Register: ...
-    @overload
-    def __call__[T: HDLComposite](cls, typ: Shape[T], init: ExprLike | None = None,
-                                  name: str | None = None, *, reset: bool = True) -> CompositeRegister[T]: ...
 
-    def __call__(cls, typ, init=None, name=None, *, reset=True):
-        if isinstance(typ, HDLType):
-            return super().__call__(typ, init=init, name=name, reset=reset)
-        from spire.composite.register import CompositeRegister
+class _Port(Generic[T]):
+    """Base of Wire, Input, Output and Register, with two uses (check a kind with ``signal.kind``, not ``isinstance``):
+    - create hardware: ``Input(UInt(8))`` returns a Signal, ``Input(Packet)`` a Packet
+    - annotate a record field: ``rx: Input[Packet]`` holds a Packet, ``en: Input`` a Signal"""
+    _kind: str
 
-        if name is None:
-            name = infer_signal_name_from_assignment("reg", "signal", __file__)
-        return CompositeRegister(typ, init=init, name=name, reset=reset)
+    # Returns the hardware value, not an instance of cls, so Python never runs __init__.
+    def __new__(cls, typ: Shape[T], name: str | None = None) -> T:
+        return build(cls._kind, typ, name)
+
+    if TYPE_CHECKING:
+        # Reading or assigning an annotated field uses the hardware type T, as for the fields of a Record.
+        def __get__(self, instance: object, owner: type | None = None) -> T: ...
+        def __set__(self, instance: object, value: T) -> None: ...
+
+
+class Wire(_Port[T]):
+    """An internal combinational signal, or a composite made of them."""
+    _kind = "wire"
+
+
+class Input(_Port[T]):
+    """An input port, or a composite made of them."""
+    _kind = "input"
+
+
+class Output(_Port[T]):
+    """An output port, or a composite made of them."""
+    _kind = "output"
+
+
+class Register(_Port[T]):
+    """A clocked register, or a composite made of them. Reset loads `init` (default 0; one packed constant for a
+    composite). With `reset=False` the reset does not touch it: a cheaper flop whose value after reset is unknown, so
+    the design must write it before using it (no `init`). CompositeRegister stores a composite in one packed word."""
+    _kind = "reg"
+
+    def __new__(cls, typ: Shape[T], init: ExprLike | None = None, name: str | None = None, *, reset: bool = True) -> T:
+        value: T = build(cls._kind, typ, name)   # a Signal, or the composite typ describes
+        value._set_reset(init, reset)
+        return value

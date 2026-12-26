@@ -11,55 +11,36 @@ Convention:
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
-from spire.expr import (
-    Bool,
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component
-from spire.simulator import Simulator
-from spire.primitives import FIFOPrimitive
-from spire.composite.record import Record
+from spire import Bool, Component, IORecord, Input, Output, Record, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
+from spire.primitives import FIFOPrimitive, FIFOPrimitive_via_reg
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
+def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo", fifo_cls=FIFOPrimitive):
     """Wraps a FIFOPrimitive in a parent Component so it sits as the top of a SpireIR."""
     count_w = (depth - 1).bit_length() + 1
 
     class TopFifo(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                push:  Signal
-                pop:   Signal
-                din:   Signal
-                dout:  Signal
-                full:  Signal
-                empty: Signal
-                count: Signal
-            self.io = IO(
-                push  = Signal(typ=Bool(), kind="input"),
-                pop   = Signal(typ=Bool(), kind="input"),
-                din   = Signal(typ=UInt(elem_w), kind="input"),
-                dout  = Signal(typ=UInt(elem_w), kind="output"),
-                full  = Signal(typ=Bool(), kind="output"),
-                empty = Signal(typ=Bool(), kind="output"),
-                count = Signal(typ=UInt(count_w), kind="output"),
+            self.io = IORecord(
+                push=Input(Bool()),
+                pop=Input(Bool()),
+                din=Input(UInt(elem_w)),
+                dout=Output(UInt(elem_w)),
+                full=Output(Bool()),
+                empty=Output(Bool()),
+                count=Output(UInt(count_w)),
             )
             self.elaborate()
 
         def elaborate(self):
-            fifo = FIFOPrimitive(UInt(elem_w), depth=depth, name=name)
+            fifo = fifo_cls(UInt(elem_w), depth=depth, name=name)
             fifo.io.push <<= self.io.push
             fifo.io.pop  <<= self.io.pop
             fifo.io.din  <<= self.io.din
@@ -69,7 +50,7 @@ def _build_fifo(*, depth: int = 4, elem_w: int = 8, name: str = "myfifo"):
             self.io.count <<= fifo.io.count
 
     reset_shared_cache()
-    return TopFifo().to_ir(name="fifotop", with_clock=True, with_reset=True)
+    return TopFifo().to_ir(name="fifotop")
 
 
 # ---------------------------------------------------------------------------
@@ -90,8 +71,9 @@ def test_depth_not_power_of_two_raises():
 # Verilog emission
 # ---------------------------------------------------------------------------
 
-def test_emits_fifo_block():
-    m = _build_fifo(depth=4, elem_w=8, name="myfifo")
+@pytest.mark.parametrize("fifo_cls", [FIFOPrimitive, FIFOPrimitive_via_reg])
+def test_emits_fifo_block(fifo_cls):
+    m = _build_fifo(fifo_cls=fifo_cls)
     v = m.to_verilog()
     # Storage + pointer + count regs all appear inside the custom block.
     assert "reg [7:0] myfifo__mem[0:3];" in v
@@ -102,18 +84,25 @@ def test_emits_fifo_block():
     # Push / pop gating wires.
     assert "myfifo__empty_w = (myfifo__cnt == 0);" in v
     assert "myfifo__full_w = (myfifo__cnt == 4);" in v
-    # Reset arm and write/read inside the always block.
-    assert "myfifo__mem[myfifo__wr] <= " in v
-    assert "myfifo__dout_r <= myfifo__mem[myfifo__rd];" in v
+    # Only the memory-backed FIFO writes in a separate clock-only block.
+    before_reset, control = v.split("always @(posedge clk or posedge rst)")
+    write = "myfifo__mem[myfifo__wr] <= "
+    assert v.count(write) == 1
+    if fifo_cls is FIFOPrimitive:
+        assert write in before_reset.split("always @(posedge clk)")[1]
+    else:
+        assert write in control
+    assert "myfifo__dout_r <= myfifo__mem[myfifo__rd];" in control
 
 
 # ---------------------------------------------------------------------------
 # Simulation
 # ---------------------------------------------------------------------------
 
-def test_sim_push_pop_basic():
+@pytest.mark.parametrize("fifo_cls", [FIFOPrimitive, FIFOPrimitive_via_reg])
+def test_sim_push_pop_basic(fifo_cls):
     """Push N items, pop them, verify FIFO order."""
-    m = _build_fifo(depth=4, elem_w=8)
+    m = _build_fifo(fifo_cls=fifo_cls)
     sim = Simulator(m)
     sim.deassert_reset()
     assert sim.get("empty") == 1
@@ -236,21 +225,13 @@ def test_sim_composite_elem_type_fifo():
 
     class TopAggFifo(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                push:       Signal
-                pop:        Signal
-                din_data:   Signal
-                din_valid:  Signal
-                dout_data:  Signal
-                dout_valid: Signal
-            self.io = IO(
-                push       = Signal(typ=Bool(), kind="input"),
-                pop        = Signal(typ=Bool(), kind="input"),
-                din_data   = Signal(typ=UInt(8), kind="input"),
-                din_valid  = Signal(typ=Bool(), kind="input"),
-                dout_data  = Signal(typ=UInt(8), kind="output"),
-                dout_valid = Signal(typ=Bool(), kind="output"),
+            self.io = IORecord(
+                push=Input(Bool()),
+                pop=Input(Bool()),
+                din_data=Input(UInt(8)),
+                din_valid=Input(Bool()),
+                dout_data=Output(UInt(8)),
+                dout_valid=Output(Bool()),
             )
             self.elaborate()
 
@@ -268,7 +249,7 @@ def test_sim_composite_elem_type_fifo():
             self.io.dout_valid <<= out_bus.valid
 
     reset_shared_cache()
-    m = TopAggFifo().to_ir(name="aggfifo", with_clock=True, with_reset=True)
+    m = TopAggFifo().to_ir(name="aggfifo")
     # Sanity: storage width matches the packed composite.
     v = m.to_verilog()
     assert "reg [8:0] bfifo__mem[0:3];" in v

@@ -1,6 +1,5 @@
-"""Ownership boundaries: custom-Verilog tagging must not swallow parent signals; standalone emission of an
-embedded child must not pull the parent's cone in."""
-from spire import Component, CustomVerilogComponent, IORecord, Input, Output
+"""Custom module boundaries keep parent wiring and standalone child emission independent."""
+from spire import Component, CustomVerilogComponent, IORecord, Input, Output, SpireIR
 from spire.expr import UInt, Wire, reset_shared_cache
 from spire.simulator import Simulator
 
@@ -33,7 +32,24 @@ class _Parent(Component):
         self.io.z <<= self.sub.io.out
 
 
-def test_parent_wire_survives_custom_child_tagging():
+def test_custom_aliases_keep_the_original_ports():
+    class Aliased(_Scaler):
+        def __init__(self, src):
+            super().__init__(src)
+            self.operand = self.io.inp
+            self.result = self.io.out
+
+    top = SpireIR("top")
+    x = top.input(UInt(8), "x")
+    y = top.output(UInt(8), "y")
+    stage = Aliased(x)
+    assert stage.operand is stage.io.inp and stage.result is stage.io.out
+    y <<= stage.result
+    assert Simulator(top).set("x", 3).eval().get("y") == 4
+    assert Simulator(stage).set(stage.operand, 7).eval().get(stage.result) == 8
+
+
+def test_parent_wire_stays_in_parent():
     reset_shared_cache()
     m = _Parent().to_ir()
     text = m.to_verilog()
@@ -119,3 +135,33 @@ def test_plain_subcomponent_inside_model_is_absorbed():
     sim.set("a", 41)
     sim.eval()
     assert sim.get("y") == 42
+
+
+def test_custom_block_keeps_ports_outside_the_consumed_output_cone():
+    class Pair(CustomVerilogComponent):
+        def __init__(self):
+            self.io = IORecord(a=Input(UInt(4)), b=Input(UInt(4)), y=Output(UInt(4)), other=Output(UInt(4)))
+            self.elaborate()
+
+        def elaborate(self):
+            self.io.y <<= self.io.a
+            self.io.other <<= self.io.b
+
+        def custom_verilog(self):
+            io = self.io
+            return f"assign {io.y.name} = {io.a.name};\nassign {io.other.name} = {io.b.name};"
+
+    top = SpireIR("top")
+    x = top.input(UInt(4), "x")
+    result = top.output(UInt(4), "result")
+    pair = Pair()
+    pair.io.a <<= x
+    pair.io.b <<= ~x
+    result <<= pair.io.y
+
+    text = top.to_verilog()
+    assert "wire [3:0] other;" in text
+    assert "wire [3:0] b;" in text
+    assert "assign b = " in text
+    assert "(~x)" in text  # May be factored into a shared wire.
+    assert text.count("assign other = b;") == 1

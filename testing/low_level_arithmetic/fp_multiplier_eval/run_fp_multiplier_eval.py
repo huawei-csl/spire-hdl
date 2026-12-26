@@ -10,8 +10,6 @@ See run_stage_multiplier_ext_demo at bottom for a minimal example.
 
 from __future__ import annotations
 
-from testing.floating_point.synthesise_fp2 import flowy_optimize
-
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from enum import Enum
@@ -38,7 +36,7 @@ from spire.arithmetic.int_multipliers.eval.multiplier_stage_options_demo_ext_sta
 
 from spire.helpers import get_aig_stats, get_switch_count, get_yosys_metrics, get_yosys_transistor_count, refactor_module_to_aig, run_vectors
 from spire.expr import Op2, reset_shared_cache
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 import matplotlib
 matplotlib.use("Agg")  # headless plotting
@@ -151,7 +149,6 @@ def run_configuration(
     sigmas: list[float],
     all_sigmas: bool = True,
     plot_histograms: bool = False,
-    do_flowy_optimize: bool = True
 ):
     reset_shared_cache()
 
@@ -180,9 +177,6 @@ def run_configuration(
     raise_on_fail = False
 
     run_vectors(module, vecs, decoder=decoder, raise_on_fail=raise_on_fail)  # smoke test
-
-    if do_flowy_optimize:
-        module = flowy_optimize(module)
 
     # -- swact --
     m_aig = refactor_module_to_aig(module)

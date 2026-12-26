@@ -11,7 +11,7 @@ from spire.analyzer import GraphReport
 from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import conv_aag_into_aig, read_aag_into_aig
 from spire.expr import UInt, cat
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 
 Pair = Tuple[int, int]
@@ -72,7 +72,7 @@ def build_prefix_adder_from_matrix(
     nodes = _normalize_P(n, P)
     if depth_optimize:
         depth, best_k, _, _ = analyze_prefix_matrix(n, nodes)
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
 
     a = m.input(UInt(n), "a")
     b = m.input(UInt(n), "b")

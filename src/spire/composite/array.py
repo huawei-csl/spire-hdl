@@ -4,10 +4,10 @@ from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from spire.composite.base import HDLComposite
-from spire.composite.record import _check_value, layout_of
+from spire.composite.record import _check_value
 from spire.expr import Const, Expr
 from spire.hdl_traits import HDLValue
-from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape
+from spire.shape import HDLCompositeType, HDLShape, HDLType, Shape, layout_of
 
 
 @dataclass(frozen=True, init=False)
@@ -85,6 +85,10 @@ class Array(HDLComposite[ArrayType]):
         keys = key if isinstance(key, tuple) else (key,)
         if not keys:
             return self
+        if any(not isinstance(k, (int, slice)) for k in keys):
+            from spire.structured.generate_for import active_block
+            if block := active_block():
+                return block.select(self, keys)
         index, rest = keys[0], keys[1:]
         if isinstance(index, int):
             return self._subarray(index)[rest] if rest else self._elems[index]
@@ -96,6 +100,10 @@ class Array(HDLComposite[ArrayType]):
     def __setitem__(self, key, value) -> None:
         """Replace entries in the original array, including strided and mixed slices."""
         keys = key if isinstance(key, tuple) else (key,)
+        if any(not isinstance(k, (int, slice)) for k in keys):
+            from spire.structured.generate_for import active_block
+            if block := active_block():
+                return block.writeback(self, value)
         # Validate the entire selection and snapshot overlapping sources before writing.
         updates = list(self._updates(keys or (slice(None),), value))
         for parent, index, item in updates:

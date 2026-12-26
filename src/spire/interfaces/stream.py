@@ -7,6 +7,7 @@ Declared in canonical *source* polarity (the producer drives ``valid`` + ``data`
 from spire.hdl_traits import Assignable
 from spire.io_record import IORecord, Input, Output
 from spire.shape import Bool, Shape
+from spire.signal_name_inference import resolve_name
 
 
 class Stream[T: Assignable](IORecord):
@@ -23,8 +24,15 @@ class Stream[T: Assignable](IORecord):
     ready: Input
     data: T
 
-    def __init__(self, payload: Shape[T]):
-        super().__init__(valid=Output(Bool()), ready=Input(Bool()), data=Output(payload))
+    def __init__(self, payload: Shape[T], *, name: str | None = None):
+        self._given_name = name
+        prefix = resolve_name(name, "stream", __file__, constructor="Stream")
+        super().__init__(
+            _prefix=prefix,
+            valid=Output(Bool()),
+            ready=Input(Bool()),
+            data=Output(payload),
+        )
 
     def fire(self):
         """``Expr`` that is high on a transfer (``valid & ready``)."""

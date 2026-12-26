@@ -16,13 +16,13 @@ from typing import Any, Callable, Dict, List, Tuple, Union
 
 from spire.expr import Expr, HDLType, Signal, UInt, reset_shared_cache
 from spire.ir import SpireIR
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 from spire.optimize import abc_optimized, clear_optimization_cache
 
 
 # ---------------------------------------------------------------------------
-# Helpers (same pattern as test_flowy_optimized_decorator.py)
+# Helpers (same pattern as test_optimization_helpers.py)
 # ---------------------------------------------------------------------------
 
 def wrap_in_module(
@@ -30,7 +30,7 @@ def wrap_in_module(
     input_specs: Dict[str, HDLType],
     build_fn: Callable[..., Union[Expr, Tuple[Expr, ...]]],
 ) -> SpireIR:
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     inputs: Dict[str, Signal] = {}
     for pname, typ in input_specs.items():
         inputs[pname] = m.input(typ, pname)

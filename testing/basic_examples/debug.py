@@ -6,7 +6,7 @@ from spire.aig.aig_aigerverse import _get_aag_sym, conv_aag_into_aig
 from spire.expr import Const, UInt, mux
 
 
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.simulator import Simulator
 from spire.ir import SpireIR
 from spire.component import IOCollector
@@ -30,7 +30,7 @@ def build_round_probe(FW: int) -> SpireIR:
     W = FW + 1
     SAW = max(1, ceil(log2(FW + 2)))  # need to represent 0..FW+1
 
-    m = SpireIR(f"RoundProbe_F{FW}", with_clock=False, with_reset=False)
+    m = SpireIR(f"RoundProbe_F{FW}")
     sig_pre = m.input(UInt(W), "sig_pre")
     sh = m.input(UInt(SAW), "sh")
 

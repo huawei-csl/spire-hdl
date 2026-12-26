@@ -77,7 +77,7 @@ def test_optimized_fsm_collapses_case10_to_four_classes():
     """The wrapper should detect that case10 has 4 equivalence classes:
     {S0, S3}, {S1}, {S5}, {S2, S4, S6}. After the wrapper exits, the State
     Consts in each class share a single value."""
-    m = SpireIR("case10", with_clock=True, with_reset=False)
+    m = SpireIR("case10")
     x = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Case10.typ, "reg", init=Case10.S0)
@@ -99,7 +99,7 @@ def test_optimized_fsm_collapses_case10_to_four_classes():
 
 def test_minimize_false_is_a_noop():
     """When minimize=False the wrapper must not touch the State class."""
-    m = SpireIR("case10", with_clock=True, with_reset=False)
+    m = SpireIR("case10")
     x = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Case10.typ, "reg", init=Case10.S0)
@@ -117,7 +117,7 @@ def test_already_minimal_fsm_is_unchanged():
     class Three(State, encoding=Encoding.BINARY):
         A = state(); B = state(); C = state()
 
-    m = SpireIR("t3", with_clock=True, with_reset=False)
+    m = SpireIR("t3")
     x = m.input(Bool(), "x")
     out = m.output(UInt(2), "out")
     reg = m.reg(Three.typ, "reg", init=Three.A)
@@ -147,7 +147,7 @@ def test_post_wrapper_simulation_still_correct():
     """End-to-end: after the wrapper rewrites Consts and runs apply_simplify,
     the FSM must still produce case10's documented output sequence under a
     deterministic input."""
-    m = SpireIR("case10", with_clock=True, with_reset=False)
+    m = SpireIR("case10")
     x = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Case10.typ, "reg", init=Case10.S0)

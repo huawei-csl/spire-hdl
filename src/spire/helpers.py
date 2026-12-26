@@ -10,7 +10,7 @@ from aigverse import DepthAig, aig_cut_rewriting, aig_resubstitution, balancing,
 from spire.aig.aig_aigerverse import _get_aag_sym, conv_aag_into_aig, conv_aig_into_aag
 from spire.arithmetic.int_multipliers.eval.testvector_generation import TestVectors
 from spire.expr import Expr, Op2
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 from spire.ir import SpireIR
 from spire.simulator import Simulator
@@ -143,10 +143,7 @@ def refactor_module_to_aig(ir: SpireIR, optimize=True, n_iter_optimizations: Opt
     if optimize:
         aag = optimize_aag(aag, n_iter_optimizations=n_iter_optimizations)
     m_aig = AigerImporter(aag).get_spire_ir()
-    try:
-        spec = ir.component.get_spec()
-    except (AttributeError, TypeError):
-        spec = ir.get_spec()
+    spec = ir.get_spec()
     IOCollector().group(m_aig, spec) # regroup I/Os to match original port widths
     return m_aig
 

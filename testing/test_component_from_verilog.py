@@ -27,7 +27,7 @@ def _shell():
 
 
 def _check_exhaustive(shell):
-    sim = Simulator(shell.to_ir("reimported", with_clock=False, with_reset=False))
+    sim = Simulator(shell.to_ir("reimported"))
     for a in range(16):
         for b in range(16):
             sim.set("a", a).set("b", b)
@@ -63,14 +63,18 @@ class _Acc(Component):
 
 def test_from_verilog_sequential_roundtrip_differential():
     """Reimported registers must clock identically to the original: 50 cycles, exact match.
-    The absorbed clock stays out of the port list, and latch init-0 matches the sim start."""
+    The source has no reset. Start both models at the same arbitrary accumulator value."""
     reset_shared_cache()
-    src = _Acc().to_verilog("acc", with_clock=True, with_reset=False)
+    src = """module acc(input clk, input [3:0] d, output reg [3:0] q);
+    always @(posedge clk) q <= q + d;
+    endmodule"""
     shell = ImportedComponent(IORecord(d=Input(UInt(4)), q=Output(UInt(4)))).from_verilog(src)
 
     reset_shared_cache()
-    ref = Simulator(_Acc().to_ir("orig", with_clock=True, with_reset=False))
-    dut = Simulator(shell.to_ir("reimported", with_clock=True, with_reset=False))
+    ref = Simulator(_Acc().to_ir("orig"))
+    dut = Simulator(shell.to_ir("reimported"))
+    assert dut.m.clk is not None and dut.m.rst is None
+    ref.set("r", dut.get("q"))
     for t, d in enumerate((7 * i + 3) % 16 for i in range(50)):
         for sim in (ref, dut):
             sim.set("d", d)
@@ -81,10 +85,10 @@ def test_from_verilog_sequential_roundtrip_differential():
 
 
 def test_from_verilog_reset_port_rejected_with_guidance():
-    """A with_reset export folds rst into a DATA input, whose name collides with the
+    """An export with reset folds rst into a DATA input, whose name collides with the
     framework-injected reset; the import must say so, not fail later or silently rename."""
     reset_shared_cache()
-    src = _Acc().to_verilog("acc", with_clock=True, with_reset=True)
+    src = _Acc().to_verilog("acc")
     shell = ImportedComponent(IORecord(d=Input(UInt(4)), q=Output(UInt(4))))
     with pytest.raises(ValueError, match="port named 'rst'.*reserved"):
         shell.from_verilog(src)

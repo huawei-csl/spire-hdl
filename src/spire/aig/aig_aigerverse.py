@@ -52,7 +52,7 @@ def _read_aag(lines: List[str]) -> Dict[str, Any]:
         input_lits.append(lit)
         idx += 1
 
-    # Latches (curr next [init]) — we only parse; minimal loader won’t build them
+    # Latches (curr next [init])
     latch_rows: List[Tuple[int, int, Optional[int]]] = []
     for _ in range(L):
         if idx >= len(lines):
@@ -185,8 +185,8 @@ class AbstractAdapter(abc.ABC):
 
     # Latch support is opt-in per adapter; the defaults keep combinational-only adapters rejecting
     # sequential AAGs with a clear error.
-    def latch(self, name: Optional[str] = None) -> Any:
-        """Create a latch state node (its current-value output). Latches power on at 0."""
+    def latch(self, name: Optional[str] = None, *, uninitialized: bool = False) -> Any:
+        """Create a latch state node with zero or unspecified startup."""
         raise AagParseError(f"{type(self).__name__} supports combinational AAGs only (L must be 0)")
 
     def latch_next(self, latch_node: Any, next_node: Any) -> None:
@@ -304,7 +304,7 @@ def conv_aag_into_graph(lines: List[str], aig: Any, adapter: Type[AbstractAdapte
         var_to_node[v] = node
         nodes_in_order.append(node)
 
-    # 1b) Create latch state nodes (they feed the AND network like inputs). Latches power on at 0.
+    # 1b) Create latch state nodes (they feed the AND network like inputs).
     latch_nodes: List[Any] = []
     for i, (curr, nxt, init) in enumerate(data["latches"]):
         if curr % 2 != 0:
@@ -312,7 +312,7 @@ def conv_aag_into_graph(lines: List[str], aig: Any, adapter: Type[AbstractAdapte
         if init not in (None, 0, curr):
             raise AagParseError(f"Latch init {init} is not supported, could be added in a few lines")
         name = data["sym_l"].get(i)
-        node = ad.latch(name)
+        node = ad.latch(name, uninitialized=init == curr)
         var_to_node[curr >> 1] = node
         latch_nodes.append(node)
 

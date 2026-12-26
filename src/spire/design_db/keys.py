@@ -4,9 +4,8 @@ A slot is content-addressed: ``spec_key = sha256(structural AAG ‖ port spec �
 parameters (every slot but a contract slot whose folder names some) keeps the key of the first two alone. The key
 is computed
 over the *numeric* AAG section (header + inputs + latches + outputs + AND gates) exported by
-``AigerExporter`` — internal wire names never appear there, so the key is independent of the build
-context (the global ``_SharedCache`` name counter leaks context into ``to_verilog()`` output, which
-is why the raw Verilog is *not* the key input; it is still what gets stored as ``golden.v``).
+``AigerExporter``. Internal wire names and module boundaries do not enter the key.
+The emitted Verilog is stored as ``golden.v``.
 The interface (port names/widths/dirs) enters via the port-spec JSON.
 
 Slot parameters name what the golden's circuit does not show: two contract slots may share the starting point and
@@ -82,7 +81,7 @@ def spec_key(aag_lines: List[str], ports: List[Dict[str, Any]], params: Optional
 
 def golden_and_key(ir: Any, params: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, Any]], str]:
     """Emit the golden Verilog and compute ``(verilog, ports, spec_key)`` for a SpireIR (and the slot's parameters)."""
-    from spire.aiger import AigerExporter   # deferred: keeps `import spire.design_db` light
+    from spire.backends.aiger import AigerExporter   # deferred: keeps `import spire.design_db` light
     verilog = ir.to_verilog()
     ports = port_spec(ir)
     return verilog, ports, spec_key(AigerExporter(ir).get_aag(), ports, params)

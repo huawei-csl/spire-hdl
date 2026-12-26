@@ -369,13 +369,10 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
 
     Supports operands with different bit-widths.
 
-    Modifies the expression graph in-place. Call before to_ir().
+    Modifies the expression graph in-place. Call before to_ir(). Inline children
+    and wiring to instances belong to this graph. Shared definitions stay intact.
     """
-    from spire.component import iter_values
-
-    # Collect output signals as walk starting points
-    outputs = [sig for sig in iter_values(component.io)
-               if isinstance(sig, Signal) and sig.kind == "output"]
+    outputs = [sig for sig in component.get_ios().signals() if sig.kind == "output"]
 
     # Post-order DFS: children appear before parents in `order`
     visited: set[int] = set()
@@ -392,8 +389,11 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
         if hasattr(node, "parts"):
             for part in node.parts:
                 walk(part)
-        if isinstance(node, Signal) and node._driver is not None:
+        if isinstance(node, Signal):
             walk(node._driver)
+            if node._source_instance is not None:
+                for pin in node._source_instance.inputs:
+                    walk(pin)
         order.append(node)
 
     for sig in outputs:
@@ -752,7 +752,8 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
             node_cfg = config
 
         # Structurally infer whether the replacement needs the extra top (carry-out) bit:
-        # spire's Op2<+/-> always produces ``max(a_w, b_w) + 1``, but hand-constructed DAGs may use the truncated width.
+        # spire's Op2<+/-> produces ``max(a_w, b_w) + 1`` for operands of one signedness; mixed operands arrive already
+        # extended to the result width, and hand-constructed DAGs may use the truncated width.
         # Reading it from the node type is always right.
         effective_full_bit = node.typ.width > max(a_w, b_w)
 

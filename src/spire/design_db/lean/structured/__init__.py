@@ -1,16 +1,7 @@
-"""Structured IR translation to Lean.
-
-Preserves aggregate + `fold` structure through the Spire→Lean translation so the proof is algebraic
-(Phase-1's `run_V` instantiated) instead of a whole-design SAT call. One authoritative Python `step`
-yields both the IR (by unrolling) and the Lean `stepAt` (by tracing).
-
-    ir.py             `IRComposite` / `Fold` / `Scan` / `NDSlice` — Concat-subclass nodes that live in the graph
-    combinators.py    the generic array vocabulary (`head`/`tail`/`cons`/`apply_at`/`take`/`drop`/`append`/`zip_with`) + tracer
-    Structured.lean   the generic Lean module the emitted model imports (`applyAt`, `pack`)
-"""
-from spire.design_db.lean.structured.combinators import (append, apply_at, cons, drop, head, tail, take, trace_step,
-                                                          zip_with)
-from spire.design_db.lean.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
+"""Compatibility imports. Use spire.structured for hardware construction."""
+from spire.structured import (Fold, IRComposite, Iter, NDSlice, Scan, append, apply_at, cons, drop,
+                              head, tail, take, zip_with)
+from spire.backends.lean.structured import trace_step
 
 __all__ = ["IRComposite", "Fold", "Scan", "Iter", "NDSlice", "head", "tail", "cons", "apply_at", "take", "drop",
            "append", "zip_with", "trace_step"]

@@ -4,8 +4,8 @@ Concrete-integer evaluation of an Expr DAG under a ``{Signal -> int}`` environme
 ``extract_transition_table`` to enumerate (state_value × input_combination) transitions when reconstructing the
 FSM's transition table from ``reg._driver``.
 
-The operator table mirrors ``spire_simplify._fold_op2`` (same width-masked Verilog semantics) so symbolic eval
-never diverges from what the peephole simplifier would compute on the same Const inputs.
+Values are bit patterns of the node's width, as in the simulator (docs/README_semantics.md §2). Operators read a
+signed operand as its two's-complement value, so a negative intermediate like ``state - 1`` keeps its meaning.
 
 Auto-shared CSE wires (``_auto_generated=True``) are transparently followed via ``signal._driver``; user-named
 signals must appear in the ``env`` dict or raise.
@@ -26,6 +26,13 @@ Bindings = Iterable[tuple[Signal, int]]
 
 def _mask(width: int) -> int:
     return (1 << width) - 1 if width > 0 else 0
+
+
+def _decode(e: Expr, pattern: int) -> int:
+    """The integer a bit pattern of ``e`` stands for."""
+    w = e.typ.width
+    pattern &= _mask(w)
+    return pattern - (1 << w) if e.typ.signed and w and pattern >> (w - 1) else pattern
 
 
 def _apply_op1(op: str, a: int, width: int) -> int:
@@ -68,6 +75,9 @@ class _Eval(ExprVisitor[int]):
         # bool).
         self._env: dict[int, int] = {id(s): int(v) for s, v in bindings}
 
+    def _value(self, e: Expr) -> int:
+        return _decode(e, self.visit(e))
+
     def visit_const(self, e: Const) -> int:
         return e.value & _mask(e.typ.width) if e.typ.width > 0 else 0
 
@@ -76,23 +86,25 @@ class _Eval(ExprVisitor[int]):
         if sid in self._env:
             return self._env[sid]
         if e._driver is not None:
-            return self.visit(e._driver)
+            return self._value(e._driver) & _mask(e.typ.width)
         raise ValueError(f"evaluator: signal {e.name!r} has no value in env and no driver")
 
     def visit_op1(self, e: Op1) -> int:
-        return _apply_op1(e.op, self.visit(e.a), e.typ.width)
+        return _apply_op1(e.op, self._value(e.a), e.typ.width)
 
     def visit_op2(self, e: Op2) -> int:
-        return _apply_op2(e.op, self.visit(e.a), self.visit(e.b), e.typ.width)
+        if e.op in ("<<", ">>"):   # logical shift of the pattern by an unsigned amount
+            return _apply_op2(e.op, self.visit(e.a), self.visit(e.b), e.typ.width)
+        return _apply_op2(e.op, self._value(e.a), self._value(e.b), e.typ.width)
 
     def visit_ternary(self, e: Ternary) -> int:
-        return self.visit(e.a) if self.visit(e.sel) else self.visit(e.b)
+        return self._value(e.a if self.visit(e.sel) else e.b) & _mask(e.typ.width)
 
     def visit_slice(self, e: Slice) -> int:
         return (self.visit(e.a) >> e.start) & _mask(e.typ.width)
 
     def visit_resize(self, e: Resize) -> int:
-        return self.visit(e.a) & _mask(e.to_width)
+        return self._value(e.a) & _mask(e.to_width)
 
     def visit_concat(self, e: Concat) -> int:
         # Concat is LSB-first in spire: parts[0] occupies the low bits.

@@ -56,9 +56,9 @@ Mult8().to_verilog_file("design.v", name="mult8")
 
 ## Sequential logic (clock / reset)
 
-Use `Register` for state and drive it with `<<=`. Emission (`to_verilog`, `to_verilog_file`, `to_ir`,
-...) adds the `clk`/`rst` inputs by itself whenever the design contains registers or clocked memories.
-Override with `with_clock=`/`with_reset=` only when needed, e.g. `with_reset=False` for no async reset:
+Use `Register` for state and drive it with `<<=`. Spire infers `clk` for clocked storage and `rst`
+for resettable registers. A child that needs either port also requires it on the parent.
+Use `Register(UInt(32), reset=False)` for a register with no reset and unspecified initial state.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
@@ -87,8 +87,8 @@ it returns the same type as its input, so aggregates come back as aggregates:
 ```python
 from spire import pipeline
 
-y  = pipeline(x)                        # 1 cycle (default), stages named x_d1 …
-y  = pipeline(x, 3)                     # 3 chained registers
+y  = pipeline(x)                        # 1 cycle (default), register y_d1
+y  = pipeline(x, 3)                     # 3 chained registers y_d1, y_d2, y_d3
 y  = pipeline(x, 2, enable=fire)        # holds while `enable` is low
 vd = pipeline(vec, 2)                   # Array/record/FixedPoint → same shape, delayed
 ```

@@ -3,9 +3,11 @@
 Covers the delay itself (scalar / aggregate / expression inputs), the stage options
 (``init``, ``reset``, ``enable``, ``name``), type and structure preservation, and the error paths.
 """
+import re
+
 import pytest
 
-from spire import Component, IORecord, Input, Output, Register, Wire, pipeline
+from spire import Component, CompositeRegister, IORecord, Input, Output, Register, Signal, Wire, pipeline
 from spire.composite.array import Array
 from spire.composite.fixed_point import FixedPoint, FixedPointType
 from spire.composite.record import CompositeRecord
@@ -31,15 +33,15 @@ def _sim(m: SpireIR) -> Simulator:
 
 def test_default_is_one_cycle():
     reset_shared_cache()
-    m = SpireIR("pipe1", with_clock=True)
+    m = SpireIR("pipe1")
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
     y <<= pipeline(x)
 
     assert [s.name for s in m._signals if s.kind == "reg"] == []  # not collected yet
     text = m.to_verilog()
-    assert "reg [7:0] x_d1;" in text  # stage named after its source signal
-    assert "x_d1 <= x;" in text
+    stage = re.search(r"reg \[7:0\] (pipe_\d+_d1);", text)
+    assert stage and f"{stage[1]} <= x;" in text
 
     sim = _sim(m)
     for sent, seen in [(5, 0), (6, 5), (7, 6), (8, 7)]:
@@ -51,14 +53,17 @@ def test_default_is_one_cycle():
 
 def test_multiple_cycles_chain():
     reset_shared_cache()
-    m = SpireIR("pipe3", with_clock=True)
+    m = SpireIR("pipe3")
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
-    y <<= pipeline(x, 3)
+    delayed = pipeline(x, 3)
+    y <<= delayed
 
     text = m.to_verilog()
-    assert [f"reg [7:0] x_d{i};" in text for i in (1, 2, 3)] == [True] * 3
-    assert "x_d1 <= x;" in text and "x_d2 <= x_d1;" in text and "x_d3 <= x_d2;" in text
+    assert all(f"reg [7:0] delayed_d{i};" in text for i in (1, 2, 3))
+    assert "delayed_d1 <= x;" in text
+    assert "delayed_d2 <= delayed_d1;" in text
+    assert "delayed_d3 <= delayed_d2;" in text
 
     sim = _sim(m)
     stream = [1, 2, 3, 4, 5, 6]
@@ -71,7 +76,7 @@ def test_multiple_cycles_chain():
 
 def test_cycles_zero_is_identity():
     reset_shared_cache()
-    m = SpireIR("pipe0", with_clock=True)
+    m = SpireIR("pipe0")
     x = m.input(UInt(8), "x")
     assert pipeline(x, 0) is x
     assert "reg" not in m.to_verilog().split("// Registers")[1].split("//")[0]
@@ -79,7 +84,7 @@ def test_cycles_zero_is_identity():
 
 def test_expression_input_is_registered():
     reset_shared_cache()
-    m = SpireIR("pipe_expr", with_clock=True)
+    m = SpireIR("pipe_expr")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
@@ -98,13 +103,13 @@ def test_expression_input_is_registered():
 
 def test_signed_type_is_preserved():
     reset_shared_cache()
-    m = SpireIR("pipe_signed", with_clock=True)
+    m = SpireIR("pipe_signed")
     a = m.input(SInt(8), "a")
     y = m.output(SInt(8), "y")
     d = pipeline(a, 2)
     assert d.typ.signed and d.typ.width == 8
     y <<= d
-    assert "reg signed [7:0] a_d2;" in m.to_verilog()
+    assert "reg signed [7:0] d_d2;" in m.to_verilog()
 
     sim = _sim(m)
     sim.set("a", -7)
@@ -116,7 +121,7 @@ def test_signed_type_is_preserved():
 
 def test_init_resets_every_stage():
     reset_shared_cache()
-    m = SpireIR("pipe_init", with_clock=True, with_reset=True)
+    m = SpireIR("pipe_init")
     x = m.input(UInt(8), "x")
     y = m.output(UInt(8), "y")
     y <<= pipeline(x, 2, init=9)
@@ -136,7 +141,7 @@ def test_init_resets_every_stage():
 
 def test_enable_holds_the_line():
     reset_shared_cache()
-    m = SpireIR("pipe_en", with_clock=True)
+    m = SpireIR("pipe_en")
     x = m.input(UInt(8), "x")
     en = m.input(Bool(), "en")
     y = m.output(UInt(8), "y")
@@ -174,7 +179,7 @@ def test_enable_does_not_open_an_else_branch():
 
 def test_enable_preserves_the_callers_pending_if():
     reset_shared_cache()
-    m = SpireIR("pipe_branch", with_clock=True)
+    m = SpireIR("pipe_branch")
     select = m.input(Bool(), "sel")
     en = m.input(Bool(), "en")
     x = m.input(UInt(4), "x")
@@ -197,10 +202,11 @@ def test_enable_preserves_the_callers_pending_if():
 
 def test_name_overrides_the_inferred_base():
     reset_shared_cache()
-    m = SpireIR("pipe_name", with_clock=True)
+    m = SpireIR("pipe_name")
     x = m.input(UInt(4), "x")
     y = m.output(UInt(4), "y")
-    y <<= pipeline(x, 2, name="stage")
+    delayed = pipeline(x, 2, name="stage")
+    y <<= delayed
     text = m.to_verilog()
     assert "reg [3:0] stage_d1;" in text and "reg [3:0] stage_d2;" in text
 
@@ -217,7 +223,7 @@ class _Packet(CompositeRecord):
 @pytest.mark.parametrize("structured", [False, True])
 def test_reset_free_pipeline_keeps_data_and_obeys_enable_during_reset(structured):
     reset_shared_cache()
-    m = SpireIR("pipe_data", with_clock=True, with_reset=True)
+    m = SpireIR("pipe_data")
     x = m.input(UInt(8), "x")
     en = m.input(Bool(), "en")
     y = m.output(UInt(8), "y")
@@ -256,7 +262,7 @@ def test_array_pipeline_keeps_structure_and_delays():
             assert vec_d[0] is not self.io.a  # a fresh view, not the input
             self.io.y <<= cat(vec_d[0], vec_d[1])
 
-    m = Dut().to_ir("arr", with_clock=True)
+    m = Dut().to_ir("arr")
     text = m.to_verilog()
     assert "reg [15:0] vec_d1;" in text  # one packed register per stage
     assert "reg [15:0] vec_d2;" in text
@@ -294,7 +300,7 @@ def test_record_pipeline_preserves_the_field_layout():
             assert pkt_d.data is not pkt.data    # fresh leaves
             self.io.y <<= cat(pkt_d.data, pkt_d.flag)
 
-    m = Dut().to_ir("rec", with_clock=True)
+    m = Dut().to_ir("rec")
     text = m.to_verilog()
     assert "reg [8:0] pkt_d1;" in text
     assert "wire  pkt_d1_flag;" in text and "wire [7:0] pkt_d1_data;" in text
@@ -325,7 +331,7 @@ def test_interface_pipeline_keeps_class_and_methods():
             assert st_d.fire().typ.width == 1  # interface behaviour still available
             self.io.y <<= st_d.data
 
-    sim = _sim(Dut().to_ir("iface", with_clock=True))
+    sim = _sim(Dut().to_ir("iface"))
     sim.set("d", 0x77)
     sim.step()
     sim.eval()
@@ -346,7 +352,7 @@ def test_fixed_point_pipeline_round_trips_value():
             assert isinstance(fp_d, FixedPoint) and fp_d.typ == Q8_8
             self.io.y <<= fp_d.bits
 
-    m = Dut().to_ir("fp", with_clock=True)
+    m = Dut().to_ir("fp")
     text = m.to_verilog()
     assert "reg signed [15:0] fp_d1;" in text  # one leaf: the reg keeps its type
     assert "wire signed [15:0] fp_d2_q;" in text  # single-leaf view is <stage>_q
@@ -374,7 +380,7 @@ def test_nested_composite_leaf_names_follow_the_path():
                 "nest_d1_0_0", "nest_d1_0_1", "nest_d1_1_0", "nest_d1_1_1"]
             self.io.y <<= nest_d.to_bits()
 
-    sim = _sim(Dut().to_ir("nest", with_clock=True))
+    sim = _sim(Dut().to_ir("nest"))
     sim.set("a", 1)
     sim.set("b", 2)
     sim.step()
@@ -421,22 +427,48 @@ def test_composite_register_is_delayed_as_its_value_type():
             self.elaborate()
 
         def elaborate(self):
-            acc = Register(Q8_8, name="acc", init=0)
+            acc = CompositeRegister(Q8_8, name="acc", init=0)
             acc <<= self.io.x
-            acc_d = pipeline(acc, 2)              # the register, not its .value
-            assert isinstance(acc_d, FixedPoint)  # comes back as what the register holds
-            assert acc_d.typ == Q8_8
-            self.io.y <<= acc_d.bits
+            delayed = pipeline(acc, 2)
+            assert isinstance(delayed, FixedPoint)
+            assert delayed.typ == Q8_8
+            self.io.y <<= delayed.bits
 
-    m = Dut().to_ir("creg", with_clock=True, with_reset=True)
+    m = Dut().to_ir("creg")
     text = m.to_verilog()
-    assert "reg signed [15:0] acc_d1;" in text  # stages named after the register
-    assert "wire signed [15:0] acc_d2_q;" in text
+    assert "reg signed [15:0] delayed_d1;" in text
+    assert "wire signed [15:0] delayed_d2_q;" in text
 
     sim = _sim(m)
     sim.set("x", -512)
     sim.step()  # acc <- x
-    sim.step()  # acc_d1 <- acc
-    sim.step()  # acc_d2 <- acc_d1
+    sim.step()  # delayed_d1 <- acc
+    sim.step()  # delayed_d2 <- delayed_d1
     sim.eval()
     assert sim.get("y") == -512
+
+
+def test_pipeline_names_follow_the_result_for_every_input_kind():
+    x = Input(UInt(8))
+    fast = pipeline(x, 2)
+    slow = pipeline(x, 4)
+    total = x + 1
+    computed = pipeline(total)
+    packet = _Packet()
+    delayed = pipeline(packet, 2)
+    fp = Wire(Q8_8)
+    rounded = pipeline(fp)
+    assert isinstance(fast, Signal) and fast.name == "fast_d2"
+    assert isinstance(slow, Signal) and slow.name == "slow_d4"
+    assert isinstance(computed, Signal) and computed.name == "computed_d1"
+    assert [s.name for s in delayed.signals()] == ["delayed_d2_flag", "delayed_d2_data"]
+    assert isinstance(rounded.bits, Signal) and rounded.bits.name == "rounded_d1_q"
+
+
+def test_inline_pipeline_calls_get_distinct_roots_on_the_same_line():
+    x = Input(UInt(8))
+    a, b = [pipeline(x) for _ in range(2)]
+    assert isinstance(a, Signal) and isinstance(b, Signal)
+    assert re.fullmatch(r"pipe_\d+_d1", a.name)
+    assert re.fullmatch(r"pipe_\d+_d1", b.name)
+    assert a.name != b.name

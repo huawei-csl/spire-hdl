@@ -167,26 +167,6 @@ def staged_python_source(entry: Path, tmp: Path):
         sys.modules.update(prior)
 
 
-def _pre_translate(ir, ports, state_addressing: bool = False) -> None:
-    """Lean slots: translate a structured design to Lean *before* Verilog emission and keep the text on the IR
-    for `run_lean_gate`. Emission runs a structural CSE that merges identical slices across folds (a constant second-
-    row bit of one heap for another's), value-preserving for Verilog but leaving a model that no longer mirrors the
-    design's structure. A translation error is left for the gate to report. `state_addressing`: the slot's flag, as in
-    the gate's own translation."""
-    if ports is None:
-        return
-    from spire.design_db.lean.bridge import PRE_NAMESPACE, PRE_SOURCE, LeanExportOptions, _all_exprs, ir_to_lean
-    from spire.design_db.lean.structured.ir import IRComposite
-    if not any(isinstance(e, IRComposite) for e in _all_exprs(ir)):
-        return
-    try:
-        ir._structured_lean = ir_to_lean(ir, options=LeanExportOptions(namespace=PRE_NAMESPACE,
-                                                                             source_name=PRE_SOURCE, ports=ports,
-                                                                             state_addressing=state_addressing))
-    except Exception:
-        pass
-
-
 def _build_python(py: Path) -> tuple:
     """Execute build() and collect the contract constants in the same process."""
     import runpy
@@ -226,7 +206,7 @@ class Elaboration:
     sandbox: str
 
 
-def _elaborate_python(design: Path | Elaboration, tdir: Path, lean_ports=None, state_addressing=False) -> tuple:
+def _elaborate_python(design: Path | Elaboration, tdir: Path) -> tuple:
     if isinstance(design, Elaboration):
         ir, constants = design.ir, design.constants
         py, closure = design.entry, design.closure
@@ -234,7 +214,6 @@ def _elaborate_python(design: Path | Elaboration, tdir: Path, lean_ports=None, s
         py = design.resolve()
         ir, constants = _build_python(py)
         closure = _local_import_closure(py)
-    _pre_translate(ir, lean_ports, state_addressing)
     text = ir.to_verilog()
     target = tdir / "candidate.v"
     target.write_text(text if text.endswith("\n") else text + "\n")
@@ -269,15 +248,14 @@ def _design_key(d: DesignDB, spec_key: str, verification: Dict[str, Any], struct
     return hashlib.sha256(f"{struct_hash}\n{claim}".encode("utf-8")).hexdigest()
 
 
-def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing: bool = False) -> tuple:
+def _materialize_any(design: Any, tdir: Path) -> tuple:
     """``_materialize`` + the python-design dispatch: a ``.py`` path is elaborated (build() →
     Verilog) and its source travels with the result. Returns ``(verilog_path, python_src|None,
-    ir|None)`` — the IR is kept for spire-native inputs (the Lean tier needs it). ``lean_ports``
-    (a Lean slot's port list) asks for the structured Lean model before emission, see `_pre_translate`."""
+    ir|None)`` — the IR is kept for spire-native inputs (the Lean tier needs it)."""
     if isinstance(design, Elaboration) or (isinstance(design, (str, Path)) and "\n" not in str(design)
                                            and str(design).endswith(".py")):
         src = design if isinstance(design, Elaboration) else Path(design)
-        target, info = _elaborate_python(src, tdir, lean_ports, state_addressing)
+        target, info = _elaborate_python(src, tdir)
         for rel in sorted(info["closure"]):              # the helper modules beside the design, see the function
             name = Path(rel).parts[0].removesuffix(".py")
             if shadows_installed_module(name, info["entry"].parent):
@@ -288,16 +266,8 @@ def _materialize_any(design: Any, tdir: Path, lean_ports=None, state_addressing:
     if hasattr(design, "_ports") or hasattr(design, "to_ir"):
         from spire.design_db.keys import normalize
         ir = normalize(design)
-        _pre_translate(ir, lean_ports, state_addressing)
+        design = ir
     return _materialize(design, tdir), None, ir
-
-
-def _lean_ports(spec: Dict[str, Any], method: Optional[str]):
-    """The slot's data ports when the gate is a Lean tier (`_pre_translate` needs them), else None."""
-    if method not in ("lean", "lean-sat"):
-        return None
-    from spire.design_db.lean.bridge import data_ports
-    return data_ports(spec.get("ports", []), spec.get("clock"))
 
 
 def _candidate_aag(design_v: Path, workdir: Path, keep_registers: bool = False) -> List[str]:
@@ -600,8 +570,7 @@ def _prepare_candidate(d, spec_key, spec, verification, design, design_id, tdir)
             source = nullcontext(entry / "design.v")
 
     with source as candidate:
-        design_v, python_src, ir = _materialize_any(candidate, tdir, _lean_ports(spec, verification["method"]),
-                                                         bool(verification.get("state_addressing")))
+        design_v, python_src, ir = _materialize_any(candidate, tdir)
     aag = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))
     _check_ports(aag, spec.get("ports", []))
     struct_hash = hashlib.sha256("\n".join(aag).encode("utf-8")).hexdigest()
@@ -803,8 +772,7 @@ def insert_design(spec_key: str, design: Any, *, source: str,
 
     with tempfile.TemporaryDirectory(prefix="spire_ddb_") as td:
         tdir = Path(td)
-        design_v, python_src, ir = _materialize_any(design, tdir, _lean_ports(spec, method),
-                                                         bool(verification.get("state_addressing")))
+        design_v, python_src, ir = _materialize_any(design, tdir)
 
         # Structural dedup key (also feeds the intrinsic metrics + the port check).
         aag_lines = _candidate_aag(design_v, tdir, bool(verification.get("keep_registers")))

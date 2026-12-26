@@ -10,7 +10,7 @@ from testing.low_level_arithmetic.compressor_tree.compressor_tree_multiplier imp
 from spire.arithmetic.prefix_adders.prefix_adder_analysis import Vec
 from spire.helpers import get_yosys_transistor_count
 from spire.expr import Bool, HDLType, Op2
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 
@@ -74,7 +74,7 @@ def build_multiplier_from_compressor_graph(name: str, A, nodes):
     W = 2 * n  # product width
 
     # --- Spire module skeleton ----------------------------------------------
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(n), "a")
     b = m.input(UInt(n), "b")
     y = m.output(UInt(W), "y")

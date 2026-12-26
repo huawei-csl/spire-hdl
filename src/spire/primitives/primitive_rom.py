@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from spire.expr import Bool, Register, Signal, UInt, mux
+from spire.construction import Input, Output, Register
+from spire.expr import Bool, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
-from spire.io_record import IORecord, Input, Output
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
+from spire.io_record import IORecord
+from spire.primitives.primitive_memory import _elem_bit_width
 from spire.primitives._ram_template import norm_elem_values, ram_block
 
 
@@ -42,7 +43,7 @@ class RomPrimitive(CustomVerilogComponent):
       ``init``             Per-cell contents (length must equal ``depth``). Required.
       ``registered_read``  ``True`` → 1-cycle registered read + a ``read_enable`` port
                            (low holds the previous output). Default async (combinational).
-      ``name``             Optional instance name; used as the inlined Verilog array name.
+      ``name``             Optional instance name; used as the module-local Verilog array name.
 
     Ports (``rom.io.*``):
       | name          | dir | when               |
@@ -78,8 +79,7 @@ class RomPrimitive(CustomVerilogComponent):
         self._init = norm_elem_values(self._init, width=self._elem_w,
                                       signed=getattr(elem_type, "signed", False), what="init")
         self._addr_w = max(1, (depth - 1).bit_length())
-        self._uid = _next_uid()
-        self._instance_name = name or f"rom_{self._uid}"
+        self._instance_name = name or "rom"
 
         kwargs = dict(
             read_addr = Input(UInt(self._addr_w)),
@@ -91,10 +91,6 @@ class RomPrimitive(CustomVerilogComponent):
         self.io = RomIO(**kwargs)
         self.elaborate()
 
-    @property
-    def name(self) -> str:
-        return f"RomPrimitive_{self._uid}"
-
     # --------------------------------------------------------- sim model
 
     def elaborate(self) -> None:
@@ -104,7 +100,7 @@ class RomPrimitive(CustomVerilogComponent):
         rp = m.read_port()                          # async read; no write_port() → contents are fixed
         rp.addr <<= self.io.read_addr
         if self._registered_read:
-            rd = Register(UInt(self._elem_w), init=0, name=f"{self._instance_name}__rdata")
+            rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rdata", reset=False)
             rd <<= mux(self.io.read_enable, rp.data, rd)
             self.io.read_data <<= rd
         else:
@@ -121,5 +117,5 @@ class RomPrimitive(CustomVerilogComponent):
         return ram_block(
             name=self._store.name, depth=self._depth, elem_w=self._elem_w,  # live name survives uniquification
             writes=[], reads=[read], reset=None, init=self._init,
-            comment=f"--- RomPrimitive (uid={self._uid}, depth={self._depth}, width={self._elem_w}) ---",
+            comment=f"--- RomPrimitive (depth={self._depth}, width={self._elem_w}) ---",
         )

@@ -15,7 +15,7 @@ from spire.selection_analysis import collect_chain
 
 
 def _ir(n, w):
-    m = SpireIR("R", with_clock=False, with_reset=False)
+    m = SpireIR("R")
     xs = [m.input(UInt(w), f"x{i}") for i in range(n)]
     return m, xs
 

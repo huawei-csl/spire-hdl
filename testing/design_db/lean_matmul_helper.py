@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List
 
-from spire.design_db.lean.bridge import Port
+from spire.backends.lean.emitter import Port
 
 
 def exact_lemma(op, wa, wb, wo) -> str:
@@ -223,7 +223,7 @@ def mac_components():
             acc <<= mux(self.io.clear, 0, mux(self.io.en, acc + prod, acc))
             self.io.y <<= acc
 
-    mk = lambda cls: (lambda: cls().to_ir(cls.__name__, with_clock=True, with_reset=True))
+    mk = lambda cls: (lambda: cls().to_ir(cls.__name__))
     return {'golden': mk(Golden), 'swap': mk(Swap), 'split': mk(Split), 'retimed': mk(Retimed)}
 
 

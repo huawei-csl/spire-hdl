@@ -31,7 +31,7 @@ def test_optimized_encoding_picks_minimum_under_synthetic_cost():
     """Custom cost_fn returns 0 for the target assignment, 1 otherwise.
     With strategy=exhaustive, the wrapper must find and apply that target.
     """
-    m = SpireIR("alu_op", with_clock=False, with_reset=False)
+    m = SpireIR("alu_op")
     op = m.input(Op.typ, "op")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
@@ -55,7 +55,7 @@ def test_optimized_encoding_picks_minimum_under_synthetic_cost():
 def test_no_state_const_use_is_noop():
     """If the user's with-block doesn't reference the State class, the wrapper
     should detect that and skip the search entirely (leaving the encoding alone)."""
-    m = SpireIR("noop", with_clock=False, with_reset=False)
+    m = SpireIR("noop")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")
@@ -76,7 +76,7 @@ def test_no_state_const_use_is_noop():
 
 def test_predefined_strategy():
     """With strategy=predefined, only BINARY and GRAY are tried."""
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     op = m.input(Op.typ, "op")
     a = m.input(UInt(8), "a")
     y = m.output(UInt(8), "y")

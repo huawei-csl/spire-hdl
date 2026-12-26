@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from spire.expr import Expr
+    from spire.expr import Expr, ExprLike
     from spire.shape import HDLShape
 
 
@@ -50,6 +50,10 @@ class Assignable(ABC):
     @abstractmethod
     def assign(self, rhs: HDLValueLike) -> None:
         ...
+
+    def _set_reset(self, init: ExprLike | None, reset: bool) -> None:
+        """Configure the reset of a value created by ``Register``."""
+        raise TypeError(f"{type(self).__name__} cannot be used as a register")
 
     def __ilshift__(self, rhs: HDLValueLike):
         self.assign(rhs)

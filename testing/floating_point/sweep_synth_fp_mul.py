@@ -1,11 +1,10 @@
 from spire.expr import reset_shared_cache
-from testing.floating_point.synthesise_fp2 import flowy_optimize
 from aigverse import Aig, DepthAig
 from spire.arithmetic.floating_point.float_mult import build_f16_mul, build_fp_mul
 from spire.arithmetic.floating_point.float_mult_sn import build_fp_mul_sn
 from spire.arithmetic.floating_point.hif8 import build_hif8_mul_logic
 from spire.helpers import get_yosys_transistor_count
-from spire.aiger import AigerExporter, export_module_to_aiger
+from spire.backends.aiger import AigerExporter, export_module_to_aiger
 from spire.aig.aig_aigerverse import conv_aag_into_aig, read_aag_into_aig
 
 from aigverse import aig_resubstitution, sop_refactoring, aig_cut_rewriting, balancing
@@ -35,10 +34,6 @@ def get_result(m: SpireIR, optim_steps = 200) -> tuple:
 
     return aig.size(), DepthAig(aig).num_levels(), nb_transistors
 
-def optimize_m(m: SpireIR) -> SpireIR:
-    #return m
-    return flowy_optimize(m)
-
 def get_size_mult(n_bits: int, ew: int, subnormals=False, optim_steps = 200) -> int:
 
     reset_shared_cache()
@@ -46,8 +41,6 @@ def get_size_mult(n_bits: int, ew: int, subnormals=False, optim_steps = 200) -> 
     fw = n_bits - ew - 1
 
     m = build_fp_mul_sn(f"F{n_bits}Mul", EW=ew, FW=fw, subnormals=subnormals)
-
-    m = optimize_m(m)
 
     return get_result(m, optim_steps=optim_steps)
 
@@ -57,8 +50,6 @@ def get_hifloat8_results():
     reset_shared_cache()
 
     m = build_hif8_mul_logic("HiFP8Mul_Logic_Ref")
-
-    m = optimize_m(m)
 
     return get_result(m)   
 

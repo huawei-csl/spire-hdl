@@ -8,8 +8,8 @@ There are two kinds of duplication to collapse in a module's driver DAG:
    and stay inline. Each parent emits the inline expression, so N references produce N `(a & b)`
    substrings in the Verilog output.
 
-2. **Structural duplicates across distinct Expr instances.** AIG re-importers (``@abc_optimized`` /
-   ``@flowy_optimized``) can build N independent ``Op2(a, b, '&', ...)`` nodes over the same operand
+2. **Structural duplicates across distinct Expr instances.** AIG re-importers (``@abc_optimized``)
+   can build N independent ``Op2(a, b, '&', ...)`` nodes over the same operand
    Signals. Each is a distinct Python instance, so ``_maybe_share`` — which is instance-identity
    based — doesn't see them as duplicates.
 
@@ -151,13 +151,8 @@ def apply_structural_cse(ir) -> int:
 
     Returns the number of shared wires created.
     """
-    # 1. Gather roots: every driver currently attached to a signal. Suppressed drivers
-    # (`_no_emit_drive`, e.g. the simulation model of a custom-Verilog component) never emit,
-    # so sharing their subtrees would only mint dead wires.
     roots: List[Expr] = []
     for s in ir._signals:
-        if getattr(s, "_no_emit_drive", False):
-            continue
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr):
             roots.append(drv)

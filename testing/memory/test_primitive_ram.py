@@ -7,13 +7,10 @@ per-chunk write masks, and writeFirst read-under-write forwarding.
 
 from __future__ import annotations
 
-from dataclasses import make_dataclass
-
 import pytest
 
-from spire.expr import Bool, Signal, UInt, reset_shared_cache
-from spire.component import Component
-from spire.simulator import Simulator
+from spire import Bool, Component, IORecord, Signal, Simulator, UInt
+from spire.expr import reset_shared_cache
 from spire.primitives import RamPrimitive
 
 
@@ -26,9 +23,7 @@ def _top_from(ram_factory, io_fields, wiring):
     """Build a parent Component that exposes a RamPrimitive's ports and returns its SpireIR."""
     class Top(Component):
         def __init__(self):
-            IO = make_dataclass("TopIO", [(n, Signal) for n, _ in io_fields])
-            self.io = IO(**{n: Signal(typ=t, kind=d, name=n) for n, (t, d) in
-                            ((n, (t, d)) for n, (t, d) in io_fields)})
+            self.io = IORecord(**{name: Signal(typ, kind, name=name) for name, (typ, kind) in io_fields})
             self.elaborate()
 
         def elaborate(self):
@@ -36,7 +31,7 @@ def _top_from(ram_factory, io_fields, wiring):
             wiring(self, ram)
 
     reset_shared_cache()
-    return Top().to_ir(name="ram_top", with_clock=True, with_reset=True)
+    return Top().to_ir(name="ram_top")
 
 
 # ---------------------------------------------------------------------------

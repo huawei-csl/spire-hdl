@@ -34,6 +34,10 @@ class FloatingPointType(HDLCompositeType["FloatingPoint"]):
         object.__setattr__(self, "width", self.width_total)
 
     @property
+    def value_class(self) -> type[FloatingPoint]:
+        return FloatingPoint
+
+    @property
     def width_total(self) -> int:
         return 1 + self.exponent_width + self.fraction_width
 

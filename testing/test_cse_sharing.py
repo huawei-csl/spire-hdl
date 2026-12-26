@@ -22,7 +22,7 @@ def test_visitor_cache_pins_nodes():
     # The base-class cache must pin visited nodes: a freed node's id could otherwise be recycled by a new
     # node, which would inherit the stale cached key and cause false merges downstream.
     reset_shared_cache()
-    m = SpireIR("pin", with_clock=False, with_reset=False)
+    m = SpireIR("pin")
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     e = a & b
@@ -37,7 +37,7 @@ def test_visitor_cache_pins_nodes():
 def test_structural_duplicates_emit_once():
     # Two structurally identical trees built as distinct instances must emit the shared logic exactly once.
     reset_shared_cache()
-    m = SpireIR("cse_once", with_clock=False, with_reset=False)
+    m = SpireIR("cse_once")
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     c = m.input(UInt(4), "c")
@@ -62,7 +62,7 @@ def test_structural_duplicates_emit_once():
 def test_force_share_after_prior_references():
     # A bit-select on an already-referenced compound must still get its named base wire.
     reset_shared_cache()
-    m = SpireIR("fs", with_clock=False, with_reset=False)
+    m = SpireIR("fs")
     a = m.input(UInt(4), "a")
     b = m.input(UInt(4), "b")
     y0 = m.output(UInt(4), "y0")
@@ -82,9 +82,7 @@ def test_force_share_after_prior_references():
     assert sim.get("y1") == 1
 
 
-def test_suppressed_drivers_mint_no_wires():
-    # A custom-Verilog component's simulation model is tagged _no_emit_drive; its subtrees must not
-    # seed CSE, or every duplicated subtree in the model emits a dead `assign sig_N = ...` line.
+def test_custom_model_does_not_seed_rtl_cse():
     from spire import CustomVerilogComponent, IORecord, Input, Output
 
     class _Dup(CustomVerilogComponent):
@@ -105,7 +103,7 @@ def test_suppressed_drivers_mint_no_wires():
     v = comp.to_verilog("dup")
     assert "sig_" not in v, "suppressed simulation model leaked CSE share-wires into the output"
     # and the model still simulates (tags are emission-only)
-    sim = Simulator(comp.to_ir("dup_sim", with_clock=False, with_reset=False))
+    sim = Simulator(comp.to_ir("dup_sim"))
     sim.set("a", 12).set("b", 10)
     sim.eval()
     assert sim.get("y") == 12 & 10

@@ -236,7 +236,7 @@ def multiply_hif8(a: int, b: int) -> int:
 
 
 def build_hif8_mul_logic(name: str = "HiF8Mul", *, debug: bool = False) -> SpireIR:
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")
@@ -533,7 +533,7 @@ def _decode_operand_expr(x: Expr) -> Dict[str, Expr]:
 
 
 def build_hif8_mul_lut(name: str = "HiF8Mul_LUT") -> SpireIR:
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")

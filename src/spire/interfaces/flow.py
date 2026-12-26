@@ -7,6 +7,7 @@ for the sink side.
 from spire.hdl_traits import Assignable
 from spire.io_record import IORecord, Output
 from spire.shape import Bool, Shape
+from spire.signal_name_inference import resolve_name
 
 
 class Flow[T: Assignable](IORecord):
@@ -22,8 +23,14 @@ class Flow[T: Assignable](IORecord):
     valid: Output
     data: T
 
-    def __init__(self, payload: Shape[T]):
-        super().__init__(valid=Output(Bool()), data=Output(payload))
+    def __init__(self, payload: Shape[T], *, name: str | None = None):
+        self._given_name = name
+        prefix = resolve_name(name, "flow", __file__, constructor="Flow")
+        super().__init__(
+            _prefix=prefix,
+            valid=Output(Bool()),
+            data=Output(payload),
+        )
 
     def fire(self):
         """``Expr`` that is high on a transfer (just ``valid`` — there is no ``ready``)."""

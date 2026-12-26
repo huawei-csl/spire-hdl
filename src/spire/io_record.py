@@ -1,8 +1,8 @@
 """Composite-backed IO container for :class:`~spire.component.Component`.
 
 ``IORecord`` is the canonical way to declare a Component's IO. Field names become signal names
-(no name triplication), and direction is given by the :class:`~spire.expr.Input` /
-:class:`~spire.expr.Output` signal classes rather than a ``kind=`` string. Because
+(no name triplication), and direction is given by the :class:`~spire.construction.Input` /
+:class:`~spire.construction.Output` constructors rather than a ``kind=`` string. Because
 ``IORecord`` *is* an ``HDLComposite``, IO fields may themselves be nested composites (``Array``,
 records, fixed/float types) and ``to_list()`` flattening, ``width``, ``<<=`` / ``@=`` all come for free.
 
@@ -22,12 +22,16 @@ use ``Input(Packet)`` or ``Output(Packet)`` to create fresh ports. A field built
 explicit name is named from its field key — the full field path for nested composites — while an
 explicit ``name=`` survives as the final path segment (a record wrapping existing named signals
 must not rename them).
+
+A subclass can annotate its fields so that editors and type checkers know them. ``Input`` alone means a
+``Signal``; name any other value type in brackets, as in ``Input[Packet]``. The annotations create no ports.
 """
 from __future__ import annotations
 
 from spire.composite.base import Connectable, HDLComposite, T_Comp
 from spire.composite.record import CompositeRecord
-from spire.expr import Input, Output, Signal  # re-exported for `from spire.io_record import ...`
+from spire.construction import Input, Output  # re-exported for `from spire.io_record import ...`
+from spire.expr import Signal
 
 __all__ = ["IORecord", "Input", "Output", "Flipped", "connect", "forward"]
 
@@ -60,6 +64,6 @@ def forward(parent: HDLComposite, child: HDLComposite) -> None:
 class IORecord(CompositeRecord):
     """Declare a port hierarchy. Plain CompositeRecord only groups existing values."""
 
-    def __init__(self, **ports: object) -> None:
+    def __init__(self, *, _prefix: str = "", **ports: object) -> None:
         super().__init__(**ports)
-        self._assign_port_names()
+        self._assign_port_names(_prefix)

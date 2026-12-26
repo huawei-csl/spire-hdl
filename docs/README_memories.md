@@ -29,23 +29,18 @@ directly). The two paths describe the same hardware; the tests pin the equivalen
 ## MemoryPrimitive — single-port RAM / ROM
 
 ```python
-from dataclasses import dataclass
-from spire.expr import Bool, Signal, UInt
-from spire.component import Component
+from spire import Bool, Component, IORecord, Input, Output, UInt
 from spire.primitives import MemoryPrimitive
 
 
 class Scratch(Component):
     def __init__(self):
-        @dataclass
-        class IO:
-            we: Signal; aw: Signal; ar: Signal; din: Signal; dout: Signal
-        self.io = IO(
-            we   = Signal(typ=Bool(), kind="input"),
-            aw   = Signal(typ=UInt(4), kind="input"),
-            ar   = Signal(typ=UInt(4), kind="input"),
-            din  = Signal(typ=UInt(9), kind="input"),
-            dout = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            we=Input(Bool()),
+            aw=Input(UInt(4)),
+            ar=Input(UInt(4)),
+            din=Input(UInt(9)),
+            dout=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -264,8 +259,9 @@ sim.get_mem("ram")     # → [0, 0, 0, 0xAB, …]   (length == depth, unsigned b
 - **Reset wins over write.** If a `MemoryPrimitive` reset arm and a write fire in the same
   cycle, the broadcast clear takes priority (`if (reset) … else if (we) …`).
 - **Register-bank fallback.** `MemoryPrimitive_via_reg` / `FIFOPrimitive_via_reg` are
-  comparison variants whose sim model is an explicit register file (O(depth)) — kept for
-  debug. Constructor-compatible with the primary primitives (unsupported features raise
+  comparison variants with an explicit register file for simulation (O(depth)). The memory variant
+  uses unreset registers for uninitialized words. With `init=` it uses the primary memory model so
+  power-on contents survive a framework reset. Both accept the primary constructor arguments (unsupported features raise
   NotImplementedError). The memory variant emits the same array idiom; the FIFO variant's
   Verilog is behaviourally equivalent but NOT identical (its write sits in the reset block,
   which flattens the array to flip-flops — no BRAM inference).

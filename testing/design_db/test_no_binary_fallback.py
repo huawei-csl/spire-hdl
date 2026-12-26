@@ -35,7 +35,7 @@ def no_binaries(monkeypatch):
 
 
 def _adder_slot():
-    m = SpireIR("adder", with_clock=False, with_reset=False)
+    m = SpireIR("adder")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     y = m.output(UInt(8), "y")

@@ -3,6 +3,8 @@
 Covers declaration, Flipped/connect wiring, on-interface behaviour (`fire`), and end-to-end
 simulation of small designs built from them.
 """
+import re
+
 from spire import Component, IORecord, Input, Output, UInt, Bool, Flipped, connect, forward, Simulator
 from spire.expr import reset_shared_cache
 from spire.interfaces import Flow, Stream, MemPort
@@ -59,6 +61,30 @@ def test_stream_pipeline_simulates():
     assert out["fired"] == 1          # valid & ready
 
 
+def test_explicit_stream_instances_preserve_directions_and_backpressure():
+    class Pipeline(Component):
+        def __init__(self):
+            self.io = IORecord(y=Stream(UInt(8)), ready=Output(Bool()))
+            self.elaborate()
+
+        def elaborate(self):
+            add_one = AddOne.define()
+            first, second = add_one(), add_one()
+            source = Producer()
+            connect(first.io.inp, source.io.out)
+            connect(second.io.inp, first.io.out)
+            forward(self.io.y, second.io.out)
+            self.io.ready <<= source.io.out.ready
+
+    ir = Pipeline().to_ir()
+    assert len(ir._instances) == 2
+    assert ir._instances[0].target is ir._instances[1].target
+    sim = Simulator(ir)
+    for ready in (0, 1):
+        sim.set("y_ready", ready).eval()
+        assert sim.peek_outputs() == {"y_data": 0xA7, "y_valid": 1, "ready": ready}
+
+
 def test_stream_fire_tracks_ready():
     reset_shared_cache()
     sim = Simulator(StreamTop())
@@ -112,7 +138,8 @@ class FlowTop(Component):
 
 
 def test_flow_has_no_ready():
-    assert [l.name for l in Flow(UInt(8)).to_list()] == ["valid", "data"]   # no `ready` leaf
+    tx = Flow(UInt(8))
+    assert [s.name for s in tx.signals()] == ["tx_valid", "tx_data"]
 
 
 def test_flow_simulates():
@@ -171,6 +198,37 @@ def test_memport_connect_mixed_directions():
     for nm in ("addr", "wdata", "wen"):              # master -> slave
         assert getattr(slave, nm)._driver is getattr(master, nm)
     assert master.rdata._driver is slave.rdata        # slave -> master
+
+
+def test_interface_names_follow_assignments_and_grouping():
+    tx = Stream(UInt(8))
+    rx = Flipped(Stream(UInt(8)))
+    assert [s.name for s in tx.signals()] == ["tx_valid", "tx_ready", "tx_data"]
+    assert [s.name for s in rx.signals()] == ["rx_valid", "rx_ready", "rx_data"]
+    assert rx.ready.kind == "output"
+
+    io = IORecord(out=tx, inp=rx, name=Input(Bool()))
+    assert [s.name for s in io.signals()] == [
+        "out_valid", "out_ready", "out_data", "inp_valid", "inp_ready", "inp_data", "name"
+    ]
+
+
+def test_explicit_interface_names_survive_regrouping():
+    tx = Stream(UInt(8), name="req")
+    rx = Flipped(Flow(UInt(8), name="resp"))
+    port = MemPort(4, 8, name="ram")
+    assert (tx.valid.name, rx.valid.name, port.addr.name) == ("req_valid", "resp_valid", "ram_addr")
+    io = IORecord(bus=IORecord(a=tx, b=rx, c=port))
+    assert [s.name for s in io.signals()] == [
+        "bus_req_valid", "bus_req_ready", "bus_req_data", "bus_resp_valid", "bus_resp_data",
+        "bus_ram_addr", "bus_ram_wdata", "bus_ram_wen", "bus_ram_rdata",
+    ]
+
+
+def test_anonymous_interface_names():
+    assert re.fullmatch(r"stream_\d+_valid", Stream(UInt(8)).valid.name)
+    assert re.fullmatch(r"flow_\d+_valid", Flow(UInt(8)).valid.name)
+    assert re.fullmatch(r"memport_\d+_addr", MemPort(4, 8).addr.name)
 
 
 if __name__ == "__main__":

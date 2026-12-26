@@ -7,7 +7,7 @@ the same name at that call site, i.e. all of:
   * the call is on a single source line,
   * it sits in an inferrable position — ``lhs = Ctor(...)`` (assignment to a
     plain name/attribute) or ``field = Ctor(...)`` (a keyword-argument field,
-    as in a dataclass IO bundle),
+    as in an IORecord),
   * the explicit name string equals that ``lhs`` / field name.
 
 This mirrors ``signal_name_inference`` exactly, so the transformed code builds

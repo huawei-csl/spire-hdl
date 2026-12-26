@@ -196,7 +196,7 @@ def test_admit_timestamp_and_rediscovery_counter(db):
 
 
 def test_sequential_slot_registers_but_refuses_insert(db):
-    m = SpireIR("seqm", with_clock=True, with_reset=True)
+    m = SpireIR("seqm")
     din = m.input(UInt(4), "din")
     q = m.reg(UInt(4), "q", init=0)
     q <<= din

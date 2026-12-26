@@ -19,7 +19,7 @@ from spire.arithmetic.int_multipliers.stages.ppa_stages import CarrySaveAccumula
 from spire.arithmetic.int_multipliers.eval.testvector_generation import Encoding, MultiplierTestVectors, from_encoding, to_encoding
 from spire.aig.aig_aigerverse import _get_aag_sym, file_to_lines
 from spire.helpers import get_aig_stats, get_yosys_metrics, get_yosys_transistor_count, optimize_aag, run_vectors
-from spire.aiger import AigerImporter
+from spire.backends.aiger import AigerImporter
 from spire.component import Component, ImportedComponent
 from spire.io_record import IORecord, Input, Output
 from spire.expr import Bool, Concat, Const, Expr, Signal, SInt, UInt, mux, mux_if

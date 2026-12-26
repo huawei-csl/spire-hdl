@@ -29,7 +29,7 @@ def _decode(p, w, signed):
 
 def test_mixed_sign_subtractor_auto_falls_back_exhaustively():
     reset_shared_cache()
-    m = SpireIR("subq", with_clock=False, with_reset=False)
+    m = SpireIR("subq")
     a = m.input(UInt(4), "a")
     b = m.input(SInt(4), "b")
     y = m.output(UInt(5), "y")
@@ -44,7 +44,7 @@ def test_mixed_sign_subtractor_auto_falls_back_exhaustively():
 
 def test_use_operator_matches_structural_result_type():
     reset_shared_cache()
-    m = SpireIR("mulq", with_clock=False, with_reset=False)
+    m = SpireIR("mulq")
     a = m.input(SInt(4), "a")
     b = m.input(SInt(4), "b")
     cfg_kw = dict(ppg_opt=PPGOption.BOOTH_UNOPTIMISED, ppa_opt=PPAOption.WALLACE_TREE,
@@ -71,7 +71,7 @@ def test_use_operator_matches_structural_result_type():
 
 def test_fused_inner_product_signed_refit_is_correct():
     reset_shared_cache()
-    m = SpireIR("fusedq", with_clock=False, with_reset=False)
+    m = SpireIR("fusedq")
     ins = [m.input(SInt(3), n) for n in ("a0", "b0", "a1", "b1")]
     a0, b0, a1, b1 = ins
     y = m.output(UInt(12), "y")

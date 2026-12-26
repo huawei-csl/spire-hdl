@@ -9,17 +9,9 @@ simulator returns 0 for the blackbox's outputs as a stub (no Python model = no v
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
 
-from spire.expr import (
-    Signal,
-    UInt,
-    Wire,
-    reset_shared_cache,
-)
-from spire.component import Component, CustomVerilogComponent
-from spire.io_record import Input, IORecord, Output
-from spire.simulator import Simulator
+from spire import Component, CustomVerilogComponent, IORecord, Input, Output, Simulator, UInt, Wire
+from spire.expr import reset_shared_cache
 
 
 # ---------------------------------------------------------------------------
@@ -27,18 +19,13 @@ from spire.simulator import Simulator
 # ---------------------------------------------------------------------------
 
 class BlackboxAdder(CustomVerilogComponent):
-    """No Python model. The custom Verilog string is the only implementation.
-
-    IO must be an ``IORecord``: a legacy dataclass IO is re-wrapped (and re-named) on every
-    ``get_ios()`` read, so emitter uniquification of colliding leaf names would not stick when
-    the collector's peer-seeding re-reads a blackbox's IO (see test_multiple_blackboxes...).
-    """
+    """No Python model. The custom Verilog string is the only implementation."""
 
     def __init__(self):
         self.io = IORecord(
-            a   = Input(UInt(8)),
-            b   = Input(UInt(8)),
-            sum = Output(UInt(9)),
+            a=Input(UInt(8)),
+            b=Input(UInt(8)),
+            sum=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -60,7 +47,7 @@ class BlackboxAdder(CustomVerilogComponent):
 def test_top_level_blackbox_emits_custom_verilog():
     reset_shared_cache()
     bb = BlackboxAdder()
-    m = bb.to_ir(name="BlackboxAdder", with_clock=False, with_reset=False)
+    m = bb.to_ir(name="BlackboxAdder")
     v = m.to_verilog()
 
     # Custom block is the entire body — no auto-emit logic from elaborate.
@@ -73,7 +60,7 @@ def test_top_level_blackbox_emits_custom_verilog():
 def test_top_level_blackbox_simulator_returns_zero():
     reset_shared_cache()
     bb = BlackboxAdder()
-    m = bb.to_ir(name="BlackboxAdder", with_clock=False, with_reset=False)
+    m = bb.to_ir(name="BlackboxAdder")
     sim = Simulator(m)
     # Sim reads the output as 0 (stub) regardless of inputs — no Python model.
     sim.set("a", 5).set("b", 7).eval()
@@ -92,15 +79,10 @@ class ParentWithBlackboxAndExtraLogic(Component):
     """
 
     def __init__(self):
-        @dataclass
-        class IO:
-            x: Signal
-            y: Signal
-            result: Signal
-        self.io = IO(
-            x      = Signal(typ=UInt(8), kind="input"),
-            y      = Signal(typ=UInt(8), kind="input"),
-            result = Signal(typ=UInt(9), kind="output"),
+        self.io = IORecord(
+            x=Input(UInt(8)),
+            y=Input(UInt(8)),
+            result=Output(UInt(9)),
         )
         self.elaborate()
 
@@ -120,7 +102,7 @@ class ParentWithBlackboxAndExtraLogic(Component):
 def test_embedded_blackbox_parent_helper_is_reachable():
     reset_shared_cache()
     top = ParentWithBlackboxAndExtraLogic()
-    m = top.to_ir(name="TopWithBlackbox", with_clock=False, with_reset=False)
+    m = top.to_ir(name="TopWithBlackbox")
     v = m.to_verilog()
 
     # The parent's helper Wire was reachable from the blackbox input — declared and driven.
@@ -142,7 +124,7 @@ def test_embedded_blackbox_parent_helper_is_reachable():
 def test_embedded_blackbox_simulation_outputs_zero():
     reset_shared_cache()
     top = ParentWithBlackboxAndExtraLogic()
-    m = top.to_ir(name="TopWithBlackbox", with_clock=False, with_reset=False)
+    m = top.to_ir(name="TopWithBlackbox")
     sim = Simulator(m)
     # Result reads as 0 because the blackbox has no Python model — even though the parent's helper logic
     # computes a real value, the blackbox stops the eval chain and returns 0.
@@ -159,34 +141,30 @@ def test_multiple_blackboxes_each_emit_and_stub():
 
     class TwoBlackboxes(Component):
         def __init__(self):
-            @dataclass
-            class IO:
-                a: Signal; b: Signal; c: Signal; d: Signal
-                left_sum: Signal
-                right_sum: Signal
-            self.io = IO(
-                a         = Signal(typ=UInt(8), kind="input"),
-                b         = Signal(typ=UInt(8), kind="input"),
-                c         = Signal(typ=UInt(8), kind="input"),
-                d         = Signal(typ=UInt(8), kind="input"),
-                left_sum  = Signal(typ=UInt(9), kind="output"),
-                right_sum = Signal(typ=UInt(9), kind="output"),
+            self.io = IORecord(
+                a=Input(UInt(8)),
+                b=Input(UInt(8)),
+                c=Input(UInt(8)),
+                d=Input(UInt(8)),
+                left_sum=Output(UInt(9)),
+                right_sum=Output(UInt(9)),
             )
             self.elaborate()
         def elaborate(self):
-            left = BlackboxAdder()
+            adder = BlackboxAdder.define()
+            left = adder()
             left.io.a <<= self.io.a
             left.io.b <<= self.io.b
             self.io.left_sum <<= left.io.sum
-            right = BlackboxAdder()
+            right = adder()
             right.io.a <<= self.io.c
             right.io.b <<= self.io.d
             self.io.right_sum <<= right.io.sum
 
-    m = TwoBlackboxes().to_ir(name="TwoBlackboxes", with_clock=False, with_reset=False)
+    m = TwoBlackboxes().to_ir(name="TwoBlackboxes")
     v = m.to_verilog()
-    # Two custom blocks emitted.
-    assert v.count("// --- blackbox adder ---") == 2
+    assert v.count("// --- blackbox adder ---") == 1
+    assert v.count("  BlackboxAdder u") == 2
 
     sim = Simulator(m)
     # Both outputs read as 0 (no Python model on either blackbox).
