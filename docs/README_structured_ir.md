@@ -36,6 +36,8 @@ The body runs once. Spire creates local logic, registers and component occurrenc
 Parent signals read without a symbolic index are shared across positions. Drive parent destinations
 through indexed Spire arrays, once per leaf. Keep any handles you need outside the block in those arrays.
 See the [line and grid tests](../testing/test_generate_for.py) for complete examples.
+The [OptiLean matmul example](../optilean_array/README.md) uses a 4×4 grid to prove a completion
+bound and the final contents of output memory for all 16 tiles.
 
 Use `with GenerateFor(rows, cols) as (r, c):` for a grid. Positions support natural-number `+`, `*`,
 `//` and `%`. Python branching on positions, nested blocks and out-of-range accesses are rejected.
