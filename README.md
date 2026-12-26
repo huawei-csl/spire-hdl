@@ -316,6 +316,19 @@ after changing the component's wiring.
 
 The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext.py) and imported designs. For example, [`multipliers_ext_optimized.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext_optimized.py) wraps an external AIG in a `Component`. Imported Verilog modules can also serve as subcomponents.
 
+#### Optional TODOs for registered feedback in Lean
+
+When two instances feed each other through internal registers, [Lean export](docs/README_lean_export.md)
+can flatten the whole design because it cannot order the two calls. Keeping existing link registers in the
+parent breaks that dependency without adding a clock cycle. Two alternative improvements could preserve
+hierarchy when the registers belong to the children. Estimates are net lines of production code.
+
+- [ ] **State-only outputs** (about +35–50 lines). When all outputs of a component depend only on its
+  current state, emit an `observe(state)` function. Evaluate it before wiring inputs and computing the next state.
+- [ ] **Per-output dependencies** (about +95–140 lines). Track which inputs each output needs in the current
+  cycle and schedule outputs individually. This also covers a router with registered data and a combinational
+  `ready` signal.
+
 ## Composite data types
 
 Spire includes structured, bit-packable composites for cleaner interfaces and bulk assignments ([`composite/`](src/spire/composite)). See [`README_composite_types.md`](docs/README_composite_types.md) for the full reference with an example for every type:

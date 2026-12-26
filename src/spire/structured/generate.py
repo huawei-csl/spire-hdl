@@ -3,7 +3,6 @@ from dataclasses import dataclass, field
 from itertools import product
 from math import prod
 
-from spire.component import Definition
 from .symbolic import Term
 
 
@@ -15,7 +14,7 @@ class Family:
 
     def __post_init__(self):
         if not self.shape or any(type(n) is not int or n <= 0 for n in self.shape):
-            raise ValueError("Generate needs positive integer dimensions")
+            raise ValueError("GenerateFor needs positive integer dimensions")
 
         for terms in self.routes.values():
             validate_indices(terms, len(self.shape))
@@ -42,31 +41,6 @@ def validate_indices(terms, rank, axes=None):
 
     if not terms or not all(map(valid, terms)):
         raise ValueError("Invalid GenerateFor index expression")
-
-
-class Generate:
-    """Generate((rows, cols), Block.define(...))[r, c] is an ordinary instance."""
-
-    def __init__(self, shape, definition: Definition):
-        if not isinstance(definition, Definition):
-            raise TypeError("Generate expects a definition from Component.define()")
-        self._family = Family(shape if isinstance(shape, tuple) else (shape,))
-        self._members = {}
-        for offset, coord in enumerate(self.indices()):
-            child = definition()
-            child._instance.generated = self._family, offset
-            self._members[coord] = child
-
-    def indices(self):
-        return self._family.indices()
-
-    def __getitem__(self, coord):
-        key = coord if isinstance(coord, tuple) else (coord,)
-        if any(type(i) is not int for i in key):
-            raise TypeError("Generate indices must be integers")
-        if key not in self._members:
-            raise IndexError(coord)
-        return self._members[key]
 
 
 def complete_families(instances):

@@ -5,26 +5,6 @@ Spire traces each step once. The simulator and hardware emitters use the unrolle
 The Lean model can use the same step as a list operation, so a proof can reason about every
 column or every iteration. Constructing and simulating these designs requires only Spire.
 
-## Indexed components
-
-Use `Generate` to call a shared [definition](../README.md#inline-components-and-reusable-modules)
-once per coordinate. Each occurrence has its own pins and state.
-
-```python
-from spire.structured import Generate
-
-tiles = Generate((2, 3), Tile.define(width))
-for r, c in tiles.indices():
-    tiles[r, c].io.x <<= inputs[r][c]
-    outputs[r][c] <<= tiles[r, c].io.y
-```
-
-Use `Generate(4, tile)` and `row[c]` for a line. Dimensions are positive integers. Coordinates are
-zero-based, and `indices()` yields tuples in row-major order. Normal output reachability still applies.
-Lean groups independent, complete families using finite indices, e.g. `Fin 2 → Fin 3 → Child0.State`.
-Partial families and calls that depend on other children keep the usual per-instance schedule.
-Simulation and RTL use the ordinary instance connections.
-
 ## Symbolic wiring with GenerateFor
 
 Use `GenerateFor` when each position has the same wiring rule. This line of routers sends requests
@@ -59,7 +39,11 @@ See the [line and grid tests](../testing/test_generate_for.py) for complete exam
 
 Use `with GenerateFor(rows, cols) as (r, c):` for a grid. Positions support natural-number `+`, `*`,
 `//` and `%`. Python branching on positions, nested blocks and out-of-range accesses are rejected.
-For irregular wiring, use `Generate` with a Python loop.
+For irregular wiring, call a shared [definition](../README.md#inline-components-and-reusable-modules)
+in a Python loop, e.g. `routers = [hop() for _ in range(n)]`.
+
+Lean groups complete, independent families using finite indices, e.g. `Fin 2 → Fin 3 → Child0.State`.
+Partial families and calls that depend on other children keep the usual per-instance schedule.
 
 The Lean exporter retains index expressions such as `c + 1` for direct array connections to grouped
 child inputs. It builds the lookup table from the actual pin drivers. Other expressions and parent
