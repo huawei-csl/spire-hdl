@@ -27,6 +27,7 @@ from spire._eda_tools import find_yosys_abc
 from spire.expr import Expr, HDLType, Signal
 from spire.component import Component, ImportedComponent
 from spire.ir import SpireIR
+from spire.sharing import expression_scope
 from spire.io_record import IORecord
 
 
@@ -194,34 +195,7 @@ def _read_cache_entry(
 # Internal helpers for the decorators
 # ---------------------------------------------------------------------------
 
-def _push_shared_state() -> dict:
-    """Snapshot and reset the global shared-wire state.
-
-    Returns a snapshot dict to pass to :func:`_pop_shared_state`.
-    """
-    from spire.expr import _SharedCache
-    snapshot = {
-        "counts":     dict(_SharedCache.counts),
-        "expr2sig":   dict(_SharedCache.expr2sig),
-        "wires":      list(_SharedCache.wires),
-        "index":      _SharedCache.index,
-        "used_names": set(_SharedCache.used_names),
-    }
-    _SharedCache.reset()
-    return snapshot
-
-
-def _pop_shared_state(snapshot: dict) -> None:
-    """Restore the global shared-wire state from a previous snapshot."""
-    from spire.expr import _SharedCache
-    _SharedCache.reset()
-    _SharedCache.counts.update(snapshot["counts"])
-    _SharedCache.expr2sig.update(snapshot["expr2sig"])
-    _SharedCache.wires.extend(snapshot["wires"])
-    _SharedCache.index = snapshot["index"]
-    _SharedCache.used_names.update(snapshot["used_names"])
-
-
+@expression_scope()
 def _build_component(
     fn: Callable[..., Any],
     logic_args: Dict[str, Tuple[int, bool]],
@@ -243,14 +217,6 @@ def _build_component(
     tuple[Component, list[str]]
         The built Component and the list of output names.
     """
-    # Push a clean shared-wire context so the sub-circuit gets
-    # deterministic signal names (sig_0, sig_1, …) regardless of what
-    # signals the caller has already created.  This makes the Verilog
-    # content — and therefore the disk-cache key — independent of
-    # context, which is critical for cache hits across different
-    # multiplier / adder configurations.
-    snapshot = _push_shared_state()
-
     # Create placeholder input signals
     input_sigs: Dict[str, Signal] = {}
     for name, (width, signed) in logic_args.items():
@@ -300,10 +266,6 @@ def _build_component(
 
     comp = ImportedComponent(IORecord(**(input_sigs | output_sigs)))
     output_names = [name for name, _ in outputs]
-
-    # Pop back to the caller's shared-wire context so the outer circuit
-    # is unaffected by the temporary sub-circuit we just built.
-    _pop_shared_state(snapshot)
 
     return comp, output_names
 
@@ -478,7 +440,7 @@ def abc_optimize(
     ``internal_docs/abc_optimize_post_pipeline_investigation.md``.
 
     Pipeline:
-      1. yosys: ``proc; opt; fsm; memory; opt; <prep_script>; aigmap`` → binary AIG.
+      1. yosys: ``proc; flatten; opt; fsm; memory; opt; <prep_script>; aigmap`` → binary AIG.
       2. abc subprocess: ``read_aiger; <abc_script>; write_aiger`` (AIG → AIG).
       3. yosys: read the optimized AIG back, emit ASCII AAG.
 
@@ -535,7 +497,7 @@ def abc_optimize(
             ys.run_pass("design -reset")
             ys.run_pass(f"read_verilog -sv {verilog_tmp}")
             ys.run_pass("hierarchy -check -auto-top")
-            ys.run_pass("proc; opt; fsm; memory; opt")
+            ys.run_pass("proc; flatten; opt; fsm; memory; opt")
             ys.run_pass(prep_script)
             ys.run_pass("aigmap")
             ys.run_pass(f"write_aiger -symbols {prep_bin}")

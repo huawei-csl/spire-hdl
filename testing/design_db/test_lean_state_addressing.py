@@ -1,4 +1,4 @@
-"""spire.design_db.lean.bridge: `LeanExportOptions.state_addressing` emits `stateBits` and `flipBit` for a sequential
+"""`LeanExportOptions.state_addressing` emits `stateBits` and `flipBit` for a sequential
 circuit, so that a proposition (e.g. a single-bit upset) can name any bit of any candidate's state. Off by default:
 then the translation is exactly what it was. The text checks need no lake; the Lean check is marked `lean`."""
 from __future__ import annotations
@@ -10,8 +10,9 @@ import subprocess
 import pytest
 
 from spire import Component, IORecord, Input, Output, UInt
-from spire.design_db.lean.bridge import (LeanExportOptions, find_lake, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, registers, write_lean_project)
+from spire.backends.lean import (LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, registers,
+                                 write_lean_project)
+from spire.design_db.lean.bridge import find_lake, lake_build
 from spire.expr import Register, fit_width
 
 WIDTHS = (3, 1, 8, 5)                                 # registers r0..r3, 17 state bits
@@ -34,7 +35,7 @@ def _translate(ir, **kw) -> str:
 
 
 def test_off_by_default_and_on_adds_only_the_two_definitions():
-    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    ir = Regs().to_ir("regs")
     plain, addressed = _translate(ir), _translate(ir, state_addressing=True)
     assert plain == _translate(ir, state_addressing=False)
     assert "stateBits" not in plain and "def flipBit" not in plain
@@ -57,22 +58,17 @@ def test_combinational_translation_is_unaffected():
     assert _translate(ir, state_addressing=True) == _translate(ir)
 
 
-def test_structured_pre_translation_follows_the_slot_flag(tmp_path):
-    """A structured design is translated before Verilog emission (`insert._pre_translate`); in a state-addressed slot
-    that translation, too, carries `stateBits` and `flipBit`, so it matches the gate's own."""
-    import runpy
+def test_structured_translation_after_verilog_follows_the_slot_flag(tmp_path):
     from spire.design_db.insert import _materialize_any
-    from spire.design_db.keys import normalize
-    from spire.design_db.lean.bridge import data_ports
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import Register, UInt
 from spire.ir import SpireIR
-from spire.design_db.lean.structured import IRComposite
+from spire.structured import IRComposite
 
 
 def build():
-    ir = SpireIR("t", with_clock=True, with_reset=True)
+    ir = SpireIR("t")
     a = ir.input(UInt(4), "a")
     r = Register(UInt(4), init=0, name="r")
     r <<= IRComposite([a[k] ^ r[k] for k in range(4)])
@@ -80,16 +76,16 @@ def build():
     y <<= r
     return ir
 ''')
-    ports = data_ports(ir_ports(normalize(runpy.run_path(str(design))["build"]())), {"clk": "clk", "rst": "rst"})
-    plain = _materialize_any(design, tmp_path, ports)[2]._structured_lean
-    addressed = _materialize_any(design, tmp_path, ports, state_addressing=True)[2]._structured_lean
+    ir = _materialize_any(design, tmp_path)[2]
+    plain = _translate(ir)
+    addressed = _translate(ir, state_addressing=True)
     assert "stateBits" not in plain and "def stateBits : Nat := 4" in addressed
 
 
 @pytest.mark.lean
 def test_flipbit_inverts_exactly_the_addressed_bit(tmp_path):
     """`flipBit s k` on random states against a Python model of the layout (declaration order, LSB first)."""
-    ir = Regs().to_ir("regs", with_clock=True, with_reset=True)
+    ir = Regs().to_ir("regs")
     names = [r.name for r in registers(ir)]
     assert names == [f"r{k}" for k in range(len(WIDTHS))]
     ports = ir_ports(ir)

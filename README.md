@@ -58,7 +58,7 @@ In its simplest form, Spire only needs these core files. This is intentional —
 
 - **[`spire/shape.py`](src/spire/shape.py)** defines scalar types such as `Bool`, `UInt` and `SInt` and resolves named records to their layouts.
 - **[`spire/expr.py`](src/spire/expr.py)** defines scalar signals, expression nodes and operator type rules. **[`spire/sharing.py`](src/spire/sharing.py)** manages shared wires during construction.
-- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** renders expressions and emits flat Verilog modules from Spire IR.
+- **[`spire/backends/verilog.py`](src/spire/backends/verilog.py)** emits one Verilog module per reachable RTL definition. Pass `inline=True` to inline native Spire instances.
 - **[`spire/construction.py`](src/spire/construction.py)** builds scalar and composite hardware with `Wire`, `Input`, `Output` and `Register`.
 - **[`spire/component.py`](src/spire/component.py)** – the `Component` base class: author reusable designs, declare IO with `IORecord`/`Input`/`Output`, emit Verilog/AIG, analyze, and import/embed sub-designs. It lowers to Spire IR, defined in **[`spire/ir.py`](src/spire/ir.py)** (`SpireIR`).
 - **[`spire/simulator.py`](src/spire/simulator.py)** – a lightweight simulator that can drive inputs, tick clocks, inspect outputs or internal expressions, and capture probes for debugging—all without leaving Python.
@@ -80,7 +80,8 @@ Deeper guides for specific features:
 - **[FSM optimization](docs/README_fsm_optimization.md)** — `optimized_fsm` and `optimized_encoding` (state minimisation + encoding search)
 - **[Arithmetic generators](docs/README_arithmetic_generator.md)** — evaluation scripts and extra tooling notes
 - **[Design DB](docs/README_design_db.md)** — verification-gated library of subcircuit implementations with deterministic selection and splice (`@from_design_db`); component-level slots via `VerifiedComponent` (`model()` as the spec, `elaborate()` gated) and `build_context`
-- **[Structured IR](docs/README_structured_ir.md)** — arrays, slices and folds (`IRComposite`, `NDSlice`, `Fold`, `Scan`) that keep their shape in the Lean model of a Lean-gated slot
+- **[Structured IR](docs/README_structured_ir.md)** — arrays, slices and schedules that retain their structure alongside the unrolled hardware
+- **[Lean export](docs/README_lean_export.md)** — emit an executable model with `SpireIR.to_lean()` or write a standalone Lake project
 - **[Model simulation benchmark](docs/README_model_bench.md)** — implementation graph vs `model()` under `build_context(variant="model")` on the matmul cores: per-vector and whole-run speedups
 - **[Tiled matmul accelerator](docs/README_output_stationary_matmul.md)** — parametrizable signed output-stationary matmul over a `T×T×T` core, with input/output RAMs and a `mode` + RAM-access interface
 - **[Custom Verilog](docs/README_custom_verilog.md)** — emit a raw Verilog block from a `CustomVerilogComponent`, with or without a Python sim model (blackbox)
@@ -149,7 +150,9 @@ To inspect a single expression, import `expr_to_verilog` from `spire.backends.ve
 
 **Slices** follow Python's indexing convention. Bit 0 is the least significant bit, so `io.a[7]` selects the high bit of the 8-bit input above. The slice `io.a[4:7]` selects bits 4, 5, and 6.
 
-**Registers** are created with `Register`, which takes a `typ` and an optional reset value via the `init=` keyword (note: the keyword is `init`, not `reset_value` / `reset`). Assign the next-state expression with `<<=`, and pass `with_clock`/`with_reset` when emitting a sequential component:
+**Registers** use `init=` for the asynchronous reset value (zero by default) and `<<=` for the next state.
+Spire infers the clock and reset inputs from the hardware. Use `Register(UInt(8), reset=False)` for
+a clocked register with unspecified startup and no reset input of its own. It cannot take `init=`.
 
 ```python
 from spire import Component, IORecord, Output, Register, UInt
@@ -164,7 +167,7 @@ class Counter(Component):
         cnt <<= cnt + 1                   # next-state = cnt + 1
         self.io.q <<= cnt
 
-print(Counter().to_verilog(name="Counter", with_clock=True, with_reset=True))
+print(Counter().to_verilog(name="Counter"))
 ```
 
 ### 2. Simulate the design
@@ -195,6 +198,7 @@ verilog = demo.to_verilog(name="LogicDemo")   # synthesizable Verilog (str)
 aag     = demo.to_aag(name="LogicDemo")        # AIGER ASCII lines (list[str])
 ir: SpireIR = demo.to_ir(name="LogicDemo")
 mlir    = ir.to_mlir()                         # MLIR for CIRCT: hw/comb/seq dialects (str)
+lean    = ir.to_lean()                         # Lean circuit module (str)
 
 demo2 = Component.from_ir(ir)                 # re-import the IR
 
@@ -216,13 +220,19 @@ assert equivalence_checking(a1, a3)   # the Verilog round-trip is logic-equivale
 
 ## Components and Spire IR
 
-- [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and embeds reusable sub-designs into the surrounding logic automatically when their IO is wired.
+- [`Component`](src/spire/component.py) builds Verilog/AIG directly (`to_verilog`, `to_aag`), analyzes timing (`analyze`), imports Verilog, AIGER or Spire IR (`from_verilog`, `from_aag_lines`, `from_ir`), and supports both inline construction and explicit module definitions.
 - `Component.io` requires an `IORecord` or another [`CompositeRecord`](src/spire/composite/record.py). To migrate a dictionary of ports, use `self.io = IORecord(**ports)` and access fields as `self.io.a`. Replace plain dataclasses, named tuples and other port containers with `IORecord(...)`. `get_ios()` returns the record itself. `get_spec()` maps flattened port names to types.
-- **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the flattened design's ports, signals, registers, memories and expressions. You can also construct one directly with `from spire import SpireIR`.
-- `Component.from_ir(ir)` wraps the design in a component with flat ports and shares its signals. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields. For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
+- **Spire IR** is the intermediate representation shared by simulation, analysis, optimization, verification and code
+  generation. `component.to_ir()` returns a [`SpireIR`](src/spire/ir.py) object containing the top module's ports, local
+  logic and reachable child instances. Each instance binds local wires to a child definition. You can also construct
+  one directly with `from spire import SpireIR`. After wiring a direct IR, call `ir.collect_signals()` to
+  refresh its interface. Inspect `ir.clk is not None` and `ir.rst is not None` to see which ports it needs.
+- `Component.from_ir(ir)` wraps a finished design with fresh pins. Each wrapper has independent connections to the same
+  definition. Use `component.load_ir(ir)` only when the existing component has matching top-level IO fields.
+  For example, a port named `rx_valid` maps to `io.rx_valid`, even if the original design used `io.rx.valid`.
 - Minimal end-to-end component example: [`testing/examples/simple_component.py`](testing/examples/simple_component.py).
 
-In the example below, `Sum3Hierarchical` connects two `SimpleAdder` instances. The second adder has a 9-bit input to accommodate the carry from the first.
+In the example below, `Sum3` connects two inline adders. The second adder has a 9-bit input to accommodate the carry from the first.
 
 ```python
 from spire import Component, IORecord, Input, Output, UInt
@@ -240,7 +250,7 @@ class SimpleAdder(Component):
     def elaborate(self):
         self.io.sum <<= self.io.a + self.io.b
 
-class Sum3Hierarchical(Component):
+class Sum3(Component):
     def __init__(self):
         self.io = IORecord(
             a=Input(UInt(8)),
@@ -259,10 +269,65 @@ class Sum3Hierarchical(Component):
         add_abc.io.b <<= self.io.c
         self.io.sum <<= add_abc.io.sum
 
-print(Sum3Hierarchical().to_verilog(name="Sum3Hier"))  # one flat module, built from embedded components
+print(Sum3().to_verilog())  # one module
 ```
 
+### Inline components and reusable modules
+
+Ordinary calls such as `SimpleAdder(8)` run the constructor every time. Their logic becomes part of
+the enclosing module. You keep the original Python object, including any helpers and signal aliases.
+
+Use `.define()` to create a module boundary. The following code belongs in a parent's `elaborate()` method.
+
+```python
+adder8 = SimpleAdder.define(8)  # elaborate the body once
+lo = adder8()                   # fresh pins
+hi = adder8()                   # same body, independent pins
+lo.io.a <<= self.io.a
+lo.io.b <<= self.io.b
+hi.io.a <<= self.io.c
+hi.io.b <<= self.io.d
+self.io.sum_lo <<= lo.io.sum
+self.io.sum_hi <<= hi.io.sum
+```
+
+Each `.define()` call builds a new definition using the configuration and build context active at
+that call. You can pass a definition to other constructors or use it in multiple designs. No argument
+matching or cache is involved. Wire each instance through its own `.io`. Its `.definition` refers to
+the shared body. Constructor attributes and internal signals stay private to the definition.
+Treat `definition.ir` as read-only.
+
+You can mix both forms. An inline wrapper adds no module of its own and preserves any explicit
+instances it uses. Custom Verilog components and imported designs keep their module boundaries.
+To share custom RTL, call `.define()` once and instantiate the result as above.
+
+Collection follows drivers from outputs and preserves every top-level port. Disconnected logic drops
+out, including wires and registers created directly with `ir.wire()` and `ir.reg()`. To observe a
+standalone register in a direct IR design, connect it to an output. Call `component.to_ir()` again
+after changing the component's wiring.
+
+- `top.to_verilog()` emits the top followed by each referenced module once. Pass `inline=True` to
+  inline native instances. [Custom Verilog](docs/README_custom_verilog.md) stays in its own module.
+- `ir.definitions()` walks the definitions once each. `ir.flatten()` expands them into a fresh graph.
+  Simulation, timing analysis, MLIR and AIGER lower the hierarchy automatically.
+- Each occurrence has independent registers and memories. Use `sim.get(lo.io.sum)` for a specific
+  pin or `sim.peek("u0.total")` for a named internal signal under instance `u0`. An internal signal
+  handle shared by several instances requires a path.
+
 The same pattern works with [reusable Spire blocks](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext.py) and imported designs. For example, [`multipliers_ext_optimized.py`](src/spire/arithmetic/int_multipliers/multipliers/multipliers_ext_optimized.py) wraps an external AIG in a `Component`. Imported Verilog modules can also serve as subcomponents.
+
+#### Optional TODOs for registered feedback in Lean
+
+When two instances feed each other through internal registers, [Lean export](docs/README_lean_export.md)
+can flatten the whole design because it cannot order the two calls. Keeping existing link registers in the
+parent breaks that dependency without adding a clock cycle. Two alternative improvements could preserve
+hierarchy when the registers belong to the children. Estimates are net lines of production code.
+
+- [ ] **State-only outputs** (about +35–50 lines). When all outputs of a component depend only on its
+  current state, emit an `observe(state)` function. Evaluate it before wiring inputs and computing the next state.
+- [ ] **Per-output dependencies** (about +95–140 lines). Track which inputs each output needs in the current
+  cycle and schedule outputs individually. This also covers a router with registered data and a combinational
+  `ready` signal.
 
 ## Composite data types
 
@@ -320,8 +385,8 @@ write_vcd(trace_by_names=sim.get_trace_by_names(), filename="run.vcd", top_modul
 Check out the `testing/examples/` directory for practical examples:
 
 - **[`simple_component.py`](testing/examples/simple_component.py)** – A minimal example showing how to define a Component with IO ports and generate Verilog
-- **[`component_example.py`](testing/examples/component_example.py)** – Comprehensive examples including hierarchical design and simulation
-- **[`composing_components.py`](testing/examples/composing_components.py)** – Shows how to compose a larger `Component` from smaller automatically embedded components
+- **[`component_example.py`](testing/examples/component_example.py)** combines an explicit adder instance with an inline comparator and simulates the result.
+- **[`composing_components.py`](testing/examples/composing_components.py)** shows how ordinary constructor calls compose components inline.
 - **[`direct_expression_basics.py`](testing/examples/direct_expression_basics.py)** – Minimal direct expression examples (`y = a + b`) plus `+`, `-`, unary `-`, `Const(..., SInt(...))`, typed/plain `False`, and a recursive Horner polynomial builder
 - **[`testing/riscv/rv32i.py`](testing/riscv/rv32i.py)** – Minimal RV32I core example; see [`testing/riscv/test_rv32i.py`](testing/riscv/test_rv32i.py) for simulation-based checks.
 

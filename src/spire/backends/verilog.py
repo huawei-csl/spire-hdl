@@ -1,13 +1,14 @@
-"""Verilog backend: rewrites a Spire IR for emission and prints it as one flat module."""
+"""Verilog backend: rewrites a Spire IR for emission and prints it as hierarchical modules."""
 
 from __future__ import annotations
 
 from typing import List
 
 from spire import VERILOG_BANNER
-from spire.expr import WIRE_LIKE_KINDS, Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, fit_width
+from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, fit_width
 from spire.memory import _ArrayIndex
-from spire.sharing import get_shared_wires
+from spire.sharing import expression_scope
+from spire.hierarchy import expand, local_copy
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor
 
@@ -84,8 +85,8 @@ class _VerilogExprVisitor(ExprVisitor[str]):
         return f"{{{{{tw - aw}{{{fill}}}}}, {value}}}"
 
     def visit_unsupported(self, e: Expr) -> str:
-        # Keep the Lean tracer out of the normal emission path.
-        from spire.design_db.lean.structured.symbolic import SymLeaf
+        # Keep the structured tracer out of the normal emission path.
+        from spire.structured.symbolic import SymLeaf
         if isinstance(e, SymLeaf):
             raise RuntimeError("a symbolic leaf of a traced step reached emission")
         return super().visit_unsupported(e)
@@ -97,11 +98,39 @@ def expr_to_verilog(expr: Expr) -> str:
 
 
 def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, balance_mux_min_n, selection_emission,
-                        selection_cfg) -> List[str]:
-    """Emit a :class:`~spire.ir.SpireIR` as Verilog source lines (``SpireIR.to_verilog_lines()`` is the public entry
-    point and documents the options)."""
+                        selection_cfg, inline=False) -> List[str]:
+    """Emit the top first and each referenced RTL definition once."""
     if collect_signals:
         ir.collect_signals()
+    expanded = None
+    if inline and ir._instances and ir._custom_verilog is None:
+        expanded = expand(ir, keep_custom=True)
+    symbols, used = {}, set()
+    for body in (expanded or ir).definitions(rtl=True):
+        symbol = body.name
+        n = 0
+        while symbol in used:
+            n += 1
+            symbol = f"{body.name}_{n}"
+        symbols[body] = symbol
+        used.add(symbol)
+    lines = [VERILOG_BANNER]
+    for body, symbol in symbols.items():
+        with expression_scope():
+            if body._custom_verilog is not None:
+                module = body._view()  # Only the module name can change.
+            else:
+                module = body if body is expanded else local_copy(body)
+            module.name = symbol
+            lines.append("")
+            lines.extend(_emit_module(module, symbols, collect_signals, simplify, cse, balance_mux_trees,
+                                      balance_mux_min_n, selection_emission, selection_cfg))
+    return lines
+
+
+def _emit_module(ir, symbols, collect_signals, simplify, cse, balance_mux_trees, balance_mux_min_n,
+                 selection_emission, selection_cfg):
+    if collect_signals and ir._custom_verilog is None:
         # Post-construction peephole simplification (opt_expr / opt_muxtree analogue): constant folding, boolean
         # identities, trivial-mux collapse, and mux-tree guard substitution. Runs before CSE so that any newly-
         # exposed shared sub-expressions (e.g. mux(c, x, x) → x exposes x as a sharing target) get collapsed
@@ -110,7 +139,7 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         if simplify:
             from spire.passes.simplify import apply_simplify
             if apply_simplify(ir):
-                ir.collect_signals()
+                ir._collect_signals()
         # Optional mux-tree balance pass: detect linear cascades of the form
         #   mux(sel == Const(0), v_0, mux(sel == Const(1), v_1, ... mux(sel == Const(N-1), v_{N-1}, default)))
         # with full power-of-2 coverage and N >= balance_mux_min_n, and rewrite as a balanced binary mux tree
@@ -119,7 +148,7 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
         if balance_mux_trees:
             from spire.passes.simplify import apply_mux_tree_balance
             if apply_mux_tree_balance(ir, min_n=balance_mux_min_n):
-                ir.collect_signals()
+                ir._collect_signals()
         # Selection-emission auto-detection (opt-in): rewrite mux cascades
         # above the config thresholds into their best legal log-depth form.
         # Scope-level requests (`with selection_topology(...)` / decorator) are
@@ -131,49 +160,20 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
             _sel_cfg = selection_cfg or SelectionEmissionConfig(
                 enabled=bool(selection_emission))
             if apply_selection_emission(ir, _sel_cfg):
-                ir.collect_signals()
+                ir._collect_signals()
         # Post-construction structural CSE (Common Subexpression Elimination): collapse any
         # duplicate subtrees. Then re-collect so the freshly-created shared wires land in ir._signals for emission.
         if cse:
             from spire.passes.cse import apply_structural_cse
             if apply_structural_cse(ir):
-                ir.collect_signals()
+                ir._collect_signals()
         # Width isolation (always on, last — the passes above want the original nesting): wire every remaining
         # inline compound operand so IEEE context re-sizing cannot diverge from node-width semantics.
         from spire.passes.width_isolation import apply_width_isolation
         if apply_width_isolation(ir):
-            ir.collect_signals()
+            ir._collect_signals()
 
-    # Basic checks. Signals tagged `_no_emit_drive` (custom-Verilog replacement) are exempt — the custom block
-    # provides their value. Memory stores (`_MemoryArray`) are sim-only and always no-emit, so they and their
-    # rdata registers fall through these checks without special-casing.
-    for s in ir._signals:
-        if not is_legal_verilog_identifier(s.name):
-            raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it "
-                             f"(reserved words and non-ASCII characters are not allowed)")
-        if s._driver is not None or s._no_emit_drive:
-            continue
-        if ir.is_global_io(s, "output"):
-            raise ValueError(f"Output '{s.name}' has no driver.")
-        if s.kind == "reg":
-            raise ValueError(f"Register '{s.name}' has no next-state assignment.")
-
-    # Collect custom-Verilog blocks from any Component that owns part of this module's design graph (top-level
-    # Component via `ir.component`, plus embedded Components reached through `_owning_component` back-edges
-    # on IO wires). Called here so port-wire names are already uniquified.
-    custom_blocks: list[str] = []
-    seen_owners: set = set()
-    def _maybe_collect(comp):
-        if comp is None or id(comp) in seen_owners:
-            return
-        if hasattr(comp, "custom_verilog"):
-            seen_owners.add(id(comp))
-            custom_blocks.append(comp.custom_verilog())
-    _maybe_collect(ir.component)
-    for s in ir._signals:
-        _maybe_collect(getattr(s, "_owning_component", None))
-
-    lines: List[str] = [VERILOG_BANNER, ""]
+    lines: List[str] = []
     # Ports list
     port_names = [p.name for p in ir._ports]
     ports_csv = ", ".join(port_names)
@@ -182,47 +182,46 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     # Declarations
     lines.append("// Ports")
     for p in ir._ports:
+        _check_identifier(p)
         dir_ = "input" if p.kind == "input" else "output"
         sign = "signed " if p.typ.signed else ""
         rng = p.typ.range_str()
         lines.append(f"  {dir_} {sign}{rng} {p.name};")
 
-    wires = ir._internals_of(WIRE_LIKE_KINDS)
-    if not collect_signals:
-        wires += [s for s in get_shared_wires() if not any(s is w for w in wires)]
+    if ir._custom_verilog is not None:
+        return [*lines, "// Custom Verilog", *ir._custom_verilog.splitlines(), "endmodule"]
 
-    regs_all = ir._internals_of(("reg",))
-    regs = regs_all
+    ir.validate_drivers()
+    for s in ir._signals:
+        _check_identifier(s)
+        if s.kind == "mem":
+            raise ValueError(f"Memory {s.name} requires a custom Verilog implementation")
 
-    # Anything sequential needs a clock — also `_no_emit_drive` registers (their always block
-    # lives in a primitive's custom Verilog). Async ROMs are clockless (needs_clock is False).
-    clocked = ir._clocked_internals()
-    if clocked and not ir.with_clock:
-        raise ValueError(f"Registers/memories present (e.g. '{clocked[0].name}') but the module has "
-                         f"no clock input; emit with with_clock=True")
-
+    wires = ir._internals_of(("wire",))
+    regs = ir._internals_of(("reg",))
     lines.append('// Wires')
     for w in wires:
-        if w._no_emit_decl:
-            continue
         sign = "signed " if w.typ.signed else ""
         rng = w.typ.range_str()
         lines.append(f"  wire {sign}{rng} {w.name};")
     lines.append('// Registers')
-    for r in regs_all:
-        if r._no_emit_decl:
-            continue
+    for r in regs:
         sign = "signed " if r.typ.signed else ""
         rng = r.typ.range_str()
         lines.append(f"  reg {sign}{rng} {r.name};")
 
-    # Combinational assigns for wires/outputs. `_MemoryArray` port wires are no-emit (the wrapping primitive's
-    # custom_verilog drives the storage), so they're skipped here via the `_no_emit_drive` guard.
+    for inst in ir._instances:
+        connections = []
+        if inst.target.clk is not None:
+            connections.append(".clk(clk)")
+        if inst.target.rst is not None:
+            connections.append(".rst(rst)")
+        connections.extend(f".{p.name}({s.name})" for p, s in inst.bindings())
+        lines.append(f"  {symbols[inst.target]} {inst.name} ({', '.join(connections)});")
+
     render = _VerilogExprVisitor().visit
     lines.append("// Combinational assignments")
     for s in [*wires, *ir._ports_of("output")]:
-        if s._no_emit_drive:
-            continue
         if s._driver is not None:
             rhs = render(fit_width(s._driver, s.typ))
             lines.append(f"  assign {s.name} = {rhs};")
@@ -230,13 +229,9 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     # Sequential logic for normal regs. Registers without reset (Register(..., reset=False)) get a clock-only
     # block, and in simulation with SPIRE_RANDOM_INIT defined a random start value.
     lines.append("// Sequential logic")
-    emit_regs = [r for r in regs if not r._no_emit_drive]
-    if emit_regs:
-        if ir.clk is None:
-            raise ValueError(f"module '{ir.name}' contains registers but was built with "
-                             f"with_clock=False; registers need the global clock")
-        reset_regs = [r for r in emit_regs if ir.with_reset and not r._no_reset]
-        plain_regs = [r for r in emit_regs if not ir.with_reset or r._no_reset]
+    if regs:
+        reset_regs = [r for r in regs if not r._no_reset]
+        plain_regs = [r for r in regs if r._no_reset]
         if reset_regs:
             lines.append(f"  always @(posedge {ir.clk.name} or posedge {ir.rst.name}) begin")
             lines.append(f"    if ({ir.rst.name}) begin")
@@ -253,18 +248,16 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
             for r in plain_regs:
                 lines.append(f"    {r.name} <= {render(fit_width(r._driver, r.typ))};")
             lines.append("  end")
-        random_start = [r for r in emit_regs if r._no_reset]
-        if random_start:
             lines += ["`ifdef SPIRE_RANDOM_INIT", "  // verilator lint_off WIDTHTRUNC", "  initial begin"]
             lines += [f"    {r.name} = {{{', '.join(['$urandom'] * ((r.typ.width + 31) // 32))}}};"
-                      for r in random_start]
+                      for r in plain_regs]
             lines += ["  end", "  // verilator lint_on WIDTHTRUNC", "`endif"]
-
-    # Custom Verilog blocks (one per Component that provides `custom_verilog`).
-    if custom_blocks:
-        lines.append("// Custom Verilog")
-        for block in custom_blocks:
-            lines.extend(block.splitlines())
 
     lines.append("endmodule")
     return lines
+
+
+def _check_identifier(s):
+    if not is_legal_verilog_identifier(s.name):
+        raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it "
+                         f"(reserved words and non-ASCII characters are not allowed)")

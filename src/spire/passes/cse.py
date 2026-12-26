@@ -151,13 +151,8 @@ def apply_structural_cse(ir) -> int:
 
     Returns the number of shared wires created.
     """
-    # 1. Gather roots: every driver currently attached to a signal. Suppressed drivers
-    # (`_no_emit_drive`, e.g. the simulation model of a custom-Verilog component) never emit,
-    # so sharing their subtrees would only mint dead wires.
     roots: List[Expr] = []
     for s in ir._signals:
-        if getattr(s, "_no_emit_drive", False):
-            continue
         drv = getattr(s, "_driver", None)
         if isinstance(drv, Expr):
             roots.append(drv)

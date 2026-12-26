@@ -14,9 +14,8 @@ supported:
   outputs to 0. Useful for vendor IP, opaque macros (PLLs, SerDes, RAM
   macros), or any block where a Python model isn't practical.
 
-The mechanism lives in [`spire/component.py`](../src/spire/component.py)
-(Component-side tagging) and [`spire/simulator.py`](../src/spire/simulator.py)
-(sim stub for blackboxes).
+Spire stores the Verilog body and the optional model in one module definition.
+The top and each reachable custom module appear once in the emitted file.
 
 ## Quick start — Component with both sim model and custom Verilog
 
@@ -46,9 +45,7 @@ class CustomAdder(CustomVerilogComponent):
         self.io.sum <<= tmp
 
     def custom_verilog(self) -> str:
-        # Hand-written Verilog — used by comp.to_verilog(). The Signal names are
-        # resolved at emit time, so uniquification (e.g. `a_1` if `a` collides
-        # with a parent port) is already applied.
+        # Use the formal port names local to this module.
         return (
             f"  // hand-tuned adder\n"
             f"  assign {self.io.sum.name} = {self.io.a.name} + {self.io.b.name};"
@@ -62,7 +59,7 @@ from spire import Simulator
 
 comp = CustomAdder()
 
-# Verilog: the elaborate's `tmp` wire is suppressed; the hand-tuned block emits.
+# Verilog uses the hand-written block.
 print(comp.to_verilog(name="CustomAdder"))
 
 # Simulation: uses elaborate's Python model — same instance, no IR to manage.
@@ -82,8 +79,7 @@ module CustomAdder (a, b, sum);
 endmodule
 ```
 
-No `tmp` wire — the framework tagged it `_no_emit_decl + _no_emit_drive` at
-`to_ir` time so the emitter skips it.
+The `tmp` wire belongs to the Python model. The emitted module contains only the custom body.
 
 ## Quick start — blackbox (only Verilog, no Python model)
 
@@ -93,10 +89,9 @@ For vendor IP or opaque macros, leave `elaborate()` empty:
 from spire import Component, CustomVerilogComponent, IORecord, Input, Output, Bool, UInt
 
 class VendorRAM(CustomVerilogComponent):
+    requires_clock = True
+
     def __init__(self):
-        # `clk` is not an IO field — it's the implicit clock added by `with_clock=True`
-        # at emit time, which the Verilog body below references directly. The automatic
-        # clock detection only sees Register/Memory signals, so a custom body must ask for it.
         self.io = IORecord(
             addr     = Input(UInt(10)),
             data_in  = Input(UInt(32)),
@@ -122,7 +117,7 @@ Compile and use:
 
 ```python
 ram = VendorRAM()
-print(ram.to_verilog(name="VendorRAM", with_clock=True))   # contains the hand-written RAM macro
+print(ram.to_verilog(name="VendorRAM"))   # contains the hand-written RAM macro
 
 # Simulation: the blackbox has no Python model — outputs read as 0.
 sim = Simulator(ram)
@@ -154,77 +149,26 @@ class TopWithVendorRAM(Component):
         ram.io.data_in  <<= self.io.y
         ram.io.we       <<= 1
         self.io.result  <<= ram.io.data_out
-        # The implicit clock (with_clock=True) is shared across the flat module,
-        # so the inlined RAM's `posedge clk` binds to it — no explicit wiring needed.
+        # Spire connects the shared framework clock automatically.
 ```
 
-`TopWithVendorRAM().to_verilog(with_clock=True)` produces a single flat module
-containing both the parent's auto-emitted glue and the vendor RAM's custom block. The parent's `assign`
-lines connect the parent inputs to the RAM's port wires; the vendor block
-provides the RAM's behaviour.
+`TopWithVendorRAM().to_verilog()` emits a top module and one `VendorRAM` definition.
+A second RAM with the same configuration gets separate pins and storage.
+Even `inline=True` preserves custom module boundaries.
 
-## How it works
+## Model and interface requirements
 
-Two flags on `Signal`:
-
-- `_no_emit_decl`: skip the wire/reg/mem declaration.
-- `_no_emit_drive`: skip the `assign` or always-block update.
-
-When `CustomVerilogComponent` finalizes after `elaborate()`, it runs
-`_apply_custom_verilog_tags()` in addition to the normal Component IO ownership tagging:
-
-1. Walks from each IO output through `_driver` chains.
-2. Tags every reachable internal Signal with both flags (those drop out of
-   the emitted Verilog entirely).
-3. Tags IO outputs with only `_no_emit_drive` — their declaration stays so
-   parent code can reference them, but their `assign` is suppressed.
-4. Sets `self._is_blackbox = True` if no output has a driver from `elaborate()`.
-   The MLIR exporter uses this to detect a missing model.
-
-At emit time, `SpireIR.to_verilog_lines`:
-
-- Skips signals tagged `_no_emit_decl` in the wire/reg/mem decl loops.
-- Skips signals tagged `_no_emit_drive` in the combinational-assigns loop
-  and the sequential always block.
-- Collects custom blocks (top-level via `module.component`, embedded via
-  `_owning_component` back-edges on IO wires), dedupes by Component id,
-  and emits them after the auto-emitted body. The custom blocks see the
-  finalized port-wire names because `custom_verilog()` is called at emit
-  time, after `collect_signals` has uniquified everything.
-
-When the collector reaches any port of a custom Verilog component, it visits
-all of that component's ports once. This keeps the parent's input wiring
-and every output declaration available to the custom block, even when the
-parent reads only one output or the component has no simulation model.
-
-For **simulation of blackbox outputs**, `_eval_signal_bits` recognises the
-signature `_no_emit_drive=True AND _driver=None` and returns 0 instead of
-raising. The contract is documented as "blackbox outputs read as 0 in
-simulation, regardless of inputs."
-
-## Caveats and contracts
-
-- **Port-name matching.** The custom Verilog references Signal names by
-  attribute (`self.io.foo.name`). Names are resolved at emit time, so
-  uniquification produces matching names on both sides. If you hardcode
-  names like `"sum"` in the custom string instead of using
-  `self.io.sum.name`, a naming collision in the parent will silently
-  produce broken Verilog.
-- **Sim ↔ synth equivalence.** The framework cannot check that the Python
-  `elaborate()` and the custom Verilog describe the same hardware. If
-  they diverge, sim and synth disagree. For non-blackbox use, treat the
-  Python as the reference and the Verilog as the optimised version — and
-  cover both via tests.
-- **Blackbox sim returns 0.** Not a bug — by design. If your test
-  depends on a meaningful value from a blackbox, write an `elaborate()`
-  reference model alongside the `custom_verilog()` (becomes the
-  non-blackbox flavour) or stub the blackbox's outputs explicitly via
-  the simulator's `set()` on the relevant inputs.
-- **Hierarchical emission is not supported.** Each custom block is
-  inlined into the parent module's body — there is no `module … endmodule
-  + instantiation` per sub-Component. If you need that pattern (e.g. for
-  multi-instance vendor IP that synthesizers prefer to instantiate by
-  name), wrap the parent Verilog manually after `to_verilog`.
+- Return the body from `custom_verilog()`. Spire generates the module declaration, ports and
+  `endmodule`. Port names are local to this definition. Other instances can use the same names.
+- Spire infers the clock from a clocked model. Set `requires_clock = True` if the RTL also needs
+  a clock without such a model. Set `requires_reset = True` whenever the custom body uses `rst`.
+  A required reset also requests a clock. A resettable register in the model implies both ports.
+- Model every output or leave all outputs undriven. A constant-zero driver counts as a model.
+  Partial models raise an error. Verify the model against the custom RTL in your own tests.
+- Simulation expands the Python model once per occurrence. Only simulation substitutes zeros
+  for a blackbox. Timing analysis reports `None` for depths that depend on a blackbox.
+  MLIR and AIGER need a model. The [Lean backend](README_lean_export.md) rejects custom RTL, including modeled blocks.
+- Model-only children do not appear in the custom module's emitted RTL.
 
 ## Real-world examples: the primitives library
 
@@ -241,11 +185,6 @@ models and Yosys-friendly `custom_verilog()` outputs:
   synchronous FIFO (push/pop/full/empty/count, registered head). Inlines
   its storage and pointer/count logic in a single `custom_verilog()`
   block.
-
-Both are good templates for new custom-Verilog Components: they exercise
-sequential state in `elaborate()` (Registers + mux trees), composite-type
-support, and per-instance internal-name uniquification so multiple
-instances inside the same parent don't collide on inlined names.
 
 ## See also
 

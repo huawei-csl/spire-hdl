@@ -37,7 +37,7 @@ def wrap_in_module(
     -------
     SpireIR
     """
-    m: SpireIR = SpireIR(name, with_clock=False, with_reset=False)
+    m: SpireIR = SpireIR(name)
     inputs: Dict[str, Signal] = {}
     for pname, typ in input_specs.items():
         inputs[pname] = m.input(typ, pname)

@@ -194,7 +194,7 @@ def build_prefix_adder_from_matrix(
         _, best_k, _, _ = analyze_prefix_matrix(n, nodes)
 
     # Build combinational adder module and declare ports.
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(n), "a")
     b = m.input(UInt(n), "b")
     cin: Expr = m.input(UInt(1), "cin") if with_cin else Const(False, Bool())

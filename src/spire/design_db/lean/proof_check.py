@@ -198,7 +198,7 @@ def check_proof(*, solution: Path, solution_module: str, theorem: str, statement
     circuit module); the challenge module itself is written here. Returns `{"axioms": {theorem: [...]}, "log"}`;
     raises CheckError.
     """
-    from spire.design_db.lean.bridge import write_lean_project
+    from spire.backends.lean import write_lean_project
     solution, workdir = Path(solution).resolve(), Path(workdir).resolve()
     challenge = workdir / "challenge"
     challenge_module = CHALLENGE_PREFIX + solution_module

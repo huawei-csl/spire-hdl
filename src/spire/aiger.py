@@ -6,7 +6,7 @@ from typing import Dict, List, Tuple, Optional, Any
 
 from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import AbstractAdapter, conv_aag_into_graph
-from spire.expr import Concat, Resize, Signal, Ternary, Bool, Const, Op1, Op2, WIRE_LIKE_KINDS, Slice
+from spire.expr import Concat, Resize, Signal, Ternary, Bool, Const, Op1, Op2, Slice
 from spire.visitor import ExprVisitor
 
 # ---- AIGER literals helpers -------------------------------------------------
@@ -553,7 +553,7 @@ class AigerExporter:
     """
 
     def __init__(self, ir: Any):
-        self.m = ir
+        self.m = ir.for_backend()
         self.aig = _AIG()
 
         # id-based maps so we never invoke __eq__
@@ -609,11 +609,7 @@ class AigerExporter:
                 self._reg_list.append(s)
 
         # 3) compute next-state for latches
-        rst_lit = None
-        if getattr(self.m, "with_reset", False):
-            # 'rst' is a Bool input in SpireIR constructor if with_reset=True
-            rst_bits = self._bits_of_signal(self.m.rst)
-            rst_lit = rst_bits[0]
+        rst_lit = self._bits_of_signal(self.m.rst)[0] if self.m.rst is not None else None
 
         for s in self._reg_list:
             if s._driver is None:
@@ -641,9 +637,9 @@ class AigerExporter:
         for p in self.m._ports:
             if p.kind != "output":
                 continue
-            if p._driver is None and not p._no_emit_drive:
+            if p._driver is None:
                 raise ValueError(f"Signal '{p.name}' (output) has no driver.")  # same error as the simulator
-            drv_bits = self._eval_expr_bits(p._driver) if p._driver is not None else [lit_const0()] * p.typ.width
+            drv_bits = self._eval_expr_bits(p._driver)
             drv_bits = self._fit_bits(drv_bits, p.typ.width, signed=getattr(p.typ, "signed", False))
 
             # AIGER supports only single-bit outputs, so multi-bit ports are always flattened.
@@ -659,13 +655,10 @@ class AigerExporter:
         key = id(s)
         if key in self._sig_bits:
             return self._sig_bits[key]
-        # Top inputs & regs are pre-allocated (and thus cached above); wires/outputs are computed
-        # from drivers. A signal with kind=="input" that reaches here is *not* a top port (those hit
-        # the cache) — it's a sub-component input spliced in by composition, so it follows its driver
-        # like a wire (membership, not raw kind, decides what's a primary input).
-        if s.kind in WIRE_LIKE_KINDS:
+        # Inputs and registers are already cached.
+        if s.kind in ("wire", "output"):
             # protect against comb loops
-            if s._driver is None and not s._no_emit_drive:
+            if s._driver is None:
                 raise ValueError(f"Signal '{s.name}' ({s.kind}) has no driver.")  # same error as the simulator
             visiting = self._expr_eval._visiting
             vk = ("sig", key)
@@ -673,7 +666,7 @@ class AigerExporter:
                 raise RuntimeError(f"Combinational loop involving '{s.name}'.")
             visiting.add(vk)
             try:
-                bits = self._expr_eval.visit(s._driver) if s._driver is not None else [lit_const0()]
+                bits = self._expr_eval.visit(s._driver)
                 bits = self._fit_bits(bits, s.typ.width, signed=getattr(s.typ, "signed", False))
             finally:
                 visiting.remove(vk)
@@ -796,11 +789,9 @@ class SpireAdapter(AbstractAdapter):
     def AND(self, a, b):
         return a & b
 
-    def latch(self, name=None):
-        """AIGER latch → 1-bit init-less register: the simulator starts it at 0 and a
-        with_reset re-emission resets it to 0."""
-        reg_name = self._latch_reg_name(name)
-        return self.m.reg(self._bit_type(), reg_name)
+    def latch(self, name=None, *, uninitialized=False):
+        """Preserve unspecified AIGER startup as a register without reset."""
+        return self.m.reg(self._bit_type(), self._latch_reg_name(name), reset=not uninitialized)
 
     def latch_next(self, latch_node, next_node):
         latch_node <<= next_node
@@ -830,9 +821,7 @@ class AigerImporter:
     def get_spire_ir(self, name: str | None = None) -> SpireIR:
         if name is None:
             name = "ImportedModule"
-        m = conv_aag_into_graph(self.lines,
-                                SpireIR(name, with_clock=False, with_reset=False),
-                                adapter=SpireAdapter)
+        m = conv_aag_into_graph(self.lines, SpireIR(name), adapter=SpireAdapter)
         #   # sanitized names: for all m._ports replace [ and ] with _ in their names
         for p in m._ports:
             p.name = p.name.replace("[", "_").replace("]", "_")
@@ -841,7 +830,7 @@ class AigerImporter:
 
 def main_small_tst():
 
-    m = SpireIR("LogicDemo", with_clock=False, with_reset=False)
+    m = SpireIR("LogicDemo")
     x0 = m.input(Bool(), "x0")
     x1 = m.input(Bool(), "x1")
     x2 = m.input(Bool(), "x2")

@@ -17,7 +17,8 @@ from spire.design_db import (DesignDB, ProofFailed, ProofRejected, SpecRejected,
                              check_design, freeze_lean_verification, insert_design, register_slot, seed_original)
 from spire.design_db.cli import main as cli
 from spire.design_db.store import DesignDBError
-from spire.design_db.lean.bridge import collect_signed_arith_shapes, design_modules
+from spire.backends.lean import collect_signed_arith_shapes
+from spire.design_db.lean.bridge import design_modules
 
 pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent

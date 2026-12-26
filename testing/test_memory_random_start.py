@@ -30,7 +30,7 @@ class Peek(Component):
 
 
 def peek(**kw):
-    return Peek(**kw).to_ir("peek", with_clock=True, with_reset=True).to_verilog()
+    return Peek(**kw).to_ir("peek").to_verilog()
 
 
 def test_random_start_of_the_array_and_the_read_register():
@@ -45,13 +45,13 @@ def test_an_initialized_memory_keeps_its_init():
 
 
 TB = """module tb;
-  logic clk = 0, rst = 1;
+  logic clk = 0;
   logic [1:0] a = 2;
   wire [39:0] y;
-  peek dut (.clk(clk), .rst(rst), .a(a), .y(y));
+  peek dut (.clk(clk), .a(a), .y(y));
   always #5 clk = ~clk;
   initial begin
-    @(negedge clk); rst = 0; @(negedge clk);
+    repeat (2) @(negedge clk);
     $display("TB_CYCLES total=1");
     $display("TB_SUMMARY total=1 errors=%0d", y == 40'd0 ? 1 : 0);
     if (y != 40'd0) $display("PASS"); else $display("FAIL");

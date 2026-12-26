@@ -18,7 +18,6 @@ _ARITH = {"+": "add", "-": "sub", "*": "mul"}
 _BITWISE = {"&": "and", "|": "or", "^": "xor", "nand": "and"}
 _SHIFT = {"<<": "shl", ">>": "shru"}   # `>>` is logical for signed operands too (README_semantics.md §4)
 _COMPARE = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
-_BLACKBOX = "belongs to a blackbox component: custom_verilog() has no MLIR form, and there is no elaborate() model"
 
 
 def _literal(value: int, width: int) -> str:
@@ -37,23 +36,16 @@ class _MlirEmitter(ExprVisitor[str]):
         self._next = 0
         self._constants: Dict[Tuple[int, int], str] = {}
         self._clock: Optional[str] = None
-        self._port_ids = {id(p) for p in ir._ports}
         self._firmem: Dict[int, str] = {}   # id(memory) -> type, for the memories emitted as seq.firmem
 
     # ------------------------------------------------------------- module
 
     def run(self) -> str:
         ir = self.ir
-        if getattr(ir.component, "_is_blackbox", False):   # also one without outputs, which no visit would reach
-            raise NotImplementedError(f"'{ir.name}' {_BLACKBOX}")
         for s in [*ir._ports, *ir._internals_of(("reg", "mem"))]:   # the only names that reach the output
             if not is_legal_verilog_identifier(s.name):
                 raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it")
-        clocked = ir._clocked_internals()
-        if clocked and not ir.with_clock:
-            raise ValueError(f"Registers/memories present (e.g. '{clocked[0].name}') but the module has "
-                             f"no clock input; emit with with_clock=True")
-        if clocked:
+        if ir.clk is not None:
             self._clock = self._op(f"seq.to_clock %{ir.clk.name}")
         for m in ir._internals_of(("mem",)):
             self._declare_memory(m)
@@ -124,12 +116,9 @@ class _MlirEmitter(ExprVisitor[str]):
         return self._constant(e.value, e.typ.width)
 
     def visit_signal(self, e: Signal) -> str:
-        # Inputs of embedded components keep their kind; only the design's own ports are module arguments.
-        if e.kind == "reg" or (e.kind == "input" and id(e) in self._port_ids):
+        if e.kind in ("input", "reg"):
             return f"%{e.name}"
         if e._driver is None:
-            if e._no_emit_drive:
-                raise NotImplementedError(f"'{e.name}' {_BLACKBOX}")
             raise ValueError(f"Signal '{e.name}' ({e.kind}) has no driver.")
         return self._fit(e._driver, e.typ.width)
 
@@ -186,7 +175,7 @@ class _MlirEmitter(ExprVisitor[str]):
             raise ValueError(f"Register '{r.name}' has no next-state assignment.")
         w = r.typ.width
         reset = ""
-        if self.ir.with_reset and not r._no_reset:
+        if not r._no_reset:
             init = r._init.value if r._init is not None else 0
             reset = f" reset async %{self.ir.rst.name}, {self._constant(init, w)}"
         self.lines.append(f"%{r.name} = seq.firreg {self._fit(r._driver, w)} clock {self._clock}{reset} : i{w}")
@@ -273,5 +262,4 @@ class _MlirEmitter(ExprVisitor[str]):
 
 def ir_to_mlir(ir) -> str:
     """Translate a :class:`~spire.ir.SpireIR` to MLIR text (``SpireIR.to_mlir()`` is the public entry point)."""
-    ir.collect_signals()
-    return _MlirEmitter(ir).run()
+    return _MlirEmitter(ir.for_backend()).run()

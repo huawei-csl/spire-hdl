@@ -152,7 +152,7 @@ end {proof}
 
 
 # The golden MAC with its accumulator in a register without reset: clear makes y = 0 whatever the register held, so
-# the contract holds for every start value.
+# the contract holds for every start value. A resettable valid bit keeps the slot’s reset interface.
 NO_RESET = '''from spire import Bool, Component, IORecord, Input, Output, Register, SInt
 from spire.expr import mux
 
@@ -164,13 +164,15 @@ class NoReset(Component):
         self.elaborate()
 
     def elaborate(self):
+        valid = Register(Bool(), init=0)
+        valid <<= 1
         acc = Register(SInt(24), name="acc", reset=False)
         acc <<= mux(self.io.clear, 0, mux(self.io.en, acc + self.io.a * self.io.b, acc))
-        self.io.y <<= acc
+        self.io.y <<= mux(valid, acc, 0)
 
 
 def build():
-    return NoReset().to_ir("mac", with_clock=True, with_reset=True)
+    return NoReset().to_ir("mac")
 '''
 
 

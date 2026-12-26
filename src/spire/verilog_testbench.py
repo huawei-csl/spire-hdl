@@ -76,7 +76,7 @@ class TestbenchGenSimulator(SimulatorBase):
         self.outputs = [s for s in self.m._ports if s.kind == "output"]
         self.regs = [s for s in self.m._signals if s.kind == "reg"]
         self._by_name = {s.name: s for s in self.m._signals}
-        self._half_period = clock_period / 2.0 if ir.with_clock else None
+        self._half_period = clock_period / 2.0 if ir.clk is not None else None
 
     # ------------------------------------------------------------------
     # Simulator compatible API
@@ -113,7 +113,7 @@ class TestbenchGenSimulator(SimulatorBase):
         return self
 
     def step(self, n: int = 1) -> "TestbenchGenSimulator":
-        if not self.m.with_clock:
+        if self.m.clk is None:
             raise RuntimeError("step() requires a clocked module.")
         for _ in range(n):
             self._sim.step(1)
@@ -134,7 +134,7 @@ class TestbenchGenSimulator(SimulatorBase):
         return self
 
     def reset(self, asserted: bool = True) -> "TestbenchGenSimulator":
-        if not self.m.with_reset:
+        if self.m.rst is None:
             return self
         self._sim.reset(asserted)
         value = 1 if asserted else 0
@@ -160,7 +160,7 @@ class TestbenchGenSimulator(SimulatorBase):
         return self
 
     def deassert_reset(self) -> "TestbenchGenSimulator":
-        if self.m.with_reset:
+        if self.m.rst is not None:
             self.reset(False)
         return self
 

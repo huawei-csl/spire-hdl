@@ -3,7 +3,7 @@ from spire.ir import SpireIR
 from spire.simulator import Simulator  # your simulator with peek/watch
 
 
-m = SpireIR("ExprDemo", with_clock=False, with_reset=False)
+m = SpireIR("ExprDemo")
 a = m.input(Bool(), "a")
 b = m.input(Bool(), "b")
 c = m.input(Bool(), "c")

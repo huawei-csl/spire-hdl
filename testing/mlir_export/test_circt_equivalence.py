@@ -8,7 +8,7 @@ import pytest
 from spire import Component, Input, IORecord, Output, SInt, UInt
 from spire.arithmetic.floating_point.float_mult import FpMul
 from spire.cores.output_stationary_matmul import TiledMatmul, TiledMatmulConfig
-from spire.design_db.lean.structured import Fold, IRComposite, Scan, append, cons, drop, head, tail, take, zip_with
+from spire.structured import Fold, IRComposite, Scan, append, cons, drop, head, tail, take, zip_with
 from spire.expr import Bool, Register, flat_emit, mux, reset_shared_cache
 from spire.primitives import FIFOPrimitive, MemoryPrimitive, RamPrimitive, RomPrimitive
 from testing.differential.harness import fresh_ir, gen_random_module, output_like
@@ -116,11 +116,11 @@ def _expose(make):
     return _Dut(wire, **ports).to_ir("dut")
 
 
-@pytest.mark.parametrize("with_reset", [True, False])
-def test_registers(with_reset, tmp_path):
+@pytest.mark.parametrize("resettable", [True, False])
+def test_registers(resettable, tmp_path):
     def wire(io):
-        count = Register(UInt(4), init=9)
-        level = Register(SInt(5), init=-3)
+        count = Register(UInt(4), init=9 if resettable else None, reset=resettable)
+        level = Register(SInt(5), init=-3 if resettable else None, reset=resettable)
         plain = Register(UInt(4), reset=False)
         count <<= count + 1
         level <<= mux(io.en, io.d, level)
@@ -132,7 +132,7 @@ def test_registers(with_reset, tmp_path):
     reset_shared_cache()
     dut = _Dut(wire, en=Input(Bool()), d=Input(SInt(3)), count=Output(UInt(4)), level=Output(SInt(8)),
                plain=Output(UInt(4)))
-    check_equivalent(dut.to_ir("dut", with_clock=True, with_reset=with_reset), tmp_path, steps=6)
+    check_equivalent(dut.to_ir("dut"), tmp_path, steps=6)
 
 
 INIT = [0x11, 0xA2, 0x33, 0xC4, 0x55]
@@ -208,3 +208,14 @@ def test_induction_detects_a_difference(old, new, error, tmp_path):
     ir.name = "gold"
     with pytest.raises(AssertionError, match=error):
         check_mlir_against_verilog(mutated, ir.to_verilog(), tmp_path, induction=True)
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_reused_definitions_and_inline_rtl(registered, tmp_path):
+    from testing.test_hierarchy import Acc, Pair, Tile
+
+    top = Pair((Acc if registered else Tile).define())
+    mlir = top.to_ir("gate").to_mlir()
+    for inline in (False, True):
+        rtl = top.to_verilog("gold", inline=inline)
+        check_mlir_against_verilog(mlir, rtl, tmp_path, steps=4 if registered else 1)

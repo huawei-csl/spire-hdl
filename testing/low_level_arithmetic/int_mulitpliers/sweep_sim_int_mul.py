@@ -21,12 +21,8 @@ def run_vectors_io_log(
     m: SpireIR, vectors: List[Tuple[str, Dict[str, int], Dict[str, int]]], *,
     decoder: Callable[[int], float] | None = None, exprs: List[Expr] = [],
     use_signed: bool = False,
-) -> None:
-    """
-    Generic runner:
-      vectors: list of (label, inputs{name->int}, expected{name->int})
-    Prints mismatches; raises AssertionError at the end if any failed.
-    """
+) -> list[dict[int, int]]:
+    """Check the vectors and return one snapshot keyed by expression ID per vector."""
 
     states_list = []
 
@@ -38,30 +34,16 @@ def run_vectors_io_log(
         sim.eval()
         bad = []
         for oname, exp in outs.items():
-            got_raw = sim.peek(oname) #sim.get(oname)
-            got_signed = sim.get(oname)
-            got = got_signed if use_signed else got_raw
+            got = sim.get(oname) if use_signed else sim.peek(oname)
             if got != exp:
                 if decoder and oname == "y":
                     bad.append(f"{oname}: got=0x{got:0X} ({decoder(got):.8g})  exp=0x{exp:0X} ({decoder(exp):.8g})")
                 else:
                     bad.append(f"{oname}: got=0x{got:0X}  exp=0x{exp:0X}")
-            else:
-                if decoder and oname == "y":
-                    # print(f"PASS {name}: {oname}=0x{got:0X} ({decoder(got):.8g})")
-                    pass
-                else:
-                    # print(f"PASS {name}: {oname}=0x{got:0X} ({got})")
-                    pass
         if bad:
             fails += 1
             print(f"FAIL  {name}:  " + " | ".join(bad))
-        state = sim._get_expr_snapshot(exprs)
-        # convert expr to id
-        state = [(id(e), v) for e, v in state]
-        # and convert to dict for easy comparison
-        state = dict(state)
-        states_list.append(state)
+        states_list.append({id(e): v for e, v in sim.log_expression_states(exprs)})
     if fails:
         raise AssertionError(f"{fails}/{len(vectors)} vectors failed")
 
@@ -71,7 +53,7 @@ def run_vectors_io_log(
 
 
 def build_multiplier(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"Mul{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"Mul{W}")
     a = m.input(UInt(W), "a")
     b = m.input(UInt(W), "b")
     y = m.output(UInt(2*W), "y")
@@ -92,7 +74,7 @@ def build_multiplier(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int =
     return m, spec, vecs, None
 
 def build_multiplier_from_compressor_tree(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    #m = SpireIR(f"Mul{W}", with_clock=False, with_reset=False)
+    #m = SpireIR(f"Mul{W}")
     #a = m.input(UInt(W), "a")
     #b = m.input(UInt(W), "b")
     #y = m.output(UInt(2*W), "y")
@@ -116,7 +98,7 @@ def build_multiplier_from_compressor_tree(W: int = 8, tb_sigma: Optional[float] 
 
 
 def build_signed_multiplier(W: int = 8, tb_sigma: Optional[float]= None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"SMul{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"SMul{W}")
     a = m.input(SInt(W), "a")
     b = m.input(SInt(W), "b")
     y = m.output(SInt(2*W), "y")
@@ -143,7 +125,7 @@ def build_signed_multiplier(W: int = 8, tb_sigma: Optional[float]= None, n_vecs:
 
 # input in sign magnitude, output in two's complement
 def build_signed_multiplier_sign_magnitude(W: int = 8, tb_sigma: Optional[float] = None, n_vecs: int = 64) -> Tuple[SpireIR, Dict[str, UInt], List]:
-    m = SpireIR(f"SMulSM{W}", with_clock=False, with_reset=False)
+    m = SpireIR(f"SMulSM{W}")
     a = m.input(UInt(W), "a")  # sign-magnitude
     b = m.input(UInt(W), "b")  # sign-magnitude
     y = m.output(UInt(2*W), "y") # two's complement

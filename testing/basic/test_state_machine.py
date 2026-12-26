@@ -51,7 +51,7 @@ def test_state_gray_encoding():
 
 def test_state_machine_simulation():
     """Simple 3-state FSM: IDLE -> RUN -> DONE -> IDLE, controlled by 'go' input."""
-    m = SpireIR("FSM", with_clock=True, with_reset=False)
+    m = SpireIR("FSM")
     go = m.input(Bool(), "go")
     reg = m.reg(BinaryFSM.typ, "state", init=BinaryFSM.IDLE)
     out = m.output(UInt(2), "out")

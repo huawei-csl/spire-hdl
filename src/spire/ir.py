@@ -1,15 +1,18 @@
 """Spire IR, the intermediate representation shared by Spire's backends.
 
-`SpireIR` represents one flattened design after elaboration. Its ports and
+`SpireIR` represents one module definition after elaboration. Its ports and
 signals reference the expressions that drive them. A `Component` lowers to
 this representation via `to_ir()`.
 """
 from __future__ import annotations
 
+from copy import copy
+from dataclasses import dataclass
+from graphlib import CycleError
 import hashlib
 import random
 import time
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
 
 from spire.expr import Bool, Expr, ExprLike, HDLType, Signal, UInt, cat
 from spire.memory import _MemoryArray
@@ -18,99 +21,188 @@ from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
 
 
-class SpireIR:
-    """A flat hardware design with typed ports, internal signals and their drivers."""
+if TYPE_CHECKING:
+    from spire.backends.lean import LeanExportOptions
+    from spire.structured.generate import Family
 
-    def __init__(self, name: str, with_clock: bool = True, with_reset: bool = True):
+
+@dataclass(eq=False)
+class Instance:
+    """One occurrence. Bindings are parent-local nets in formal port order per direction."""
+    name: str
+    target: SpireIR
+    inputs: list[Signal]
+    outputs: list[Signal]
+    generated: tuple[Family, int] | None = None
+
+    def bindings(self):
+        for kind, pins in (("input", self.inputs), ("output", self.outputs)):
+            yield from zip(self.target.data_ports(kind), pins, strict=True)
+
+    def validate(self):
+        for port, pin in self.bindings():
+            if port.typ != pin.typ:
+                raise ValueError(f"Type mismatch at {self.name}.{port.name}")
+            if port.kind == "input":
+                if pin._driver is None:
+                    raise ValueError(f"Unbound input {self.name}.{port.name}")
+            elif pin._source_instance is not self or pin._driver is not None:
+                raise ValueError(f"Invalid driver for instance output {self.name}.{port.name}")
+
+
+class SpireIR:
+    """A module with typed ports, local signals and reachable child instances.
+
+    Treat a definition as read-only once instantiated. All occurrences share its graph.
+    """
+
+    # Keep aliases for copied graphs and standalone occurrence views.
+    # Each entry gives an optional hierarchical name, original handle and local signal.
+    _probes: Sequence[tuple[str | None, Signal, Signal]] = ()
+
+    def _set_name(self, name: str) -> None:
         if not is_legal_verilog_identifier(name):
             raise ValueError(f"Module name {name!r} is not a legal Verilog identifier")
         self.name = name
-        self.with_clock = with_clock
-        self.with_reset = with_reset
+
+    def __init__(self, name: str):
+        self._set_name(name)
         self._signals: List[Signal] = []
         self._ports: List[Signal] = []
+        self._instances: list[Instance] = []
+        self._custom_verilog: str | None = None
         self.clk: Optional[Signal] = None
         self.rst: Optional[Signal] = None
-        self._attach_clock_reset(with_clock, with_reset)   # default clock/reset inputs
-        self.component : Optional["Component"] = None
-
-    def _attach_clock_reset(self, with_clock: Optional[bool], with_reset: Optional[bool]) -> None:
-        """Create the framework ``clk``/``rst`` inputs ahead of the data ports. ``None`` follows the collected
-        design: clock iff registers/clocked memories (or a reset was asked for), reset iff registers and a clock."""
-        if with_clock is None:
-            with_clock = bool(with_reset) or self.needs_clock()
-        if with_reset is None:
-            with_reset = with_clock and self.needs_clock()
-
-        def framework_input(name: str, pos: int) -> Signal:
-            self._check_port_name(name)
-            s = Signal(typ=Bool(), kind="input", name=name)
-            self._signals.insert(pos, s)
-            self._ports.insert(pos, s)
-            return s
-
-        if with_clock and self.clk is None:
-            self.clk = framework_input("clk", 0)
-        if with_reset and self.rst is None:
-            self.rst = framework_input("rst", 1 if self.clk is not None else 0)
-        self.with_clock = self.clk is not None
-        self.with_reset = self.rst is not None
 
     def _clocked_internals(self) -> List[Signal]:
-        """Internals needing the global clock: every register, plus memories with a write port or reset arm
-        (async ROMs are clockless). Single definition shared by the emitter guard and the auto clock/reset."""
-        return [*self._internals_of(("reg",)), *[m for m in self._internals_of(("mem",)) if m.needs_clock()]]
+        return [s for s in self._signals if s.kind == "reg" or (s.kind == "mem" and s.needs_clock())]
 
-    def needs_clock(self) -> bool:
-        """True iff the collected design holds registers or clocked memories (call after ``collect_signals``)."""
-        return bool(self._clocked_internals())
+    def _infer_ports(self, custom=None) -> None:
+        """Derive the interface bottom-up. Memory reset arms use their own data inputs."""
+        state = self._clocked_internals()
+        reset = any(s.kind == "reg" and not s._no_reset for s in state) or any(
+            i.target.rst is not None for i in self._instances)
+        clock = bool(state) or any(i.target.clk is not None for i in self._instances)
+        if custom is not None:
+            clock |= custom.requires_clock
+            reset |= custom.requires_reset
+
+        def port(pin: Optional[Signal], name: str, required: bool, index: int) -> Optional[Signal]:
+            if required == (pin is not None):
+                return pin
+            if not required:
+                self._ports = [p for p in self._ports if p is not pin]
+                self._signals = [s for s in self._signals if s is not pin]
+                # An obsolete framework input must never become an internal probe.
+                self._probes = [entry for entry in self._probes if entry[2] is not pin]
+                return None
+            self._check_port_name(name)
+            pin = Signal(typ=Bool(), kind="input", name=name)
+            self._ports.insert(index, pin)
+            self._signals.insert(index, pin)
+            return pin
+
+        self.clk = port(self.clk, "clk", clock or reset, 0)
+        self.rst = port(self.rst, "rst", reset, 1)
+
+    def data_ports(self, kind: str | None = None) -> list[Signal]:
+        return [p for p in self._ports if p is not self.clk and p is not self.rst
+                and (kind is None or p.kind == kind)]
+
+    @property
+    def is_blackbox(self) -> bool:
+        return self._custom_verilog is not None and not any(p._driver is not None for p in self._ports_of("output"))
+
+    def definitions(self, *, rtl=False):
+        """Root first, once per definition. Custom RTL hides any model-only children."""
+        done, active = set(), set()
+        def walk(ir):
+            if ir in active:
+                raise ValueError(f"Recursive definition {ir.name}")
+            if ir in done:
+                return
+            active.add(ir)
+            yield ir
+            if not rtl or ir._custom_verilog is None:
+                for inst in ir._instances:
+                    yield from walk(inst.target)
+            active.remove(ir)
+            done.add(ir)
+        yield from walk(self)
+
+    def validate_drivers(self) -> None:
+        """Check the body while output ports are still distinguishable from wires."""
+        if self.is_blackbox:
+            return
+        for port in self._ports_of("output"):
+            if port._driver is None:
+                raise ValueError(f"Output '{port.name}' has no driver in {self.name}.")
+        for reg in self._internals_of(("reg",)):
+            if reg._driver is None:
+                raise ValueError(f"Register '{reg.name}' has no next-state assignment in {self.name}.")
+
+    def flatten(self, *, blackboxes="reject") -> SpireIR:
+        """Expand native logic and custom models into independent local graphs."""
+        from spire.hierarchy import expand
+        self.collect_signals()
+        return expand(self, blackboxes=blackboxes, probes=True)
+
+    def _view(self, *, name=None, probes=()) -> SpireIR:
+        """Share logic while keeping collection, port inference and probe aliases local."""
+        view = copy(self)
+        if name is not None:
+            view._set_name(name)
+        view._ports = self._ports.copy()
+        view._signals = self._signals.copy()
+        view._instances = self._instances.copy()
+        view._probes = probes
+        return view
+
+    def for_backend(self, *, blackboxes="reject", probes=False) -> SpireIR:
+        view = self._view() if self._probes and not probes else self
+        view.collect_signals(probes=probes)
+        if view._instances or view.is_blackbox:
+            from spire.hierarchy import expand
+            return expand(view, blackboxes=blackboxes, probes=probes)
+        return view
 
     # Signal constructors
     def _check_port_name(self, name: str) -> None:
         if any(p.name == name for p in self._ports):
             raise ValueError(f"Duplicate port name {name!r}")
 
-    def input(self, typ: HDLType, name: str) -> Signal:
-        self._check_port_name(name)
-        s = Signal(typ=typ, kind="input", name=name)
-        self._signals.append(s)
-        self._ports.append(s)
-        return s
-
-    def add_input(self, signal: Signal) -> None:
-        if signal.kind != "input":
-            signal.kind = "input"
-        if id(signal) in [id(s) for s in self._signals]:
+    def _add_port(self, signal: Signal, kind: str | None = None) -> Signal:
+        kind = kind or signal.kind
+        if kind not in ("input", "output"):
+            raise ValueError(f"Signal {signal.name} has unsupported kind '{kind}'")
+        if any(signal is s for s in self._signals):
             raise ValueError("Signal already exists in module.")
         self._check_port_name(signal.name)
+        signal.kind = kind
         self._signals.append(signal)
         self._ports.append(signal)
+        return signal
+
+    def input(self, typ: HDLType, name: str) -> Signal:
+        return self._add_port(Signal(typ, "input", name))
 
     def output(self, typ: HDLType, name: str) -> Signal:
-        self._check_port_name(name)
-        s = Signal(typ=typ, kind="output", name=name)
-        self._signals.append(s)
-        self._ports.append(s)
-        return s
+        return self._add_port(Signal(typ, "output", name))
+
+    def add_input(self, signal: Signal) -> None:
+        self._add_port(signal, "input")
 
     def add_output(self, signal: Signal) -> None:
-        if signal.kind != "output":
-            signal.kind = "output"
-        if id(signal) in [id(s) for s in self._signals]:
-            raise ValueError("Signal already exists in module.")
-        self._check_port_name(signal.name)
-        self._signals.append(signal)
-        self._ports.append(signal)
+        self._add_port(signal, "output")
 
     def wire(self, typ: HDLType, name: str) -> Signal:
         s = Signal(typ=typ, kind="wire", name=name)
         self._signals.append(s)
         return s
 
-    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None) -> Signal:
+    def reg(self, typ: HDLType, name: str, init: Optional[ExprLike] = None, *, reset: bool = True) -> Signal:
         s = Signal(typ=typ, kind="reg", name=name)
-        if init is not None:
-            s.set_init(init)
+        s._set_reset(init, reset)
         self._signals.append(s)
         return s
 
@@ -126,17 +218,15 @@ class SpireIR:
         """Return whether ``s`` is one of this design's top-level IO ports.
 
         ``kind`` may be ``"input"`` or ``"output"`` to additionally require a
-        direction. Sub-component IO leaves keep their original kind, but are not
-        global IO unless they are members of ``_ports``.
+        direction. Instance pins belong to the local wiring.
         """
         if kind is not None and s.kind != kind:
             return False
         return self._is_port(s)
 
     def _internals_of(self, kinds) -> List[Signal]:
-        # Reached signals of the given `kinds` (e.g. ("reg",), WIRE_LIKE_KINDS) that are not the TOP's
-        # own ports. Sub-component IO leaves keep their declared input/output kind, but emit as internal wires.
-        return [s for s in self._signals if s.kind in kinds and not self.is_global_io(s)]
+        port_ids = {id(p) for p in self._ports}
+        return [s for s in self._signals if s.kind in kinds and id(s) not in port_ids]
 
     def get_spec(self) -> Dict[str, HDLType]:
         spec = {}
@@ -144,57 +234,95 @@ class SpireIR:
             spec[p.name] = p.typ
         return spec
 
-    def collect_signals(self) -> None:
-        """Rebuild ``_signals`` to hold every Signal reachable from any port or user-added internal (anything
-        currently in ``_signals`` that wasn't produced by the CSE share-cache). Orphan auto-shared wires drop out
-        on each call — that's how simplify/CSE rewrites prune dead `assign` lines.
-        """
-        port_ids = {id(p) for p in self._ports}
-        user_internals = [s for s in self._signals
-                          if id(s) not in port_ids
-                          and not getattr(s, "_auto_generated", False)]
-        seeds = self._ports_of("output") + user_internals
+    def collect_signals(self, *, probes=False) -> None:
+        """Collect reachable hardware and infer its clock and reset. Custom bodies keep their declared interface."""
+        self._collect_signals(probes=probes)
+        if self._custom_verilog is None:
+            self._infer_ports()
+
+    def _collect_signals(self, *, probes=False, component=None) -> None:
+        """Rebuild from output drivers while preserving the interface during lowering."""
         self._signals = list(self._ports)
-        _SignalCollector(self).run(seeds)
+        self._instances = []
+        seeds = self._ports_of("output")
+        if probes:
+            seeds.extend(s for _, _, s in self._probes)
+        collector = _SignalCollector(self)
+        for s in seeds:
+            collector.visit(s)
+        if component is not None:
+            component._check_scope(self)
+        # Inline IO needs local wire names without renaming the original ports.
+        if self._internals_of(("input", "output")) or any(p._driver is not None for p in self._ports_of("input")):
+            from spire.hierarchy import localize_ports
+            localize_ports(self)
+        collector.assign_names()
+        if not self._instances:
+            return
+        from spire.hierarchy import expand, instance_order
+        names = {s.name for s in self._signals} | {"clk", "rst"}
+        reserved = {i.name for i in self._instances if i.name}
+        for index, inst in enumerate(self._instances):
+            if not inst.name:
+                inst.name = f"u{index}"
+                while inst.name in names or inst.name in reserved:
+                    inst.name += "_"
+            if not is_legal_verilog_identifier(inst.name):
+                raise ValueError(f"Invalid instance name {inst.name!r}")
+            if inst.name in names:
+                raise ValueError(f"Duplicate instance name {inst.name!r}")
+            names.add(inst.name)
+            inst.validate()
+        try:
+            instance_order(self)
+        except CycleError:
+            # Feedback between whole calls can be legal. Check the actual signal
+            # cones, which stop at register outputs and independent data paths.
+            expand(self, blackboxes="unknown").analyze()
 
     # Verilog generation
     def to_verilog_lines(self, collect_signals=True, simplify=False, cse=True,
                           balance_mux_trees=False, balance_mux_min_n=16,
-                          selection_emission=False, selection_cfg=None) -> list[str]:
+                          selection_emission=False, selection_cfg=None, inline=False) -> list[str]:
         """Emit the module as Verilog source lines.
 
         Caveat: ``simplify=True`` is experimental — its rewrites are not yet verified to preserve node signedness,
-        and it mutates drivers in place (the module can differ from what was simulated before the call). Leave it
+        so the emitted result can differ from simulation. All rewrites operate on private copies. Leave it
         off for signed designs and for any emission whose equivalence matters.
         """
         from spire.backends.verilog import ir_to_verilog_lines
         return ir_to_verilog_lines(self, collect_signals, simplify, cse, balance_mux_trees, balance_mux_min_n,
-                                   selection_emission, selection_cfg)
+                                   selection_emission, selection_cfg, inline)
 
     def to_verilog(self, simplify=False, cse=True,
                     balance_mux_trees=False, balance_mux_min_n=16,
-                    selection_emission=False, selection_cfg=None) -> str:
+                    selection_emission=False, selection_cfg=None, inline=False) -> str:
         lines = self.to_verilog_lines(
             simplify=simplify, cse=cse,
             balance_mux_trees=balance_mux_trees,
             balance_mux_min_n=balance_mux_min_n,
             selection_emission=selection_emission,
-            selection_cfg=selection_cfg,
+            selection_cfg=selection_cfg, inline=inline,
         ) + [""]  # final newline
         return "\n".join(lines)
 
     def to_verilog_file(self, filepath: str, simplify=False, cse=True,
                          balance_mux_trees=False, balance_mux_min_n=16,
-                         selection_emission=False, selection_cfg=None) -> None:
+                         selection_emission=False, selection_cfg=None, inline=False) -> None:
         verilog_str = self.to_verilog(
             simplify=simplify, cse=cse,
             balance_mux_trees=balance_mux_trees,
             balance_mux_min_n=balance_mux_min_n,
             selection_emission=selection_emission,
-            selection_cfg=selection_cfg,
+            selection_cfg=selection_cfg, inline=inline,
         )
         with open(filepath, "w") as f:
             f.write(verilog_str)
+
+    def to_lean(self, *, options: LeanExportOptions | None = None) -> str:
+        """Emit a Lean circuit module. Use spire.backends.lean.export_project for a complete project."""
+        from spire.backends.lean import ir_to_lean
+        return ir_to_lean(self, options=options)
 
     def to_mlir(self) -> str:
         """Emit the design as MLIR text in CIRCT's hw/comb/seq dialects (see docs/README_mlir_export.md)."""
@@ -218,7 +346,7 @@ class SpireIR:
           - Subcomponent ports behave like internal wires and inherit the depth of their drivers.
           - Const: depth=0
         """
-        return _Analyzer(include_wiring, include_consts, include_reg_cones).run(self)
+        return _Analyzer(include_wiring, include_consts, include_reg_cones).run(self.for_backend(blackboxes="unknown"))
 
     def all_exprs(self) -> List[Expr]:
         """Depth-first traversal of every expression in the module."""
@@ -271,50 +399,36 @@ class _SignalCollector(ExprVisitor[None]):
         super().__init__()
         self.m = ir
         self.port_ids = {id(p) for p in ir._ports}
-        self.in_list = set(self.port_ids)
-        self._seen_custom: set[int] = set()
+        self._seen_instances: set[Instance] = set()
         self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
         self._auto_ix = 0  # per-design counter for the auto-wire naming scheme
         # Next-free-suffix memo per base name: keeps _uniquify's collision probing O(1) amortized
         # (the 1..k rescan was O(k^2) per base and dominated emission on large structural designs).
         self._suffix_next: Dict[str, int] = {}
 
-    def run(self, seeds: List["Signal"]) -> None:
-        for s in seeds:
-            self.visit(s)
-
-    def visit_signal(self, s: Signal) -> None:
-        sid = id(s)
-        # A custom block can reference every port, even if the parent uses only one model output.
-        owner = getattr(s, "_owning_component", None)
-        peers = ()
-        if owner is not None and id(owner) not in self._seen_custom and hasattr(owner, "custom_verilog"):
-            self._seen_custom.add(id(owner))
-            peers = owner.get_ios().signals()
-        if sid not in self.port_ids:
-            if getattr(s, "_auto_generated", False) and getattr(s, "_anonymous_name", False):
-                # Canonical per-design numbering in traversal order: emission output is a pure function of
-                # the graph, independent of how many builds preceded it in this process. Suggested names keep
-                # their base; _uniquify suffixes any collision per design as usual.
+    def assign_names(self) -> None:
+        for s in self.m._signals[len(self.m._ports):]:
+            if getattr(s, "_anonymous_name", False):
                 s.name = f"sig_{self._auto_ix}"
                 self._auto_ix += 1
             self._uniquify(s)
-            if sid not in self.in_list:
-                self.m._signals.append(s)
-                self.in_list.add(sid)
-        # Walk children explicitly. Unlike `expr_children` (which treats regs as comb-depth-zero leaves for
-        # analyzer purposes), the collector must traverse reg drivers too — otherwise externally-created
-        # Registers/Wires chained to design outputs would be missed.
-        if isinstance(s, _MemoryArray):
-            for p in s._iter_ports():
-                self.visit(p)
-        else:
-            parent = getattr(s, "_memory_parent", None)
-            if parent is not None:
-                self.visit(parent)
-            if s._driver is not None and not (sid in self.port_ids and s.kind == "input"):
-                # Never cross this design's own input ports: their drivers belong to an enclosing design.
+
+    def visit_signal(self, s: Signal) -> None:
+        sid = id(s)
+        inst = s._source_instance
+        peers = ()
+        if inst is not None and inst not in self._seen_instances:
+            self._seen_instances.add(inst)
+            self.m._instances.append(inst)
+            peers = (*inst.inputs, *inst.outputs)
+        if sid not in self.port_ids:
+            self.m._signals.append(s)
+        # Collection also follows register drivers and inline inputs before localization.
+        if s.kind == "reg" or (s.kind == "input" and sid not in self.port_ids):
+            if s._driver is not None:
                 self.visit(s._driver)
+        else:
+            self._walk(s)
         for peer in peers:
             self.visit(peer)
 
@@ -344,7 +458,7 @@ class _SignalCollector(ExprVisitor[None]):
         existing = self.name_to_sig.get(base)
         if existing is sig:
             return
-        if existing is None:
+        if existing is None and base not in ("clk", "rst"):
             self.name_to_sig[base] = sig
             return
         # Collision: suffix until free (next-index memo keeps this O(1) amortized).

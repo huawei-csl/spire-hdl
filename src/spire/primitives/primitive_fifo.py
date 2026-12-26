@@ -1,8 +1,8 @@
 """``FIFOPrimitive`` — standard synchronous FIFO built as a ``Component``.
 
-Synthesisable Verilog comes from ``custom_verilog()``; Python simulation runs
-``elaborate()``'s register-file reference model. Composite element types are
-supported via user-side pack / unpack at the port boundary.
+``custom_verilog()`` emits synthesisable Verilog. Python simulation uses the
+model built by ``elaborate()``. Users can pack and unpack composite element
+types at the port boundary.
 
 Semantics (one-cycle read latency, *not* first-word-fallthrough):
   * Push when ``push & ~full``: ``din`` is written to ``mem[wr_ptr]`` and ``wr_ptr`` advances.
@@ -28,10 +28,10 @@ from __future__ import annotations
 from typing import Optional
 
 from spire.construction import Input, Output, Register, Wire
-from spire.expr import Bool, Signal, UInt, mux
+from spire.expr import Bool, Expr, Signal, UInt, mux
 from spire.component import CustomVerilogComponent
 from spire.io_record import IORecord
-from spire.primitives.primitive_memory import _elem_bit_width, _next_uid
+from spire.primitives.primitive_memory import _elem_bit_width
 
 
 class FifoIO(IORecord):
@@ -67,6 +67,8 @@ class FIFOPrimitive(CustomVerilogComponent):
       | ``count``   | out | ``log2(depth)+1``            |
     """
 
+    requires_reset = True
+    _register_bank = False
     io: FifoIO
 
     def __init__(
@@ -86,8 +88,7 @@ class FIFOPrimitive(CustomVerilogComponent):
         self._elem_w = _elem_bit_width(elem_type)
         self._addr_w = (depth - 1).bit_length()    # log2(depth) for power-of-2 depth
         self._count_w = self._addr_w + 1           # count goes 0..depth inclusive
-        self._uid = _next_uid()
-        self._instance_name = name or f"fifo_{self._uid}"
+        self._instance_name = name or "fifo"
 
         self.io = FifoIO(
             push  = Input(Bool()),
@@ -100,54 +101,31 @@ class FIFOPrimitive(CustomVerilogComponent):
         )
         self.elaborate()
 
-    @property
-    def name(self) -> str:
-        return f"FIFOPrimitive_{self._uid}"
-
     # --------------------------------------------------------- sim model
 
     def elaborate(self) -> None:
-        """Python sim model: O(1) ``_MemoryArray`` data array + pointer/count/flag logic.
-
-        Combinational intermediates are wrapped in tagged ``Wire``s so the
-        ``_apply_custom_verilog_tags`` walker marks them no-emit (otherwise CSE
-        might lift a duplicate sub-expression into an auto-generated wire that the
-        emitter does *not* skip, leaking into the Verilog output). The store reads
-        ``mem[rd_ptr]`` combinationally (pre-edge) and writes ``mem[wr_ptr]`` at the
-        edge — matching the via_reg model and the verilog NBA semantics.
-        """
-        from spire.memory import _MemoryArray
-
-        u = self._uid
+        """Both storage models read before the clock edge and write at the edge."""
         elem_w = self._elem_w
         addr_w = self._addr_w
         count_w = self._count_w
         depth = self._depth
 
-        store = _MemoryArray(UInt(elem_w), depth, name=f"{self._instance_name}__store")
-        wr_ptr   = Register(UInt(addr_w),  init=0, name=f"wrptr_{u}")
-        rd_ptr   = Register(UInt(addr_w),  init=0, name=f"rdptr_{u}")
-        count_r  = Register(UInt(count_w), init=0, name=f"cnt_{u}")
-        dout_r   = Register(UInt(elem_w),  init=0, name=f"dout_r_{u}")
+        wr_ptr   = Register(UInt(addr_w),  init=0, name="wrptr")
+        rd_ptr   = Register(UInt(addr_w),  init=0, name="rdptr")
+        count_r  = Register(UInt(count_w), init=0, name="cnt")
+        dout_r   = Register(UInt(elem_w),  init=0, name="dout_r")
 
-        # Combinational intermediates wrapped in Wires so the tag walker reaches them.
-        empty_w = Wire(Bool(), name=f"empty_w_{u}")
-        full_w  = Wire(Bool(), name=f"full_w_{u}")
-        do_push = Wire(Bool(), name=f"do_push_{u}")
-        do_pop  = Wire(Bool(), name=f"do_pop_{u}")
+        empty_w = Wire(Bool(), name="empty_w")
+        full_w  = Wire(Bool(), name="full_w")
+        do_push = Wire(Bool(), name="do_push")
+        do_pop  = Wire(Bool(), name="do_pop")
 
         empty_w <<= count_r == 0
         full_w  <<= count_r == depth
         do_push <<= self.io.push & ~full_w
         do_pop  <<= self.io.pop  & ~empty_w
 
-        # Storage: write at wr_ptr (gated by do_push), async read at rd_ptr.
-        wport = store.write_port()
-        wport.addr   <<= wr_ptr
-        wport.data   <<= self.io.din
-        wport.enable <<= do_push
-        rport = store.read_port()
-        rport.addr <<= rd_ptr
+        data = self._storage(wr_ptr, rd_ptr, do_push)
 
         # Pointers
         wr_ptr <<= mux(do_push, wr_ptr + 1, wr_ptr)
@@ -160,19 +138,29 @@ class FIFOPrimitive(CustomVerilogComponent):
                         mux(pop_only, count_r - 1, count_r))
 
         # Read: capture mem[rd_ptr] (pre-edge) into dout_r when do_pop fires.
-        dout_r <<= mux(do_pop, rport.data, dout_r)
+        dout_r <<= mux(do_pop, data, dout_r)
 
         # Outputs
         self.io.dout  <<= dout_r
         self.io.full  <<= full_w
         self.io.empty <<= empty_w
         self.io.count <<= count_r
-        self._store = store
+
+    def _storage(self, wr_ptr: Signal, rd_ptr: Signal, do_push: Signal) -> Expr:
+        from spire.memory import _MemoryArray
+
+        self._store = _MemoryArray(UInt(self._elem_w), self._depth, name=f"{self._instance_name}__store")
+        wport = self._store.write_port()
+        wport.addr <<= wr_ptr
+        wport.data <<= self.io.din
+        wport.enable <<= do_push
+        rport = self._store.read_port()
+        rport.addr <<= rd_ptr
+        return rport.data
 
     # ------------------------------------------------- synthesis verilog
 
     def custom_verilog(self) -> str:
-        u = self._uid
         W = self._elem_w
         D = self._depth
         AW = self._addr_w
@@ -198,7 +186,7 @@ class FIFOPrimitive(CustomVerilogComponent):
         dpo    = f"{n}__do_pop"
 
         L: list[str] = []
-        L.append(f"  // --- FIFOPrimitive (uid={u}, depth={D}, width={W}) ---")
+        L.append(f"  // --- {type(self).__name__} (depth={D}, width={W}) ---")
         L.append(f"  reg [{W-1}:0] {mem}[0:{D-1}];")
         L.append(f"  reg [{AW-1}:0] {wr_ptr};")
         L.append(f"  reg [{AW-1}:0] {rd_ptr};")
@@ -208,15 +196,11 @@ class FIFOPrimitive(CustomVerilogComponent):
         L.append(f"  wire {fl_w} = ({cnt} == {D});")
         L.append(f"  wire {dpu} = {push} & ~{fl_w};")
         L.append(f"  wire {dpo} = {pop}  & ~{ep_w};")
-        # Storage write lives in its OWN clock-only always block (no `posedge rst` in the
-        # sensitivity list). yosys can only infer a memory for `mem` when its write port is
-        # single-clock; with the write inside the async-reset block below it would flatten to
-        # D discrete flip-flops. The async read `mem[rd_ptr]` (captured into dout_r) then
-        # becomes the inferred memory's read port. Both blocks are posedge-clk NBA, so the
-        # write/read ordering (readFirst) is unchanged.
-        L.append(f"  always @(posedge clk) begin")
-        L.append(f"    if ({dpu}) {mem}[{wr_ptr}] <= {din};")
-        L.append(f"  end")
+        # A separate clock-only write enables memory inference.
+        if not self._register_bank:
+            L.append(f"  always @(posedge clk) begin")
+            L.append(f"    if ({dpu}) {mem}[{wr_ptr}] <= {din};")
+            L.append("  end")
         # Control state (pointers / count / registered output) keeps the async reset.
         L.append(f"  always @(posedge clk or posedge rst) begin")
         L.append(f"    if (rst) begin")
@@ -225,7 +209,13 @@ class FIFOPrimitive(CustomVerilogComponent):
         L.append(f"      {cnt}    <= 0;")
         L.append(f"      {dout_r} <= 0;")
         L.append(f"    end else begin")
-        L.append(f"      if ({dpu}) {wr_ptr} <= {wr_ptr} + 1;")
+        if self._register_bank:
+            L.append(f"      if ({dpu}) begin")
+            L.append(f"        {mem}[{wr_ptr}] <= {din};")
+            L.append(f"        {wr_ptr} <= {wr_ptr} + 1;")
+            L.append("      end")
+        else:
+            L.append(f"      if ({dpu}) {wr_ptr} <= {wr_ptr} + 1;")
         L.append(f"      if ({dpo}) begin")
         L.append(f"        {dout_r} <= {mem}[{rd_ptr}];")
         L.append(f"        {rd_ptr} <= {rd_ptr} + 1;")

@@ -8,9 +8,9 @@ import pytest
 from spire.expr import UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
-from spire.design_db.lean.bridge import LeanExportOptions, ir_to_lean, ir_ports
-from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
-from spire.design_db.lean.structured.symbolic import StepError
+from spire.backends.lean import LeanExportOptions, ir_ports, ir_to_lean
+from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
+from spire.structured.symbolic import StepError
 
 
 def compress(r):
@@ -23,7 +23,7 @@ def compress(r):
 
 def mul3(step, sched=(2, 3)):
     """A 3×3 compressor-tree multiplier whose fold applies `step` along `sched`."""
-    ir = SpireIR("mul3", with_clock=False, with_reset=False)
+    ir = SpireIR("mul3")
     a, b = ir.input(UInt(3), "a"), ir.input(UInt(3), "b")
     cols = [[a[i] & b[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
     heap = Fold(step, IRComposite(cols), list(sched))
@@ -44,6 +44,42 @@ def test_hardware_from_the_traced_term_multiplies():
         for b in range(8):
             sim.set("a", a); sim.set("b", b); sim.eval()
             assert sim.get("p") == a * b
+
+
+def flip_positions(position):
+    """Invert three selected bits of a six-bit input."""
+    ir = SpireIR("flip_positions")
+    x = ir.input(UInt(6), "x")
+    y = ir.output(UInt(6), "y")
+
+    def step(bits, k):
+        return apply_at(bits, position(k), lambda r: cons(~head(r), tail(r)))
+
+    y <<= Fold(step, IRComposite([x[i] for i in range(6)]), [0, 1, 2])
+    return ir
+
+
+@pytest.mark.parametrize("position, mask", [
+    (lambda k: k * 2, 0b010101),
+    (lambda k: 2 * k + 1, 0b101010),
+    (lambda k: k * k, 0b010011),
+])
+def test_position_products_round_trip(position, mask):
+    from spire.design_db.lean.ir_json import decode, encode
+
+    ir = flip_positions(position)
+    restored, _ = decode(encode(ir, {}))
+    assert " * " in translate(restored)
+    assert "*" not in restored.to_verilog()
+    sim = Simulator(restored)
+    for x in range(64):
+        assert sim.set("x", x).eval().get("y") == x ^ mask
+
+
+@pytest.mark.parametrize("stride", [-1, True, [1]])
+def test_position_product_requires_natural_numbers(stride):
+    with pytest.raises(StepError, match="natural numbers"):
+        flip_positions(lambda k: k * stride)
 
 
 @pytest.mark.parametrize("step", [
@@ -71,3 +107,14 @@ def test_state_changed_after_construction_does_not_split_hardware_and_model():
 def test_schedule_past_the_data_is_an_error():
     with pytest.raises(StepError, match="head of an empty list"):
         mul3(lambda H, k: apply_at(H, k, compress), sched=(2, 3, 3))
+
+
+def test_legacy_structured_imports_share_the_same_nodes():
+    from spire.design_db.lean import structured as legacy
+    from spire.design_db.lean.structured.ir import Fold as LegacyFold
+    from spire.design_db.lean.structured.symbolic import Term as LegacyTerm
+    from spire.structured.symbolic import Term
+
+    assert legacy.Fold is LegacyFold is Fold
+    assert legacy.IRComposite is IRComposite and LegacyTerm is Term
+    assert "stepAt" in legacy.trace_step(lambda h, k: h)

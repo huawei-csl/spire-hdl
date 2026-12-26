@@ -7,7 +7,7 @@ from spire.ir import SpireIR
 
 
 def test_duplicate_port_name_rejected():
-    m = SpireIR("dup", with_clock=False, with_reset=False)
+    m = SpireIR("dup")
     m.input(UInt(4), "a")
     with pytest.raises(ValueError, match="Duplicate port name"):
         m.input(UInt(4), "a")
@@ -15,10 +15,16 @@ def test_duplicate_port_name_rejected():
         m.output(UInt(4), "a")
 
 
-def test_port_name_collision_with_implicit_clock_rejected():
-    m = SpireIR("dup_clk")  # implicit clk/rst
+@pytest.mark.parametrize("name", ["clk", "rst"])
+def test_port_name_collision_with_inferred_port_rejected(name):
+    m = SpireIR("dup_clk")
+    d = m.input(UInt(1), name)
+    q = m.output(UInt(1), "q")
+    r = m.reg(UInt(1), "r")
+    r <<= d
+    q <<= r
     with pytest.raises(ValueError, match="Duplicate port name"):
-        m.input(UInt(1), "clk")
+        m.collect_signals()
 
 
 class _Demo(Component):
@@ -40,8 +46,6 @@ def test_same_process_reemission_is_byte_identical():
     assert t1 == t2
 
 
-@pytest.mark.xfail(strict=True, reason="known: parent emission renames shared child ports in place "
-                                       "(pure-emission plan item; fix = per-design naming overlay)")
 def test_child_ports_survive_parent_emission():
     """Emission must be side-effect-free on construction state: emitting a parent whose ports
     collide with an embedded child's must not rename the child's ports for later emissions."""
@@ -63,7 +67,6 @@ def test_child_ports_survive_parent_emission():
             self.child.io.a <<= self.io.a
             self.io.y <<= self.child.io.y
 
-    reset_shared_cache()
     p = Parent()
     before = p.child.to_verilog("child_v")
     p.to_verilog("parent_v")

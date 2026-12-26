@@ -50,7 +50,7 @@ def abc_only_mac(a, b, c):
 
 def _build_module(fn, name: str) -> SpireIR:
     reset_shared_cache()
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     c = m.input(UInt(16), "c")

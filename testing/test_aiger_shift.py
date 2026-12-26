@@ -227,7 +227,7 @@ def test_shift_module_end_to_end():
     ``reg [31:0] shl; shl <= src << tgt;`` -- in Spire the source must be
     widened explicitly first via ``cat`` before the variable shift."""
     reset_shared_cache()
-    m = SpireIR("ShiftAlu", with_clock=False, with_reset=False)
+    m = SpireIR("ShiftAlu")
     src = m.input(UInt(16), "src")
     tgt = m.input(UInt(16), "tgt")
     shl16 = m.output(UInt(16), "shl16")   # truncating 16-bit left shift

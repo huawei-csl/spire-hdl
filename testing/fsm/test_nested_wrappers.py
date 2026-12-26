@@ -73,7 +73,7 @@ def test_nested_wrappers_minimize_then_search_synthetic():
     layout, the nested wrappers must (a) reduce to 4 classes, then (b)
     rewrite the representatives onto the preferred values.
     """
-    m = SpireIR("case10", with_clock=True, with_reset=False)
+    m = SpireIR("case10")
     x = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Case10.typ, "state_reg", init=Case10.S0)
@@ -116,7 +116,7 @@ def test_nested_wrappers_case10_real_synth():
     from spire.optimize.fsm._cost_oracle import _measure
 
     # Baseline: build without wrappers, synth, record cells.
-    m_base = SpireIR("case10_base", with_clock=True, with_reset=False)
+    m_base = SpireIR("case10_base")
     x_b = m_base.input(Bool(), "x")
     out_b = m_base.output(UInt(1), "out")
     reg_b = m_base.reg(Case10.typ, "state_reg", init=Case10.S0)
@@ -128,7 +128,7 @@ def test_nested_wrappers_case10_real_synth():
                               "S4": 4, "S5": 5, "S6": 6})
 
     # Optimised: nested wrappers around a fresh build.
-    m_opt = SpireIR("case10_opt", with_clock=True, with_reset=False)
+    m_opt = SpireIR("case10_opt")
     x_o = m_opt.input(Bool(), "x")
     out_o = m_opt.output(UInt(1), "out")
     reg_o = m_opt.reg(Case10.typ, "state_reg", init=Case10.S0)

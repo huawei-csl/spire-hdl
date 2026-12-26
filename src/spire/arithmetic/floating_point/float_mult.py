@@ -251,7 +251,7 @@ class FpMul(Component):
 
 def build_fp_mul(name: str, EW: int, FW: int) -> SpireIR:
     comp = FpMul(EW, FW)
-    return comp.to_ir(name, with_clock=False, with_reset=False)
+    return comp.to_ir(name)
 
 
 def build_f16_mul(name: str = "F16Mul") -> SpireIR:

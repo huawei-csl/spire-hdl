@@ -1,7 +1,8 @@
 # Lean-gated slots: the flow, phase by phase
 
 A [Design DB slot](README_design_db.md) can require a Lean 4 proof for admission.
-Spire translates the circuit and constructs the statement from the frozen specification.
+The [Lean backend](README_lean_export.md) translates the circuit. The Design DB constructs the
+statement from the frozen specification and checks the proof for admission.
 The agent or a human supplies the proof. Lean builds it. For new slots with submitted
 proofs, Spire defaults to [strict checking](#submitted-proofs), which compares the
 exported statement against an independent reference and replays the kernel check.
@@ -20,7 +21,7 @@ flowchart TD
     R["register_slot(golden)"]:::spire --> R1["golden.v · spec.json · golden_lean.json"]:::disk
   end
   subgraph P2["Phase 2 · freeze (+ seed)"]
-    F["spire db set-verification --lean"]:::spire --> F1["lean/: Interface · GoldenCircuit · Spec · SpireSemantics"]:::disk
+    F["spire db set-verification --lean"]:::spire --> F1["lean/: Interface · GoldenCircuit · Spec · SpireSemantics · Structured"]:::disk
     F --> S1["designs/original:{hash}/ — the golden, seeded (unless --no-seed)"]:::disk
   end
   subgraph P4["Phase 3 · spec layers (optional, repeatable)"]
@@ -83,8 +84,8 @@ spire db set-verification --slot mmac --lean [--author A] [--budget S] [--check]
 |---|---|
 | Who | Spire. No spec file, no proof, no author needed |
 | Also does | seeds the golden as `designs/original:<hash>/` (metrics + provenance, no proof: Spec is its own definition). `--no-seed` skips it; `spire db seed` does it later. Same for the CEC and sim tiers. |
-| Generates (write-once, read-only) | `lean/Interface.lean` — `Inputs`/`Outputs` from the ports · `lean/GoldenCircuit.lean` — from `golden_lean.json` · `lean/Spec.lean` — `def Spec.Correct e := ∀ i, e i = GoldenCircuit.eval i` · `lean/SpireSemantics.lean` — pinned copy · `lean/specs/` — empty · `verification.json` — `method: lean, tier: 3`, hashes of the four files, toolchain |
-| Checks | the four files compile (`lake build Spec`) |
+| Generates (write-once, read-only) | `lean/Interface.lean` — `Inputs`/`Outputs` from the ports · `lean/GoldenCircuit.lean` — from `golden_lean.json` · `lean/Spec.lean` — `def Spec.Correct e := ∀ i, e i = GoldenCircuit.eval i` · `lean/SpireSemantics.lean` and `lean/Structured.lean` — pinned copies · `lean/specs/` — empty · `verification.json` — verification method, proof policy, file hashes and toolchain |
+| Checks | the frozen modules compile (`lake build Spec Structured`) |
 | Options | `--check`: run the check, freeze nothing. `--workspace DIR`: keep the Lean project. |
 | Fails when | `golden_lean.json` is missing, or the slot already has a frozen oracle (immutable) |
 
@@ -103,7 +104,7 @@ spire db add-spec --slot mmac Dot  Dot.lean  DotProof.lean            # a second
 | Who | agent or human writes both files |
 | `Mmac.lean` | `def Mmac.Correct (eval : Inputs → Outputs) : Prop := …` — the nicer statement, e.g. `Y = C + A·B` over the integers |
 | `MmacProof.lean` | `theorem Mmac.equiv (e) : Mmac.Correct e ↔ Spec.Correct e`. May import earlier layers: `Dot.equiv := (Dot.via_Mmac e).trans (Mmac.equiv e)` |
-| Checks | name is a fresh capitalised identifier, not reserved (`Spec`, `Interface`, `GoldenCircuit`, `SpireSemantics`, `*Proof`, `D*_`) · `lake build NAMEProof` against the frozen files + existing layers + admitted designs · `NAME.equiv` has exactly the type `∀ e, NAME.Correct e ↔ Spec.Correct e` · axioms: Lean's three base axioms and `bv_decide` certificates only (judged by type, never by name; `sorry` and custom axioms rejected) |
+| Checks | name is a fresh capitalised identifier, not reserved (`Spec`, `Interface`, `GoldenCircuit`, `SpireSemantics`, `Structured`, `*Proof`, `D*_`) · `lake build NAMEProof` against the frozen files + existing layers + admitted designs · `NAME.equiv` has exactly the type `∀ e, NAME.Correct e ↔ Spec.Correct e` · axioms: Lean's three base axioms and `bv_decide` certificates only (judged by type, never by name; `sorry` and custom axioms rejected) |
 | Generates (append-only, read-only) | `lean/specs/Mmac.lean`, `lean/specs/MmacProof.lean`, `lean/specs/Mmac.json` (author, statement, axioms, imports) |
 | Fails with | `SpecRejected` (Lean log attached); `DesignDBError` for names. Nothing written |
 | Effect on existing designs | none — their proofs target `Spec.Correct`, which did not change |
@@ -121,7 +122,7 @@ spire db verify --slot mmac cand.py --workspace ws        # no --proof: exit 2 o
 |---|---|
 | Who | Spire |
 | Checks first | `cand.py` is spire-native (`build()` → Component), ports match the slot, translatable |
-| Generates in `ws/` | the four frozen files · every layer (`Mmac.lean`, `MmacProof.lean`, …) · every admitted design's `D<h>_Circuit.lean` + `D<h>_Proof.lean` · **`D<hash>_Circuit.lean`** for this candidate (`hash` = its structural hash) · `lakefile.lean`, `lean-toolchain` |
+| Generates in `ws/` | the five frozen modules · every layer (`Mmac.lean`, `MmacProof.lean`, …) · every admitted design's `D<h>_Circuit.lean` + `D<h>_Proof.lean` · **`D<hash>_Circuit.lean`** for this candidate (`hash` = its structural hash) · `lakefile.lean`, `lean-toolchain` |
 | Output | `FAIL: no proof given; workspace written to ws — write D<hash>_Proof.lean with theorem implements : Spec.Correct D<hash>_Circuit.eval (layers: Mmac, Dot)` |
 | Contract slots | also run the slot's testbench on the candidate (seconds) and report it: its numbers after the line above, or its failure first (`the design fails the slot's testbench …`), since a design that fails it cannot be admitted |
 | Does not generate | any proof |
@@ -196,7 +197,7 @@ and, per design, its axioms and `depends_on`.
 ```text
 slots/<key>/
   spec.json  golden.v  golden_lean.json  verification.json            (registration + freeze)
-  lean/SpireSemantics.lean  Interface.lean  GoldenCircuit.lean  Spec.lean   write-once, read-only
+  lean/SpireSemantics.lean  Structured.lean  Interface.lean  GoldenCircuit.lean  Spec.lean   write-once, read-only
   lean/build/…                                                             the frozen files as compiled at freeze
   lean/specs/Mmac.lean  MmacProof.lean  Mmac.json                          append-only, read-only
   lean/specs/Dot.lean   DotProof.lean   Dot.json

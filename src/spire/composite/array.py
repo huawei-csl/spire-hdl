@@ -85,6 +85,10 @@ class Array(HDLComposite[ArrayType]):
         keys = key if isinstance(key, tuple) else (key,)
         if not keys:
             return self
+        if any(not isinstance(k, (int, slice)) for k in keys):
+            from spire.structured.generate_for import active_block
+            if block := active_block():
+                return block.select(self, keys)
         index, rest = keys[0], keys[1:]
         if isinstance(index, int):
             return self._subarray(index)[rest] if rest else self._elems[index]
@@ -96,6 +100,10 @@ class Array(HDLComposite[ArrayType]):
     def __setitem__(self, key, value) -> None:
         """Replace entries in the original array, including strided and mixed slices."""
         keys = key if isinstance(key, tuple) else (key,)
+        if any(not isinstance(k, (int, slice)) for k in keys):
+            from spire.structured.generate_for import active_block
+            if block := active_block():
+                return block.writeback(self, value)
         # Validate the entire selection and snapshot overlapping sources before writing.
         updates = list(self._updates(keys or (slice(None),), value))
         for parent, index, item in updates:

@@ -371,7 +371,7 @@ def build_comb_cone(
     mf = minimize_fsm_logic(ir, state_cls, dont_cares=dont_cares)
     w = mf.state_reg.typ.width
 
-    cone = SpireIR(f"{ir.name}__cone", with_clock=False, with_reset=False)
+    cone = SpireIR(f"{ir.name}__cone")
     state_in = cone.input(UInt(w), "state")
     in_ports = [cone.input(s.typ, s.name) for s in mf.input_signals]
 

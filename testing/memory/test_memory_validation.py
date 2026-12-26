@@ -45,7 +45,7 @@ class _RomTop(Component):
 def test_negative_init_emits_masked_literals_and_sim_matches():
     reset_shared_cache()
     top = _RomTop()
-    m = top.to_ir("srom_top", with_clock=False, with_reset=False)
+    m = top.to_ir("srom_top")
     v = m.to_verilog()
     assert "8'd255" in v and "8'd128" in v and "'d-" not in v
     sim = Simulator(m)
@@ -70,7 +70,7 @@ def _oor_top(cls):
             self.io.rd <<= mem.io.read_data
 
     reset_shared_cache()
-    return Top().to_ir("oor_top", with_clock=True, with_reset=True)
+    return Top().to_ir("oor_top")
 
 
 def test_out_of_range_read_is_zero_in_both_variants():
@@ -101,8 +101,9 @@ class _DupTop(Component):
         self.elaborate()
 
     def elaborate(self):
+        memory = MemoryPrimitive.define(UInt(8), depth=2, name="dup")
         for out in (self.io.r0, self.io.r1):
-            mem = MemoryPrimitive(UInt(8), depth=2, name="dup")
+            mem = memory()
             mem.io.write_addr <<= self.io.wa
             mem.io.write_data <<= self.io.wd
             mem.io.write_enable <<= self.io.we
@@ -110,9 +111,9 @@ class _DupTop(Component):
             out <<= mem.io.read_data
 
 
-def test_duplicate_instance_names_emit_uniquified_arrays():
+def test_repeated_memory_emits_one_array_and_two_instances():
     reset_shared_cache()
-    v = _DupTop().to_verilog("dup_top", with_clock=True, with_reset=True)
+    v = _DupTop().to_verilog("dup_top")
     decls = [l for l in v.splitlines() if l.strip().startswith("reg [7:0] dup")]
-    names = {l.split()[2].split("[0:")[0] for l in decls}
-    assert len(decls) == 2 and len(names) == 2, f"array decls must be uniquified: {decls}"
+    assert len(decls) == 1
+    assert v.count("  MemoryPrimitive u") == 2

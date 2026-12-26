@@ -1,15 +1,54 @@
-# Structured IR: arrays, slices and folds that keep their shape in Lean
+# Structured IR for arrays, slices and schedules
 
-For a Lean-gated slot (`README_lean_gate.md`), Spire translates the elaborated IR into a Lean model of the
-circuit. A flat design reaches Lean as gates and word operations, one `let` per node. That is fine for small
-designs and for SAT-style proofs (`bv_decide`), but a proof that should hold "for every column" or "for every step"
-needs the design's structure. The structured IR keeps it: a few expression nodes that are ordinary concatenations to
-every hardware consumer (Verilog, simulator, AIG/CEC), and that the Lean bridge renders as lists, list projections
-and folds.
+Use [spire.structured](../src/spire/structured) to express a computation over an array or a schedule.
+Spire traces each step once. The simulator and hardware emitters use the unrolled expressions.
+The Lean model can use the same step as a list operation, so a proof can reason about every
+column or every iteration. Constructing and simulating these designs requires only Spire.
 
-Code: [`src/spire/design_db/lean/structured/`](../src/spire/design_db/lean/structured) (`ir.py` nodes,
-`combinators.py` step vocabulary, `symbolic.py` step terms, `Structured.lean` the generic Lean library). Worked
-proofs: the `design-db-structured-fold` skill in RTLScout.
+## Symbolic wiring with GenerateFor
+
+Use `GenerateFor` when each position has the same wiring rule. This line of routers sends requests
+west and replies east. The two edge inputs occupy the extra entries in the source arrays.
+
+```python
+from spire import ArrayType, Register, UInt
+from spire.composite.array import Array
+from spire.structured import GenerateFor
+
+hop = Hop.define()
+q = Register(ArrayType(UInt(4), n))
+r = Register(ArrayType(UInt(4), n))
+requests = Array([*q, self.io.origin])
+replies = Array([self.io.reply, *r])
+
+with GenerateFor(n) as c:
+    router = hop()
+    router.io.req <<= requests[c + 1]
+    router.io.resp <<= replies[c]
+    q[c] <<= router.io.west
+    r[c] <<= router.io.east
+
+self.io.west <<= q[0]
+self.io.east <<= r[n - 1]
+```
+
+The body runs once. Spire creates local logic, registers and component occurrences for every position.
+Parent signals read without a symbolic index are shared across positions. Drive parent destinations
+through indexed Spire arrays, once per leaf. Keep any handles you need outside the block in those arrays.
+See the [line and grid tests](../testing/test_generate_for.py) for complete examples.
+
+Use `with GenerateFor(rows, cols) as (r, c):` for a grid. Positions support natural-number `+`, `*`,
+`//` and `%`. Python branching on positions, nested blocks and out-of-range accesses are rejected.
+For irregular wiring, call a shared [definition](../README.md#inline-components-and-reusable-modules)
+in a Python loop, e.g. `routers = [hop() for _ in range(n)]`.
+
+Lean groups complete, independent families using finite indices, e.g. `Fin 2 → Fin 3 → Child0.State`.
+Partial families and calls that depend on other children keep the usual per-instance schedule.
+
+The Lean exporter retains index expressions such as `c + 1` for direct array connections to grouped
+child inputs. It builds the lookup table from the actual pin drivers. Other expressions and parent
+register updates use their concrete connections. Dimensions are fixed at elaboration. Verilog emits
+the same instances as the Python loop.
 
 ## The nodes
 
@@ -20,15 +59,23 @@ proofs: the `design-db-structured-fold` skill in RTLScout.
 | `Fold(step, init, over)` | one step repeated over a schedule | the steps unrolled | `fold<n> i := over.foldl (fun acc k => stepAt<n> k acc) (init<n> i)` |
 | `Scan(step, init, over)` | every intermediate accumulator, `init` first | the steps unrolled | `scan<n> i`, the same with `scanl` |
 
-All are imported from `spire.design_db.lean.structured`.
+Import the nodes from `spire.structured`. Existing imports through `spire.design_db.lean.structured`
+still refer to the same classes. For Lean source, use [`ir.to_lean()`](README_lean_export.md).
+To inspect the Lean definition for a single step, import `trace_step` from `spire.backends.lean`.
 
 **Leaves.** A leaf is a 1-bit expression (Lean `Bool`) or a word of width `k` (Lean `BitVec k`). All leaves of one
 node have the same width; mixed widths are refused, since a Lean list has one element type. A node used as a number
 (an adder operand, an output port) is packed: `pack w <flat bools>` for bits, `packW k w <flat words>` for words,
 element 0 in the low bits as in `Concat`.
 
-**Indexing.** Indices are Python integers and slices, fixed at construction. An integer out of range gives the Lean
-`default`: `[]` for a sub-list, a 0 bit, or the word `0#k`, and the hardware gets the same constant.
+**Indexing.** Indices are fixed at construction. An out-of-range integer selects an empty sub-list, a zero bit
+or the word `0#k`, depending on the element type. Structured Lean export and Design DB JSON encoding require
+nonnegative integer indices and bounds, with the slice step omitted or set to one.
+
+For reversed or strided slices such as `bits[::-1]` or `bits[::2]`, use
+`ir.to_lean(options=LeanExportOptions(flat=True))` to export the unrolled hardware. This also works when
+the original array references a pruned register or an unavailable child output. The option applies only to
+[Lean source export](README_lean_export.md). JSON encoding rejects unsupported slices.
 
 **Arrays.** `IRComposite(arr)` accepts a Spire `Array` directly (nested `Array`s become nested lists);
 `arr.to_nested_list()` gives the same nested Python lists. Other composites (`FixedPoint`, records) have no list form
@@ -38,11 +85,11 @@ and are refused.
 
 ```python
 from spire.composite.array import Array
-from spire.design_db.lean.structured import IRComposite
+from spire.structured import IRComposite
 from spire.expr import UInt
 from spire.ir import SpireIR
 
-net = SpireIR("words", with_clock=False, with_reset=False)
+net = SpireIR("words")
 a = [net.input(UInt(4), f"a{k}") for k in range(4)]
 vec = IRComposite(Array(a))                                   # List (BitVec 4)
 mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]))         # List (List (BitVec 4)): [[a0, a1], [a2, a3]]
@@ -63,11 +110,11 @@ is traced once into a symbolic term; the hardware is that term evaluated per sch
 term as `stepAt<n>`, so both come from one description.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, append, cons, drop, head, tail, take, zip_with
+from spire.structured import Fold, IRComposite, append, cons, drop, head, tail, take, zip_with
 from spire.expr import UInt
 from spire.ir import SpireIR
 
-net = SpireIR("add5", with_clock=False, with_reset=False)
+net = SpireIR("add5")
 x, y = net.input(UInt(5), "x"), net.input(UInt(5), "y")
 s = net.output(UInt(5), "s")
 
@@ -100,14 +147,14 @@ the schedule, instead of reasoning about the unrolled gates.
 | `zip_with(f, xs, ys)` | element-wise `f`, truncating to the shorter | `List.zipWith f xs ys` |
 | `^ & \| ~` | bit operations on bit leaves | `xor`, `&&`, `\|\|`, `!` |
 | `fit_width(c + a * b, UInt(w))` | Spire's operators and `fit_width` on word leaves | `BitVec.ofNat w (c.toNat + a.toNat * b.toNat)` |
-| `k + 1`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `/`, `%` |
+| `k + 1`, `k * n`, `n * k`, `k // n`, `k % n` | index arithmetic on the schedule entry | `Nat` `+`, `*`, `/`, `%` |
 
 The schedule `over` is a list of integers (`List Nat`) or a structured list of elements. A step may not branch on,
 compare or measure its inputs in Python: the placeholders refuse `if`, `==`, `<`, `len`, iteration and indexing,
 since such a decision would be taken once at tracing and fixed for every schedule entry.
 
-The index `k` of an index schedule and arithmetic on it (`k + 1`, `k // 4`) are positions: plain `Nat` numbers that
-say where `apply_at`, `take` and `drop` work, computed while the circuit is built, never hardware.
+Positions are natural numbers computed while building the circuit. For example, `apply_at(xs, 2 * k + 1, f)`
+starts at positions 1, 3 and 5 for the schedule `[0, 1, 2]`. This stride adds no hardware multiplier.
 
 ## Leaves are Spire expressions
 
@@ -139,7 +186,7 @@ never sees a modulo.
 one operand pair.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail
+from spire.structured import Fold, IRComposite, cons, head, tail
 from spire.expr import Const, UInt, fit_width
 
 def mac(acc, e):                                   # acc: [s];  e: [a_l, b_l]
@@ -165,7 +212,7 @@ use the invariant "after `l` steps the sum is `Σ_{m<l} a_m b_m`", with `foldl_o
 each step adds their outer product to the N x N accumulator.
 
 ```python
-from spire.design_db.lean.structured import Fold, IRComposite, head, tail, zip_with
+from spire.structured import Fold, IRComposite, head, tail, zip_with
 from spire.expr import Const, UInt, fit_width
 
 def outer(acc, e):                                 # e: (column l of A, row l of B)

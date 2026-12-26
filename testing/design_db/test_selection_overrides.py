@@ -96,7 +96,7 @@ def test_override_reaches_the_decorator_splice(db):
         return (a + b)[0:8]
 
     def build(tag):
-        m = SpireIR(f"T_{tag}", with_clock=False, with_reset=False)
+        m = SpireIR(f"T_{tag}")
         a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
         y = m.output(UInt(8), "y")
         y <<= add8(a, b)
@@ -138,7 +138,7 @@ def test_selection_log_records_each_splice(db, tmp_path, monkeypatch):
         return (a + b)[0:8]
 
     def build(tag):
-        m = SpireIR(f"L_{tag}", with_clock=False, with_reset=False)
+        m = SpireIR(f"L_{tag}")
         a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
         y = m.output(UInt(8), "y")
         y <<= add8(a, b)

@@ -176,8 +176,7 @@ def test_selection_modes_multiply_correctly(ppa_cls, default_mode, alt_mode):
             ppa_cls=lambda cfg, _m=mode, _c=ppa_cls: _c(cfg, selection_mode=_m),
             selection_mode=mode,
         )
-        sim = Simulator(mul.to_ir(f"ppa_{ppa_cls.__name__}_{mode}", with_clock=False,
-                                      with_reset=False))
+        sim = Simulator(mul.to_ir(f"ppa_{ppa_cls.__name__}_{mode}"))
         for a in range(16):
             for b in range(16):
                 sim.set("a", a).set("b", b)
