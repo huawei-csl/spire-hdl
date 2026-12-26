@@ -23,8 +23,14 @@ node have the same width; mixed widths are refused, since a Lean list has one el
 (an adder operand, an output port) is packed: `pack w <flat bools>` for bits, `packW k w <flat words>` for words,
 element 0 in the low bits as in `Concat`.
 
-**Indexing.** Indices are Python integers and slices, fixed at construction. An integer out of range gives the Lean
-`default`: `[]` for a sub-list, a 0 bit, or the word `0#k`, and the hardware gets the same constant.
+**Indexing.** Indices are fixed at construction. An out-of-range integer selects an empty sub-list, a zero bit
+or the word `0#k`, depending on the element type. Structured Lean export and Design DB JSON encoding require
+nonnegative integer indices and bounds, with the slice step omitted or set to one.
+
+For reversed or strided slices such as `bits[::-1]` or `bits[::2]`, use
+`ir.to_lean(options=LeanExportOptions(flat=True))` to export the unrolled hardware. This also works when
+the original array references a pruned register or an unavailable child output. The option applies only to
+[Lean source export](README_lean_export.md). JSON encoding rejects unsupported slices.
 
 **Arrays.** `IRComposite(arr)` accepts a Spire `Array` directly (nested `Array`s become nested lists);
 `arr.to_nested_list()` gives the same nested Python lists. Other composites (`FixedPoint`, records) have no list form

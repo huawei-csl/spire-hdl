@@ -150,7 +150,7 @@ class NDSlice(IRComposite):
 def _select(x, spec, d: int, k: int = 1):
     """Select nested elements, using an empty list or a zero leaf outside the array."""
     if isinstance(x, IRComposite):
-        x = list(x)
+        x = x.parts[0] if d == 0 else list(x)
     if not spec:
         return x
     s, rest = spec[0], spec[1:]

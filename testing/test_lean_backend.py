@@ -43,6 +43,27 @@ def test_source_options_and_legacy_api():
     assert "namespace Circuit" in ir.to_lean()
 
 
+@pytest.mark.parametrize("source", ["register", "instance output"])
+def test_structured_slice_reports_unavailable_source(source):
+    ir = SpireIR("Select")
+    x = ir.input(UInt(4), "x")
+    y = ir.output(UInt(4), "y")
+    if source == "register":
+        unused = ir.reg(UInt(4), "saved", reset=False)
+        unused <<= x
+    else:
+        child = SpireIR("Child")
+        out = child.output(UInt(4), "saved")
+        out <<= child.input(UInt(4), "data")
+        stage = Component.from_ir(child)
+        stage.io.data <<= x
+        unused = stage.io.saved
+    y <<= IRComposite([x, unused])[0]
+    with pytest.raises(ValueError, match=rf"{source} 'saved'.*flat=True"):
+        ir.to_lean()
+    assert "def eval" in ir.to_lean(options=LeanExportOptions(flat=True))
+
+
 @pytest.mark.lean
 def test_parent_fold_feeds_earlier_child_fold(tmp_path):
     child = SpireIR("Child")

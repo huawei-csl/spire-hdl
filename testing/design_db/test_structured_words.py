@@ -96,11 +96,12 @@ def _word_design():
     vec = IRComposite(Array(a).to_nested_list())
     mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]).to_nested_list())     # [[a0, a1], [a2, a3]]
     outs = {
-        "row": (UInt(8), vec[1:3]),                                       # a1, a2 packed: a1 in the low bits
+        "row": (UInt(8), vec[1:3:1]),                                     # a1, a2 packed: a1 in the low bits
         "elem": (UInt(4), mat[1, 0]),                                     # a2
         "col": (UInt(8), mat[:, 1]),                                      # a1, a3
         "oob": (UInt(4), vec[9]),                                         # out of range: 0
         "sum": (UInt(5), vec[0] + vec[3]),                                # word leaves as adder operands
+        "nested": (UInt(4), IRComposite([vec[1], vec[3]])[0]),
     }
     for name, (t, e) in outs.items():
         o = ir.output(t, name)
@@ -118,7 +119,7 @@ def test_word_lists_in_lean_match_the_simulator(tmp_path):
     (tmp_path / "WordsCircuit.lean").write_text(text)
     write_lean_project(tmp_path, ["Interface", "WordsCircuit"])
     lake_build(tmp_path, "WordsCircuit")
-    names = ["row", "elem", "col", "oob", "sum"]
+    names = ["row", "elem", "col", "oob", "sum", "nested"]
     rng = random.Random(3)
     vectors = [{f"a{k}": rng.randrange(16) for k in range(4)} for _ in range(25)]
     sim = Simulator(ir)
@@ -129,6 +130,6 @@ def test_word_lists_in_lean_match_the_simulator(tmp_path):
         sim.eval()
         got = [sim.get(n) for n in names]
         a = [vec[f"a{k}"] for k in range(4)]
-        assert got == [a[1] | a[2] << 4, a[2], a[1] | a[3] << 4, 0, a[0] + a[3]]
+        assert got == [a[1] | a[2] << 4, a[2], a[1] | a[3] << 4, 0, a[0] + a[3], a[1]]
         expected.append(got)
     assert _lean_eval(tmp_path, "WordsCircuit", {f"a{k}": 4 for k in range(4)}, names, vectors) == expected

@@ -5,12 +5,14 @@ from pathlib import Path
 
 import pytest
 
+from spire.backends.lean import LeanExportOptions
 from spire.design_db.insert import _candidate_aag
 from spire.design_db.keys import normalize
 from spire.design_db.lean.ir_json import decode, encode
 from spire.design_db.store import DesignDBError
 from spire.expr import Const, UInt
 from spire.ir import SpireIR
+from spire.simulator import Simulator
 from spire.structured import Fold, IRComposite, Scan, apply_at, cons, head, tail
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -57,6 +59,29 @@ def test_reject_invalid_graph(bad):
     payload["nodes"][payload["ports"][0]] = bad
     with pytest.raises(DesignDBError, match="invalid elaborated IR"):
         decode(json.dumps(payload))
+
+
+@pytest.mark.parametrize("index, expected, reason", [
+    (slice(None, None, -1), 8, "step -1"),
+    (slice(None, None, 2), 1, "step 2"),
+    (slice(-2, None), 0, "nonnegative"),
+    (slice(None, -1), 1, "nonnegative"),
+    (-1, 0, "nonnegative"),
+])
+def test_unsupported_structured_indices_fail_before_export(index, expected, reason):
+    ir = SpireIR("Select")
+    x = ir.input(UInt(4), "x")
+    selected = IRComposite([x[i] for i in range(4)])[index]
+    y = ir.output(UInt(selected.typ.width), "y")
+    y <<= selected
+    with pytest.raises(ValueError, match=reason):
+        ir.to_lean()
+    with pytest.raises(ValueError, match=reason):
+        encode(ir, {})
+    assert "def eval" in ir.to_lean(options=LeanExportOptions(flat=True))
+    assert Simulator(ir).set("x", 1).get("y") == expected
+    assert "module Select" in ir.to_verilog()
+
 
 def test_reject_invalid_clock_and_contract_constants():
     payload = json.loads(encode(normalize(bits_components()[0]), {}))

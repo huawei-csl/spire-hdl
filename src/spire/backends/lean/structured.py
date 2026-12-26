@@ -104,6 +104,16 @@ def _lean_type(x: Expr) -> str:
     return "Bool" if x.typ.width == 1 else f"BitVec {x.typ.width}"
 
 
+def validate_slice(spec) -> None:
+    """Lean list operations and the Design DB slice format use nonnegative indices and unit steps."""
+    for s in spec:
+        if isinstance(s, slice) and s.step not in (None, 1):
+            raise ValueError(f"Unsupported structured slice step {s.step}. Use flat=True for unrolled Lean source.")
+        bounds = (s.start, s.stop) if isinstance(s, slice) else (s,)
+        if any(n is not None and (type(n) is not int or n < 0) for n in bounds):
+            raise ValueError(f"Structured indices must be nonnegative integers, got {s!r}. Use flat=True for Lean.")
+
+
 class StructuredRenderer:
     """Names and state parameters belong to one emitted module, including any inlined children."""
 
@@ -123,6 +133,7 @@ class StructuredRenderer:
         if isinstance(x, Iter):
             return f"({x.kind}{self._ids[id(x)]} {self.args})"
         if isinstance(x, NDSlice):
+            validate_slice(x.spec)
             return self._slice(self.value(x.base, visit), x.spec)
         if isinstance(x, IRComposite):
             return "[" + ", ".join(self.value(p, visit) for p in x.parts) + "]"
@@ -166,7 +177,7 @@ class StructuredRenderer:
             a, b = s.start or 0, s.stop
             t = f"({t}.drop {a})" if a else t
             if b is not None:
-                t = f"({t}.take {b - a})"
+                t = f"({t}.take {max(0, b - a)})"
             if not rest:
                 return t
             x = f"x{next(self._fresh)}"

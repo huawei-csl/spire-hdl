@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from spire.backends.lean import validate_supported
+from spire.backends.lean.structured import validate_slice
 from spire.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
 from spire.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
@@ -77,6 +78,7 @@ def _body(ir, constants, ids):
         if isinstance(e, Iter):
             return [e.kind, e.uid, ref(e.init), arg(e.over), ref(e.term)]
         if isinstance(e, NDSlice):
+            validate_slice(e.spec)
             return ["ndslice", ref(e.base), [[s.start, s.stop] if isinstance(s, slice) else s for s in e.spec]]
         if isinstance(e, Concat):
             return ["array" if isinstance(e, IRComposite) else "concat", *map(ref, e.parts)]

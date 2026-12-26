@@ -110,7 +110,10 @@ class _Visitor(ExprVisitor[str]):
     def visit_signal(self, e: Signal) -> str:
         if id(e) in self.pins: return self.pins[id(e)]
         if id(e) in self.input_names: return f"i.{self.input_names[id(e)]}"
-        if e.kind == 'reg': return f"s.{self.reg_names[id(e)]}"
+        if id(e) in self.reg_names: return f"s.{self.reg_names[id(e)]}"
+        if e.kind == "reg" or e._source_instance is not None:
+            source = "pruned register" if e.kind == "reg" else "unavailable instance output"
+            raise ValueError(f"Structured Lean export references {source} {e.name!r}. Use flat=True to unroll.")
         if e._driver is None: raise ValueError(f'undriven signal {e.name}')
         return self.visit(e._driver)        # single-use / unbound wire: inline the driver
     def visit_op1(self, e: Op1) -> str:
