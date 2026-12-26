@@ -86,8 +86,6 @@ class MultiplierGeneratorConfig:
     selection_mode: SelectionMode | None = None
     split_mode: SplitMode | None = None
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -99,8 +97,6 @@ class AdderGeneratorConfig:
     optim_type: OptimType = "area"
     full_output_bit: bool = True
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -117,8 +113,6 @@ class MacGeneratorConfig:
     selection_mode: SelectionMode | None = None
     split_mode: SplitMode | None = None
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -137,8 +131,6 @@ class MatmulAccumulateGeneratorConfig:
     output_encoding: Encoding | None = None
     optim_type: OptimType = "area"
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,8 +149,6 @@ class FpMatmulAccumulateGeneratorConfig:
     fsa_opt: FSAOption = FSAOption.RIPPLE_CARRY
     optim_type: OptimType = "area"
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -169,8 +159,6 @@ class FpMultiplierGeneratorConfig:
     always_subnormal_rounding: bool = False
     mult_cfg: MatmulMultiplierConfig | None = None
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -180,8 +168,6 @@ class FpAdderGeneratorConfig:
     subnormals: bool = True
     adder_cfg: MatmulAdderConfig | None = None
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -197,8 +183,6 @@ class MatmulAccumulateFusedGeneratorConfig:
     input_encoding: Encoding = Encoding.unsigned
     optim_type: OptimType = "area"
     module_name: str | None = None
-    with_clock: bool = False
-    with_reset: bool = False
 
 
 @dataclass(frozen=True)
@@ -309,17 +293,11 @@ def _resolve_adder_output_encoding(cfg: AdderGeneratorConfig) -> Encoding:
     return Encoding.twos_complement_overflow if is_signed(cfg.input_encoding) else Encoding.unsigned_overflow
 
 
-def _validate_clock_reset(with_clock: bool, with_reset: bool) -> None:
-    if with_reset and not with_clock:
-        raise ValueError("with_reset=True requires with_clock=True")
-
-
 def _apply_actions(
     ir: SpireIR,
     vectors: list[tuple[str, dict[str, int], dict[str, int]]] | None,
     *,
     actions: GenerationActions,
-    with_clock: bool,
 ) -> tuple[int | None, Path | None, Path | None, Path | None, Path | None, dict[str, Any] | None, dict[str, Any] | None]:
     sim_failures = None
     verilog_out = None
@@ -339,7 +317,7 @@ def _apply_actions(
             use_signed=False,
             raise_on_fail=True,
             print_on_pass=False,
-            with_clk=with_clock,
+            with_clk=ir.clk is not None,
         )
         if actions.testbench_out is not None:
             testbench_out = _resolve_path(actions.testbench_out)
@@ -386,12 +364,11 @@ def _finalize(
     component: Any,
     vectors: list[tuple[str, dict[str, int], dict[str, int]]] | None,
     actions: GenerationActions,
-    with_clock: bool,
     input_encoding: Encoding | None = None,
     output_encoding: Encoding | None = None,
 ) -> GenerationResult:
     sim_failures, verilog_out, aag_out, testbench_out, testbench_data_out, yosys_stats, aig_stats = _apply_actions(
-        ir, vectors, actions=actions, with_clock=with_clock,
+        ir, vectors, actions=actions,
     )
     return GenerationResult(
         ir=ir,
@@ -416,7 +393,6 @@ def generate_multiplier(
     cfg: MultiplierGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     if cfg.n_bits <= 0:
         raise ValueError("n_bits must be > 0")
     actions = GenerationActions() if actions is None else actions
@@ -443,7 +419,7 @@ def generate_multiplier(
         raise TypeError(f"Expected StageBasedMultiplierBase, got {type(component)}")
 
     module_name = cfg.module_name or f"mul_{cfg.n_bits}_{cfg.multiplier_opt.name.lower()}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = MultiplierTestVectors(
         a_w=cfg.n_bits,
@@ -456,7 +432,7 @@ def generate_multiplier(
         y_encoding=encodings.y,
     ).generate()
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions,
                      input_encoding=encodings.a, output_encoding=encodings.y)
 
 
@@ -464,7 +440,6 @@ def generate_adder(
     cfg: AdderGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     if cfg.n_bits <= 0:
         raise ValueError("n_bits must be > 0")
     if cfg.input_encoding not in {Encoding.unsigned, Encoding.twos_complement}:
@@ -490,7 +465,7 @@ def generate_adder(
     )
 
     module_name = cfg.module_name or f"add_{cfg.n_bits}_{cfg.fsa_opt.name.lower()}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = AdderTestVectors(
         a_w=cfg.n_bits,
@@ -503,7 +478,7 @@ def generate_adder(
         y_encoding=adder_output_encoding,
     ).generate()
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions,
                      input_encoding=cfg.input_encoding, output_encoding=adder_output_encoding)
 
 
@@ -511,7 +486,6 @@ def generate_mac(
     cfg: MacGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     if cfg.n_bits <= 0:
         raise ValueError("n_bits must be > 0")
     if cfg.input_encoding not in MAC_SUPPORTED_INPUT_ENCODINGS:
@@ -542,7 +516,7 @@ def generate_mac(
     )
 
     module_name = cfg.module_name or f"mac_{cfg.n_bits}_{resolved_c_bits}_{cfg.ppg_opt.name.lower()}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = MacTestVectors(
         a_w=cfg.n_bits,
@@ -555,7 +529,7 @@ def generate_mac(
         output_encoding=mac_output_encoding,
     ).generate()
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions,
                      input_encoding=cfg.input_encoding, output_encoding=mac_output_encoding)
 
 
@@ -563,7 +537,6 @@ def generate_matmul_accumulate(
     cfg: MatmulAccumulateGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     if cfg.input_encoding not in MAC_SUPPORTED_INPUT_ENCODINGS:
         raise ValueError(
             f"matmul input encoding {cfg.input_encoding.name} is not supported. "
@@ -612,13 +585,13 @@ def generate_matmul_accumulate(
     signed_io_type = True if cfg.use_operator else False
     component = MatmulAccumulateComponent(core_cfg, signed_io_type=signed_io_type)
     module_name = cfg.module_name or f"matmul_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_{cfg.a_width}b"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = generate_matmul_vectors(
         component, encoding=cfg.input_encoding, num_vectors=actions.num_vectors, sigma=actions.tb_sigma,
     )
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions,
                      input_encoding=cfg.input_encoding, output_encoding=output_encoding)
 
 
@@ -626,7 +599,6 @@ def generate_matmul_accumulate_fused(
     cfg: MatmulAccumulateFusedGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     if cfg.input_encoding not in MAC_SUPPORTED_INPUT_ENCODINGS:
         raise ValueError(
             f"matmul-fused input encoding {cfg.input_encoding.name} is not supported. "
@@ -659,13 +631,13 @@ def generate_matmul_accumulate_fused(
 
     component = MatmulAccumulateFusedComponent(core_cfg)
     module_name = cfg.module_name or f"matmul_fused_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_{cfg.a_width}b"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = generate_matmul_vectors(
         component, encoding=cfg.input_encoding, num_vectors=actions.num_vectors, sigma=actions.tb_sigma,
     )
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock,
+    return _finalize(ir, component, vectors, actions,
                      input_encoding=cfg.input_encoding, output_encoding=output_encoding)
 
 
@@ -673,7 +645,6 @@ def generate_fp_multiplier(
     cfg: FpMultiplierGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     actions = GenerationActions() if actions is None else actions
 
     if not cfg.subnormals and not cfg.always_subnormal_rounding:
@@ -691,7 +662,7 @@ def generate_fp_multiplier(
         mult_cfg=cfg.mult_cfg,
     )
     module_name = cfg.module_name or f"fp_mul_e{cfg.exponent_width}f{cfg.fraction_width}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
@@ -713,14 +684,13 @@ def generate_fp_multiplier(
                 always_subnormal_rounding=cfg.always_subnormal_rounding,
             ).generate()
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions)
 
 
 def generate_fp_adder(
     cfg: FpAdderGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     actions = GenerationActions() if actions is None else actions
 
     component = FpAdd(
@@ -729,7 +699,7 @@ def generate_fp_adder(
         subnormals=cfg.subnormals,
     )
     module_name = cfg.module_name or f"fp_add_e{cfg.exponent_width}f{cfg.fraction_width}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
@@ -749,14 +719,13 @@ def generate_fp_adder(
                 subnormals=cfg.subnormals,
             ).generate()
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions)
 
 
 def generate_fp_matmul_accumulate(
     cfg: FpMatmulAccumulateGeneratorConfig,
     actions: GenerationActions | None = None,
 ) -> GenerationResult:
-    _validate_clock_reset(cfg.with_clock, cfg.with_reset)
     actions = GenerationActions() if actions is None else actions
     if actions.num_vectors <= 0:
         raise ValueError("num_vectors must be > 0")
@@ -806,13 +775,13 @@ def generate_fp_matmul_accumulate(
 
     component = FpMatmulAccumulateComponent(core_cfg)
     module_name = cfg.module_name or f"fp_matmul_{cfg.dim_m}x{cfg.dim_n}x{cfg.dim_k}_e{cfg.exponent_width}f{cfg.fraction_width}"
-    ir = component.to_ir(module_name, with_clock=cfg.with_clock, with_reset=cfg.with_reset)
+    ir = component.to_ir(module_name)
 
     vectors = None
     if actions.simulate or actions.testbench_out is not None:
         vectors = generate_fp_matmul_vectors(component, actions.num_vectors)
 
-    return _finalize(ir, component, vectors, actions, cfg.with_clock)
+    return _finalize(ir, component, vectors, actions)
 
 
 # CLI: Argument parsing and entry point ##############################################################################
@@ -873,8 +842,6 @@ def _build_parser() -> argparse.ArgumentParser:
     multiplier_parser.add_argument("--encoding", type=_enum_type(Encoding), default=Encoding.unsigned)
     multiplier_parser.add_argument("--output-encoding", type=_enum_type(Encoding), default=None)
     multiplier_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    multiplier_parser.add_argument("--with-clock", action="store_true", help="Generate module with clock input")
-    multiplier_parser.add_argument("--with-reset", action="store_true", help="Generate module with reset input")
     _add_common_action_args(multiplier_parser)
 
     adder_parser = sub.add_parser("adder", help="Generate adder module")
@@ -890,8 +857,6 @@ def _build_parser() -> argparse.ArgumentParser:
         default=True,
         help="When false, generate overflow-width output",
     )
-    adder_parser.add_argument("--with-clock", action="store_true", help="Generate module with clock input")
-    adder_parser.add_argument("--with-reset", action="store_true", help="Generate module with reset input")
     _add_common_action_args(adder_parser)
 
     mac_parser = sub.add_parser("mac", help="Generate fused multiply-accumulate module (y = a*b + c)")
@@ -909,8 +874,6 @@ def _build_parser() -> argparse.ArgumentParser:
     mac_parser.add_argument("--encoding", type=_enum_type(Encoding), default=Encoding.unsigned)
     mac_parser.add_argument("--output-encoding", type=_enum_type(Encoding), default=None)
     mac_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    mac_parser.add_argument("--with-clock", action="store_true", help="Generate module with clock input")
-    mac_parser.add_argument("--with-reset", action="store_true", help="Generate module with reset input")
     _add_common_action_args(mac_parser)
 
     matmul_parser = sub.add_parser("matmulacc", help="Generate matrix multiply-accumulate module (Y = A @ B + C)")
@@ -936,8 +899,6 @@ def _build_parser() -> argparse.ArgumentParser:
     matmul_parser.add_argument("--encoding", type=_enum_type(Encoding), default=Encoding.unsigned)
     matmul_parser.add_argument("--output-encoding", type=_enum_type(Encoding), default=None)
     matmul_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    matmul_parser.add_argument("--with-clock", action="store_true", help="Generate module with clock input")
-    matmul_parser.add_argument("--with-reset", action="store_true", help="Generate module with reset input")
     _add_common_action_args(matmul_parser)
 
     fp_matmul_parser = sub.add_parser("fpmatmulacc", help="Generate floating-point matrix multiply-accumulate module (Y = A @ B + C)")
@@ -959,8 +920,6 @@ def _build_parser() -> argparse.ArgumentParser:
     fp_matmul_parser.add_argument("--ppa-opt", type=_enum_type(PPAOption), default=PPAOption.ACCUMULATOR_TREE)
     fp_matmul_parser.add_argument("--fsa-opt", type=_enum_type(FSAOption), default=FSAOption.RIPPLE_CARRY)
     fp_matmul_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    fp_matmul_parser.add_argument("--with-clock", action="store_true")
-    fp_matmul_parser.add_argument("--with-reset", action="store_true")
     _add_common_action_args(fp_matmul_parser)
 
     fp_mul_parser = sub.add_parser("fpmul", help="Generate standalone floating-point multiplier")
@@ -975,8 +934,6 @@ def _build_parser() -> argparse.ArgumentParser:
     fp_mul_parser.add_argument("--ppa-opt", type=_enum_type(PPAOption), default=PPAOption.ACCUMULATOR_TREE)
     fp_mul_parser.add_argument("--fsa-opt", type=_enum_type(FSAOption), default=FSAOption.RIPPLE_CARRY)
     fp_mul_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    fp_mul_parser.add_argument("--with-clock", action="store_true")
-    fp_mul_parser.add_argument("--with-reset", action="store_true")
     _add_common_action_args(fp_mul_parser)
 
     fp_add_parser = sub.add_parser("fpadd", help="Generate standalone floating-point adder")
@@ -986,8 +943,6 @@ def _build_parser() -> argparse.ArgumentParser:
     fp_add_parser.add_argument("--module-name", type=str, default=None)
     fp_add_parser.add_argument("--use-operator", action="store_true", help="Use + operator for internal addition")
     fp_add_parser.add_argument("--fsa-opt", type=_enum_type(FSAOption), default=FSAOption.RIPPLE_CARRY)
-    fp_add_parser.add_argument("--with-clock", action="store_true")
-    fp_add_parser.add_argument("--with-reset", action="store_true")
     _add_common_action_args(fp_add_parser)
 
     matmul_fused_parser = sub.add_parser(
@@ -1004,8 +959,6 @@ def _build_parser() -> argparse.ArgumentParser:
     matmul_fused_parser.add_argument("--fsa-opt", type=_enum_type(FSAOption), default=FSAOption.RIPPLE_CARRY)
     matmul_fused_parser.add_argument("--encoding", type=_enum_type(Encoding), default=Encoding.unsigned)
     matmul_fused_parser.add_argument("--optim-type", choices=["area", "speed"], default="area")
-    matmul_fused_parser.add_argument("--with-clock", action="store_true", help="Generate module with clock input")
-    matmul_fused_parser.add_argument("--with-reset", action="store_true", help="Generate module with reset input")
     _add_common_action_args(matmul_fused_parser)
 
     return parser
@@ -1069,8 +1022,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_encoding=args.output_encoding,
             optim_type=args.optim_type,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_multiplier(cfg, actions=actions)
     elif args.kind == "adder":
@@ -1082,8 +1033,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             optim_type=args.optim_type,
             full_output_bit=args.full_output_bit,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_adder(cfg, actions=actions)
     elif args.kind == "mac":
@@ -1098,8 +1047,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_encoding=args.output_encoding,
             optim_type=args.optim_type,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_mac(cfg, actions=actions)
     elif args.kind == "matmulacc":
@@ -1118,8 +1065,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_encoding=args.output_encoding,
             optim_type=args.optim_type,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_matmul_accumulate(cfg, actions=actions)
     elif args.kind == "fpmul":
@@ -1141,8 +1086,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             always_subnormal_rounding=args.always_subnormal_rounding,
             mult_cfg=mult_cfg,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_fp_multiplier(cfg, actions=actions)
     elif args.kind == "fpadd":
@@ -1159,8 +1102,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             subnormals=args.subnormal_support,
             adder_cfg=adder_cfg,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_fp_adder(cfg, actions=actions)
     elif args.kind == "fpmatmulacc":
@@ -1179,8 +1120,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             fsa_opt=args.fsa_opt,
             optim_type=args.optim_type,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_fp_matmul_accumulate(cfg, actions=actions)
     else:
@@ -1196,8 +1135,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             input_encoding=args.encoding,
             optim_type=args.optim_type,
             module_name=args.module_name,
-            with_clock=args.with_clock,
-            with_reset=args.with_reset,
         )
         result = generate_matmul_accumulate_fused(cfg, actions=actions)
 

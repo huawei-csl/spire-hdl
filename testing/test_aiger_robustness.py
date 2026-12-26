@@ -4,7 +4,7 @@ import os
 import pytest
 
 from spire import Component, Input, IORecord, Output, UInt, Bool
-from spire.aiger import AigerExporter
+from spire.aiger import AigerExporter, AigerImporter
 from spire.component import ImportedComponent
 from spire.expr import Wire, reset_shared_cache
 from spire.ir import SpireIR
@@ -14,7 +14,7 @@ from spire.simulator import Simulator
 
 def _adder():
     reset_shared_cache()
-    m = SpireIR("add2", with_clock=False, with_reset=False)
+    m = SpireIR("add2")
     a = m.input(UInt(2), "a")
     b = m.input(UInt(2), "b")
     y = m.output(UInt(3), "y")
@@ -32,7 +32,7 @@ def test_get_aag_idempotent():
 
 def test_failed_build_is_retryable():
     reset_shared_cache()
-    m = SpireIR("halfbuilt", with_clock=False, with_reset=False)
+    m = SpireIR("halfbuilt")
     a = m.input(UInt(2), "a")
     y = m.output(UInt(2), "y")
     exp = AigerExporter(m)
@@ -61,12 +61,12 @@ def test_memory_in_cone_gets_actionable_error():
             self.io.rd <<= mem.io.read_data
 
     with pytest.raises(NotImplementedError, match="does not support memories"):
-        Top().to_aag("memtop", with_clock=True, with_reset=True)
+        Top().to_aag("memtop")
 
 
 def test_loop_guard_survives_a_raising_evaluation():
     reset_shared_cache()
-    m = SpireIR("guard", with_clock=False, with_reset=False)
+    m = SpireIR("guard")
     a = m.input(UInt(2), "a")
     y = m.output(UInt(2), "y")
     inner = Wire(UInt(2), name="inner")
@@ -85,16 +85,31 @@ def test_loop_guard_survives_a_raising_evaluation():
 
 def test_aag_latch_init_tokens(tmp_path):
     from spire.aig.aig_to_aag import read_aiger, get_aag_lines
-    # Init tokens meaning power-on-0 (the uninitialized marker here) are accepted and normalized away.
+    # AIGER uses the current literal itself for an unspecified power-on value.
     src = ["aag 3 1 1 1 1", "2", "4 6 4", "4", "6 2 4", "i0 a", "l0 st", "o0 y"]
     p = tmp_path / "t.aag"
     p.write_text("\n".join(src) + "\n")
     out = get_aag_lines(read_aiger(str(p)))
-    assert "4 6" in out and "4 6 4" not in out
+    assert "4 6 4" in out
+    p.write_bytes(b"aig 2 1 1 1 0\n2 4\n4\n")
+    assert "4 2 4" in get_aag_lines(read_aiger(str(p)))
     # An init-1 latch is rejected loudly instead of silently misread as init-0.
     p.write_text("\n".join(["aag 3 1 1 1 1", "2", "4 6 1", "4", "6 2 4"]) + "\n")
     with pytest.raises(ValueError, match="init 1 is not supported"):
         read_aiger(str(p))
+
+
+def test_unreset_register_round_trip_preserves_startup_and_interface():
+    ir = SpireIR("plain")
+    x = ir.input(Bool(), "x")
+    y = ir.output(Bool(), "y")
+    r = ir.reg(Bool(), "r", reset=False)
+    r <<= x
+    y <<= r
+    lines = AigerExporter(ir).get_aag()
+    restored = AigerImporter(lines).get_spire_ir(ir.name)
+    assert AigerExporter(restored).get_aag() == lines
+    assert restored.clk is not None and restored.rst is None
 
 
 def test_extended_header_rejected_and_symbols_stripped():

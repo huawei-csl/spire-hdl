@@ -141,8 +141,7 @@ class VerifiedComponent(Component):
             raise TypeError(f"{self.name} defines model(): __init__ must call self.build(), not self.elaborate()")
         super()._finalize()
 
-    def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-              with_reset: Optional[bool] = None) -> SpireIR:
-        ir = super().to_ir(name, with_clock, with_reset)
+    def to_ir(self, name: Optional[str] = None) -> SpireIR:
+        ir = super().to_ir(name)
         ir.variant = self._variant   # "impl" or "model": which implementation this IR represents
         return ir

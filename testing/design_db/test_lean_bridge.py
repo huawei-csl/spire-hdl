@@ -1,4 +1,4 @@
-"""spire.design_db.lean.bridge: translation, project assembly, `lake build`, and the proof checker,
+"""Design DB integration with Lean export, project assembly, `lake build`, and the proof checker,
 on a full layered project (default spec, Mmac layer, layered proof, delta proof, second layer).
 `lake` must be on PATH; a missing lake is a hard error (never a skip). Marked `lean`: CI deselects it.
 """
@@ -10,10 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (SEMANTICS_FILE, InterfaceMismatch, LeanExportOptions, ProofCheckError,
-                                         TheoremCheck, check_theorems, collect_signed_arith_shapes, default_spec_lean,
-                                         design_modules, interface_to_lean, lake_build, lean_imports, ir_ports,
-                                         ir_to_lean, write_lean_project)
+from spire.backends.lean import (InterfaceMismatch, LeanExportOptions, collect_signed_arith_shapes,
+                                 interface_to_lean, ir_ports, ir_to_lean, is_sequential, write_lean_project)
+from spire.backends.lean.project import SEMANTICS_FILE
+from spire.design_db.lean.bridge import (ProofCheckError, TheoremCheck, check_theorems, default_spec_lean,
+                                         design_modules, find_lake, lake_build, lean_imports)
 
 pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
@@ -134,7 +135,6 @@ def test_forged_bv_decide_named_axiom_is_rejected(proj, tmp_path):
 def _lean_eval(project: Path, module: str, inputs: dict, outputs: list, vectors: list) -> list:
     """Evaluate `module.eval` on each input vector via `#eval`; returns [[toNat per output]] in order."""
     import re, subprocess
-    from spire.design_db.lean.bridge import find_lake
     lines = [f'import {module}', 'open Interface']
     for vec in vectors:
         lit = ', '.join(f'{n} := BitVec.ofNat {w} {vec[n]}' for n, w in inputs.items())
@@ -172,9 +172,8 @@ def test_operator_semantics_match_simulator(tmp_path):
         assert e == g, {o: (a, b) for o, a, b in zip(outs, e, g) if a != b} | {'inputs': vec}
 
 
-def test_flattened_subcomponent_ports_translate(tmp_path):
-    """A component instantiated inside another keeps its IO leaves (kind input/output) in the flattened IR;
-    the translator treats them as wires — here with an internal input shared by a `let`."""
+def test_hierarchical_subcomponent_ports_translate(tmp_path):
+    """The inner interface has its own namespace and the outer circuit calls it once."""
     import random
     from spire import Component, IORecord, Input, Output, UInt
     from spire.simulator import Simulator
@@ -192,12 +191,14 @@ def test_flattened_subcomponent_ports_translate(tmp_path):
 
         def elaborate(self):
             t = self.io.x ^ self.io.z                             # shared: bound as a `let` the inner input depends on
-            inner = Inner(); inner.io.a <<= t; inner.io.b <<= self.io.z
+            inner = Inner.define()(); inner.io.a <<= t; inner.io.b <<= self.io.z
             self.io.y <<= inner.io.y ^ t
 
     core = Outer(); ir = core.to_ir('outer'); ports = ir_ports(ir)
     text = ir_to_lean(ir, options=LeanExportOptions(namespace='OuterCircuit', ports=ports))
-    assert 'i.a' not in text and 'i.b' not in text          # the inner ports are not interface fields
+    assert "namespace Child0" in text and text.count("Child0.eval ") == 1
+    parent = text.split("end Child0")[-1]
+    assert "i.a" not in parent and "i.b" not in parent
     (tmp_path / 'Interface.lean').write_text(interface_to_lean(ports)); (tmp_path / 'OuterCircuit.lean').write_text(text)
     write_lean_project(tmp_path, ['Interface', 'OuterCircuit'])
     lake_build(tmp_path, 'OuterCircuit')
@@ -215,14 +216,14 @@ def test_structured_leaves_may_reach_shared_nodes(tmp_path):
     from spire.expr import UInt
     from spire.ir import SpireIR
     from spire.simulator import Simulator
-    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+    from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 
     def compress(r):
         c0, rest = head(r), tail(r)
         x, c0 = head(c0), tail(c0); y, c0 = head(c0), tail(c0); z, c0 = head(c0), tail(c0)
         return cons(cons(x ^ y ^ z, c0), cons(cons((x & y) | (z & (x ^ y)), head(rest)), tail(rest)))
 
-    ir = SpireIR('shared_leaves', with_clock=False, with_reset=False)
+    ir = SpireIR('shared_leaves')
     a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     t, u = a ^ b, a & b                                   # used by the leaves and twice by eval: `let`-bound there
     cols = [[t[i] & u[j] for j in range(3) for i in range(3) if i + j == k] for k in range(6)]
@@ -271,11 +272,10 @@ end {proof}
 
 def _sim_trace(ir, cycles, out_name, mask):
     from spire.simulator import Simulator
-    io = ir.component.io
     sim = Simulator(ir); sim.reset(True); sim.deassert_reset(); trace = []
     for c in cycles:
-        for n, v in c.items(): sim.set(getattr(io, n), v)
-        sim.eval(); trace.append(sim.get(getattr(io, out_name)) & mask); sim.step()
+        for n, v in c.items(): sim.set(n, v)
+        sim.eval(); trace.append(sim.get(out_name) & mask); sim.step()
     return trace
 
 
@@ -283,7 +283,6 @@ def _sim_trace(ir, cycles, out_name, mask):
 def seq(tmp_path_factory):
     """MAC accumulator: golden, swap (same state), split (hi/lo halves), retimed (extra latency)."""
     from lean_matmul_helper import mac_components, machine_proof_lean
-    from spire.design_db.lean.bridge import default_spec_lean, is_sequential
     d = tmp_path_factory.mktemp('seq'); nets = {n: c() for n, c in mac_components().items()}
     ports = ir_ports(nets['golden'])
     assert all(is_sequential(n) for n in nets.values()) and {p['name'] for p in ports} == {'a', 'b', 'en', 'clear', 'y'}
@@ -312,7 +311,6 @@ def test_sequential_translation_shape(seq):
 def test_sequential_trace_matches_simulator(seq):
     """Lean `machine.trace` equals the simulator (reset, then per cycle: inputs → outputs → edge) on random cycles."""
     import random, re, subprocess
-    from spire.design_db.lean.bridge import find_lake
     ins = [(p['name'], p['width']) for p in seq['ports'] if p['dir'] == 'input']
     rng = random.Random(3); cycles = [{n: rng.randrange(1 << w) for n, w in ins} for _ in range(40)]
     for c in cycles[:3]: c['clear'] = 0
@@ -336,12 +334,12 @@ def test_retimed_design_is_not_provable_and_differs_in_simulation(seq):
     """Extra latency: the trace differs, and the same relation recipe yields a counterexample (not a proof)."""
     import random, subprocess
     from lean_matmul_helper import machine_proof_lean
-    from spire.design_db.lean.bridge import LeanBuildError, find_lake
     ins = [(p['name'], p['width']) for p in seq['ports'] if p['dir'] == 'input']
     rng = random.Random(5); cycles = [{n: rng.randrange(1 << w) for n, w in ins} for _ in range(20)]
     for c in cycles: c['clear'] = 0; c['en'] = 1
     assert _sim_trace(seq['nets']['golden'], cycles, 'y', 0xFFFFFF) != _sim_trace(seq['nets']['retimed'], cycles, 'y', 0xFFFFFF)
     c, p = seq['mods']['retimed']
+    lake_build(seq['dir'], c, 'Spec')
     (seq['dir'] / f'{p}.lean').write_text(machine_proof_lean(circuit_module=c, proof_module=p, relation='t.acc = s.acc'))
     out = subprocess.run([find_lake(), 'env', 'lean', f'{p}.lean'], cwd=seq['dir'], capture_output=True, text=True)
     assert out.returncode != 0 and 'counterexample' in out.stdout + out.stderr
@@ -354,8 +352,7 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
     import random, re, subprocess
     from spire import Component, IORecord, Input, Output, Register, UInt
     from spire.expr import fit_width
-    from spire.design_db.lean.bridge import find_lake
-    from spire.design_db.lean.structured import Fold, IRComposite, apply_at, cons, head, tail
+    from spire.structured import Fold, IRComposite, apply_at, cons, head, tail
 
     def compress(r):
         c0, rest = head(r), tail(r)
@@ -378,7 +375,7 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
             acc <<= fit_width(acc + product(x, self.io.b), UInt(7))              # leaves: a register and an input
             self.io.y <<= fit_width(product(acc[0:3], x) + self.io.a, UInt(7))   # leaves: two registers
 
-    ir = SeqFold().to_ir('seq_fold', with_clock=True, with_reset=True)
+    ir = SeqFold().to_ir('seq_fold')
     ports = ir_ports(ir)
     text = ir_to_lean(ir, options=LeanExportOptions(namespace='SeqFold', ports=ports))
     folds = re.findall(r'^def (fold\d+) \(s : State\) \(i : Inputs\)', text, re.M)
@@ -399,20 +396,15 @@ def test_structured_folds_in_a_sequential_design(tmp_path):
     assert len(set(trace)) > 20 and [int(x) for x in re.findall(r'\d+', out.stdout)] == trace
 
 
-def test_structured_model_is_translated_before_verilog_emission(tmp_path):
-    """A fold's rows sliced bit by bit into a prefix adder, twice: the Lean model the gate stores must read every
-    second-row bit from its own fold and column. Verilog emission runs a structural CSE that merges identical slices
-    across folds (constant second-row bits), so the gate translates structured designs before emitting."""
+def test_structured_model_survives_verilog_emission(tmp_path):
+    """CSE may combine equal slices only in its working copy. Each Lean fold keeps its own columns."""
     import re
     from spire.design_db.insert import _materialize_any
-    from spire.design_db.lean.bridge import (PRE_NAMESPACE, LeanExportOptions, data_ports, ir_ports,
-                                             ir_to_lean, rename_pre_translation)
     design = tmp_path / "design.py"
     design.write_text('''
 from spire.expr import UInt
 from spire.ir import SpireIR
-from spire.design_db.lean.structured import (Fold, IRComposite, append, apply_at, cons, drop, head, tail, take,
-                                             zip_with)
+from spire.structured import Fold, IRComposite, append, apply_at, cons, drop, head, tail, take, zip_with
 
 
 def compress(region):
@@ -438,7 +430,7 @@ def level(acc, s):
 
 
 def build():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a, b, c = ir.input(UInt(4), "a"), ir.input(UInt(4), "b"), ir.input(UInt(4), "c")
     for o in range(2):
         heap = Fold(step, IRComposite([[a[k], b[k], c[k]] for k in range(4)] + [[]]), [0, 1, 2, 3])
@@ -449,13 +441,9 @@ def build():
         y <<= IRComposite([xs[0] ^ ys[0]] + [(xs[k] ^ ys[k]) ^ G[k - 1, 0] for k in range(1, 5)])
     return ir
 ''')
-    from spire.design_db.keys import normalize
-    import runpy
-    probe = normalize(runpy.run_path(str(design))["build"]())
-    ports = data_ports(ir_ports(probe), None)
-    _, _, ir = _materialize_any(design, tmp_path, ports)          # a Lean slot: translate, then emit Verilog
-    pre = ir._structured_lean
-    assert PRE_NAMESPACE in pre
+    _, _, ir = _materialize_any(design, tmp_path)
+    options = LeanExportOptions(namespace="X")
+    pre = ir_to_lean(ir, options=options)
     pat = r"\(fold(\d+) i\)\.map \(fun x\d+ => \(x\d+\.getD 1 default\)\)\)\.getD (\d+) default"
     reads = {}
     for line in pre.splitlines():
@@ -465,10 +453,9 @@ def build():
     folds = {o: {f for f, _ in r} for o, r in reads.items()}
     assert folds["y0"] != folds["y1"] and all(len(f) == 1 for f in folds.values())   # its own fold
     assert all({k for _, k in r} == set(range(5)) for r in reads.values())            # every column
-    named = rename_pre_translation(pre, "Dabc_Circuit", "abc")
-    assert "namespace Dabc_Circuit" in named and "end Dabc_Circuit" in named and PRE_NAMESPACE not in named
-    late = ir_to_lean(ir, options=LeanExportOptions(namespace="X", source_name="x", ports=ports))
-    assert late != pre.replace(PRE_NAMESPACE, "X").replace("'pre'", "'x'")   # emission changed the graph
+    ir.to_verilog()
+    late = ir_to_lean(ir, options=options)
+    assert late == pre
 
 
 def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
@@ -478,7 +465,7 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     from spire.expr import UInt
     from spire.ir import SpireIR
     from spire.simulator import Simulator
-    from spire.design_db.lean.structured import Fold, IRComposite, cons, drop, head, tail
+    from spire.structured import Fold, IRComposite, cons, drop, head, tail
 
     def comb(hi, lo):
         g, p, g2, p2 = head(hi), head(tail(hi)), head(lo), head(tail(lo))
@@ -487,7 +474,7 @@ def test_step_may_unpack_positions_from_the_schedule_entry(tmp_path):
     def step(acc, k):
         return cons(comb(head(drop(k // 4, acc)), head(drop(k % 4, acc))), acc)
 
-    ir = SpireIR('two_index', with_clock=False, with_reset=False)
+    ir = SpireIR('two_index')
     a, b = ir.input(UInt(3), 'a'), ir.input(UInt(3), 'b')
     gp = IRComposite([[a[i] & b[i], a[i] ^ b[i]] for i in range(3)])
     G = Fold(step, gp, [1 * 4 + 0, 3 * 4 + 0])        # [n10, p0, p1, p2] then [n210, n10, p0, p1, p2]

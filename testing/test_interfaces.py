@@ -61,6 +61,30 @@ def test_stream_pipeline_simulates():
     assert out["fired"] == 1          # valid & ready
 
 
+def test_explicit_stream_instances_preserve_directions_and_backpressure():
+    class Pipeline(Component):
+        def __init__(self):
+            self.io = IORecord(y=Stream(UInt(8)), ready=Output(Bool()))
+            self.elaborate()
+
+        def elaborate(self):
+            add_one = AddOne.define()
+            first, second = add_one(), add_one()
+            source = Producer()
+            connect(first.io.inp, source.io.out)
+            connect(second.io.inp, first.io.out)
+            forward(self.io.y, second.io.out)
+            self.io.ready <<= source.io.out.ready
+
+    ir = Pipeline().to_ir()
+    assert len(ir._instances) == 2
+    assert ir._instances[0].target is ir._instances[1].target
+    sim = Simulator(ir)
+    for ready in (0, 1):
+        sim.set("y_ready", ready).eval()
+        assert sim.peek_outputs() == {"y_data": 0xA7, "y_valid": 1, "ready": ready}
+
+
 def test_stream_fire_tracks_ready():
     reset_shared_cache()
     sim = Simulator(StreamTop())

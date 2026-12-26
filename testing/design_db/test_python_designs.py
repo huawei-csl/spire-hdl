@@ -32,7 +32,7 @@ from spire.ir import SpireIR
 
 
 def build():
-    m = SpireIR("cs_adder", with_clock=False, with_reset=False)
+    m = SpireIR("cs_adder")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     s = m.output(UInt(9), "s")
@@ -49,7 +49,7 @@ from cs_helper import carry_save_sum
 
 
 def build():
-    m = SpireIR("cs_adder_mf", with_clock=False, with_reset=False)
+    m = SpireIR("cs_adder_mf")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     s = m.output(UInt(9), "s")
@@ -182,7 +182,7 @@ def test_seed_copies_starting_point(db):
     def add8(a, b):
         return a + b
 
-    m = SpireIR("top", with_clock=False, with_reset=False)
+    m = SpireIR("top")
     a, b = m.input(UInt(8), "a"), m.input(UInt(8), "b")
     y = m.output(UInt(9), "y")
     y <<= add8(a, b)

@@ -205,6 +205,8 @@ def build_matmul_accum_reg_module():
 
     # Pack back into bits and drive the reg
     c_reg <<= C_next.to_bits()
+    result = m.output(c_reg.typ, "result")
+    result <<= c_reg
 
     return m, c_reg, C_init, A, B, C_prev, C_next, ab_np
 

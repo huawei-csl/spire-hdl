@@ -1,4 +1,4 @@
-"""Clock/reset are framework-provided: IO leaves named clk/rst are rejected, the with_* flags are the mechanism."""
+"""Clock/reset are framework-provided: IO leaves named clk/rst are rejected, ports are inferred from the hardware."""
 import pytest
 
 from spire import Component, IORecord, Input, Output
@@ -17,9 +17,9 @@ class _Counter(Component):
         self.io.q <<= r
 
 
-def test_clocked_component_via_flags():
+def test_clocked_component_infers_ports():
     reset_shared_cache()
-    m = _Counter().to_ir(with_clock=True, with_reset=True)
+    m = _Counter().to_ir()
     text = m.to_verilog()
     assert "posedge clk" in text
 
@@ -44,5 +44,5 @@ def test_io_leaf_named_clk_rst_rejected(leaf):
         def elaborate(self):
             self.io.q <<= 0
 
-    with pytest.raises(ValueError, match="framework|with_clock"):
+    with pytest.raises(ValueError, match="framework"):
         _Bad().to_ir()

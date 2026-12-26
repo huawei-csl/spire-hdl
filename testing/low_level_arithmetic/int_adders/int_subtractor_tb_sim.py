@@ -25,7 +25,7 @@ def int_subtractor_tb_sim():
             fsa_cls=fsa_cls,
             full_output_bit=full_output_bit,
         )
-        ir = sub.to_ir(f"Subtractor{n_bits}_{fsa_name}", with_clock=True, with_reset=True)
+        ir = sub.to_ir(f"Subtractor{n_bits}_{fsa_name}")
 
         vecs = SubtractorTestVectors(
             a_w=n_bits,

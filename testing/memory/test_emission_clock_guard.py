@@ -1,10 +1,4 @@
-"""Emission clock guard: sequential primitives cannot emit clockless RTL; async ROMs may.
-
-Custom-verilog primitives tag their internal registers `_no_emit_drive`, so the guard must count
-ALL registers and clock-needing memories — while a write-less, unregistered ROM (`initial` +
-`assign` only) legitimately emits without a clock.
-"""
-import pytest
+"""Clock requirements propagate through sequential children. Async ROMs can remain clockless."""
 
 from spire import Component, Input, IORecord, Output, UInt, Bool
 from spire.expr import Register, reset_shared_cache
@@ -45,15 +39,9 @@ class _RomTop(Component):
         self.io.dout <<= rom.io.read_data
 
 
-def test_fifo_explicit_clockless_emit_raises_instead_of_clockless_rtl():
-    reset_shared_cache()
-    with pytest.raises(ValueError, match="with_clock=True"):
-        _FifoTop().to_verilog("fifo_top", with_clock=False)  # default (None) would auto-add the clock
-
-
 def test_fifo_with_clock_emits_clocked_rtl():
     reset_shared_cache()
-    v = _FifoTop().to_verilog("fifo_top", with_clock=True, with_reset=True)
+    v = _FifoTop().to_verilog("fifo_top")
     assert "posedge clk" in v and " clk;" in v
 
 
@@ -66,19 +54,16 @@ def test_async_rom_emits_clockless():
 
 def test_registered_rom_requires_clock():
     reset_shared_cache()
-    with pytest.raises(ValueError, match="with_clock=True"):
-        _RomTop(registered=True).to_verilog("rom_top", with_clock=False)
-    v = _RomTop(registered=True).to_verilog("rom_top", with_clock=True, with_reset=True)
-    assert "posedge clk" in v
+    v = _RomTop(registered=True).to_verilog("rom_top")
+    assert "posedge clk" in v and " rst" not in v
 
 
-def test_plain_register_still_guarded():
+def test_plain_register_infers_clock_and_reset():
     reset_shared_cache()
-    m = SpireIR("plain", with_clock=False, with_reset=False)
+    m = SpireIR("plain")
     d = m.input(UInt(4), "d")
     q = m.output(UInt(4), "q")
     r = Register(UInt(4), init=0, name="r")
     r <<= d
     q <<= r
-    with pytest.raises(ValueError, match="no clock"):
-        m.to_verilog()
+    assert "always @(posedge clk or posedge rst)" in m.to_verilog()

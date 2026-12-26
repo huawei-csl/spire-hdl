@@ -72,7 +72,7 @@ def build_prefix_adder_from_matrix(
     nodes = _normalize_P(n, P)
     if depth_optimize:
         depth, best_k, _, _ = analyze_prefix_matrix(n, nodes)
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
 
     a = m.input(UInt(n), "a")
     b = m.input(UInt(n), "b")

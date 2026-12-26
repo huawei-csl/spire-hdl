@@ -54,7 +54,7 @@ def _reset_seq() -> None:
 
 
 def _build_seq(name: str):
-    m = SpireIR(name, with_clock=True, with_reset=False)
+    m = SpireIR(name)
     x   = m.input(Bool(), "x")
     out = m.output(UInt(1), "out")
     reg = m.reg(Seq.typ, "state_reg", init=Seq.S0)
@@ -158,7 +158,7 @@ def _reset_op() -> None:
 
 
 def _build_decoder(name: str):
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     op_in = m.input(Op.typ, "op")
     mem   = m.output(Bool(), "mem_en")      # LOAD | STORE
     we    = m.output(Bool(), "we")          # STORE

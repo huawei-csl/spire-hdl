@@ -33,7 +33,7 @@ from spire.simulator import Simulator
 
 
 def _eval_expr(e: Expr) -> int:
-    m = SpireIR("Eval", with_clock=False, with_reset=False)
+    m = SpireIR("Eval")
     sim = Simulator(m)
     return sim.peek(e)
 
@@ -70,7 +70,7 @@ def _assert_fp_match(got_bits: int, expected_bits: int, *, require_bit_exact: bo
 
 def test_sim_composite_register_floating_point():
     ft = FloatingPointType(exponent_width=5, fraction_width=10)
-    m = SpireIR("FpAggReg", with_clock=True, with_reset=False)
+    m = SpireIR("FpAggReg")
 
     x = m.input(UInt(ft.width_total), "x")
 
@@ -190,7 +190,7 @@ def test_floating_point_mul_matches_subnormal_vectors():
 
 def _build_fp_binop_module(op_name: str) -> SpireIR:
     ft = FloatingPointType(exponent_width=5, fraction_width=10)
-    m = SpireIR(f"FpAgg{op_name.title()}", with_clock=False, with_reset=False)
+    m = SpireIR(f"FpAgg{op_name.title()}")
 
     a_bits = m.input(UInt(ft.width_total), "a")
     b_bits = m.input(UInt(ft.width_total), "b")
@@ -267,7 +267,7 @@ _FP16_MUL_VECTORS = [(1.5, 2.0), (1.25, -0.5), (-2.0, -2.0), (0.5, 0.5)]
 
 def _build_fp_binop_module_with_cfg(op_name: str, adder_cfg=None, mult_cfg=None) -> SpireIR:
     ft = FloatingPointType(exponent_width=5, fraction_width=10)
-    m = SpireIR(f"FpAgg{op_name.title()}Cfg", with_clock=False, with_reset=False)
+    m = SpireIR(f"FpAgg{op_name.title()}Cfg")
 
     a_bits = m.input(UInt(ft.width_total), "a")
     b_bits = m.input(UInt(ft.width_total), "b")

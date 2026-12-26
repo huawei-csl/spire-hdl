@@ -369,7 +369,8 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
 
     Supports operands with different bit-widths.
 
-    Modifies the expression graph in-place. Call before to_ir().
+    Modifies the expression graph in-place. Call before to_ir(). Inline children
+    and wiring to instances belong to this graph. Shared definitions stay intact.
     """
     outputs = [sig for sig in component.get_ios().signals() if sig.kind == "output"]
 
@@ -388,8 +389,11 @@ def replace_arithmetic_ops(component, config: ArithmeticConfig | ArithmeticAutoC
         if hasattr(node, "parts"):
             for part in node.parts:
                 walk(part)
-        if isinstance(node, Signal) and node._driver is not None:
+        if isinstance(node, Signal):
             walk(node._driver)
+            if node._source_instance is not None:
+                for pin in node._source_instance.inputs:
+                    walk(pin)
         order.append(node)
 
     for sig in outputs:

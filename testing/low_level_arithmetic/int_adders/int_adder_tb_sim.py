@@ -24,7 +24,7 @@ def int_adders_tb_sim():
         fsa_cls=RippleCarryFinalAdder,
         full_output_bit=full_output_bit,
     )
-    ir = adder.to_ir(f"PrefixAdder{n_bits}", with_clock=True, with_reset=True)
+    ir = adder.to_ir(f"PrefixAdder{n_bits}")
 
 
     vecs = AdderTestVectors(

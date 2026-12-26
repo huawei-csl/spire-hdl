@@ -250,7 +250,6 @@ def test_build_adder_spire_and_aig(use_operator: bool, enc: Encoding):
     comp = _make_adder_component(cfg, signed)
     ir = comp.to_ir(
         f"Add_{'op' if use_operator else 'struct'}_{enc.name}",
-        with_clock=True, with_reset=True,
     )
     vecs = _adder_vectors(signed)
 
@@ -273,7 +272,6 @@ def test_build_multiplier_spire_and_aig(use_operator: bool, enc: Encoding):
     comp = _make_multiplier_component(cfg, signed)
     ir = comp.to_ir(
         f"Mul_{'op' if use_operator else 'struct'}_{enc.name}",
-        with_clock=True, with_reset=True,
     )
     vecs = _mul_vectors(signed)
 
@@ -300,7 +298,7 @@ def test_signed_add_sext_in_aig():
     reset_shared_cache()
     cfg = AdderConfig(use_operator=True, encoding=Encoding.twos_complement, optim_type="area")
     comp = _make_adder_component(cfg, signed=True)
-    ir = comp.to_ir("SignedAddSext", with_clock=True, with_reset=True)
+    ir = comp.to_ir("SignedAddSext")
 
     witnesses = [
         (-1, 1, 0),       # the smoking gun: bit 8 must be 0, not 1
@@ -337,7 +335,7 @@ def test_signed_sub_sext_in_aig():
             pass
 
     comp = SubWrap()
-    ir = comp.to_ir("SignedSubSext", with_clock=True, with_reset=True)
+    ir = comp.to_ir("SignedSubSext")
 
     witnesses = [
         (1, -1, 2),        # 1 - (-1) = 2, but both sign bits need extension

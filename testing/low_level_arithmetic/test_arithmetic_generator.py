@@ -28,7 +28,6 @@ def test_generate_multiplier_api_with_artifacts_and_sim(tmp_path: Path):
         ppa_opt=PPAOption.CARRY_SAVE_TREE,
         fsa_opt=FSAOption.RIPPLE_CARRY,
         input_encoding=Encoding.unsigned,
-        with_clock=False,
     )
     actions = GenerationActions(
         verilog_out=tmp_path / "mul.v",
@@ -82,7 +81,6 @@ def test_generate_multiplier_api_with_testbench_output_no_vcd(tmp_path: Path):
         ppa_opt=PPAOption.ACCUMULATOR_TREE,
         fsa_opt=FSAOption.RIPPLE_CARRY,
         input_encoding=Encoding.unsigned,
-        with_clock=False,
     )
     tb_path = tmp_path / "mul_tb.v"
     actions = GenerationActions(

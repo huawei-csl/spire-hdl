@@ -26,8 +26,8 @@ from spire.composite.floating_point import FloatingPointType  # noqa: E402
 from spire.composite.record import Record, RecordType  # noqa: E402
 from spire.composite.register import CompositeRegister  # noqa: E402
 from spire.io_record import IORecord, Flipped, connect, forward  # noqa: E402
-from spire.ir import SpireIR  # noqa: E402
-from spire.component import Component, CustomVerilogComponent, ImportedComponent  # noqa: E402
+from spire.ir import Instance, SpireIR  # noqa: E402
+from spire.component import Component, Definition, CustomVerilogComponent, ImportedComponent  # noqa: E402
 from spire.component_verified import VerifiedComponent, BuildPolicy, build_context  # noqa: E402
 from spire.simulator import Simulator  # noqa: E402
 from spire.passes.selection_emission import (  # noqa: E402
@@ -36,7 +36,7 @@ from spire import reduce  # noqa: E402  # submodule: spire.reduce.max_(...) etc.
 from spire.pipeline import pipeline  # noqa: E402
 
 __all__ = [
-    "Component", "SpireIR", "CustomVerilogComponent", "ImportedComponent", "VerifiedComponent",
+    "Component", "Definition", "SpireIR", "Instance", "CustomVerilogComponent", "ImportedComponent", "VerifiedComponent",
     "BuildPolicy", "build_context",
     "IORecord", "Input", "Output", "Flipped", "connect", "forward",
     "HDLValue", "Signal", "Wire", "Register", "CompositeRegister", "pipeline",

@@ -3,7 +3,7 @@ from spire.ir import SpireIR
 from spire.simulator import Simulator
 
 # 4-bit accumulator: acc <<= acc + din
-m = SpireIR("Accu", with_clock=True, with_reset=True)
+m = SpireIR("Accu")
 din = m.input(UInt(4), "din")
 acc = m.reg(UInt(4), "acc", init=0)
 y = m.output(UInt(4), "y")

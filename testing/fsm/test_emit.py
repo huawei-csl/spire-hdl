@@ -42,7 +42,7 @@ def test_apply_encoding_updates_state_class_values_dict():
 def test_apply_encoding_propagates_to_existing_expression_tree():
     """The mutation should be visible to Exprs that referenced the Const
     objects *before* apply_encoding was called."""
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     sel = m.input(Bool(), "sel")
     out = m.output(S.typ, "out")
     # Capture the Expr now; verify post-apply that the Const values changed.

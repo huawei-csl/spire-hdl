@@ -7,7 +7,7 @@ from spire.ir import SpireIR
 
 
 def test_snapshot_records_no_wires_for_empty_block():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     snap = SharedCacheSnapshot()
     with snap:
         pass
@@ -15,7 +15,7 @@ def test_snapshot_records_no_wires_for_empty_block():
 
 
 def test_snapshot_captures_wires_added_inside_with():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
     snap = SharedCacheSnapshot()
@@ -30,7 +30,7 @@ def test_snapshot_captures_wires_added_inside_with():
 
 
 def test_snapshot_excludes_wires_added_before_with():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     a = m.input(UInt(8), "a")
     b = m.input(UInt(8), "b")
 
@@ -45,14 +45,14 @@ def test_snapshot_excludes_wires_added_before_with():
     # Only wires created inside the with-block should be in new_wires.
     # Check by object identity (Signal.__eq__ builds an Expr, so the usual
     # `in` / `.index()` operations don't work).
-    from spire.expr import _SharedCache
+    from spire.sharing import shared_cache
     new_ids = {id(w) for w in snap.new_wires}
-    pre_ids = {id(w) for w in _SharedCache.wires[:snap._start_idx]}
+    pre_ids = {id(w) for w in shared_cache().wires[:snap._start_idx]}
     assert new_ids.isdisjoint(pre_ids)
 
 
 def test_two_consecutive_snapshots_dont_overlap():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     a = m.input(UInt(8), "a")
 
     snap1 = SharedCacheSnapshot()
@@ -75,7 +75,7 @@ def test_two_consecutive_snapshots_dont_overlap():
 
 
 def test_nested_snapshots():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     a = m.input(UInt(8), "a")
     outer = SharedCacheSnapshot()
     inner = SharedCacheSnapshot()
@@ -92,7 +92,7 @@ def test_nested_snapshots():
 
 
 def test_new_wires_live_query_during_block():
-    m = SpireIR("t", with_clock=False, with_reset=False)
+    m = SpireIR("t")
     a = m.input(UInt(8), "a")
     snap = SharedCacheSnapshot()
     with snap:

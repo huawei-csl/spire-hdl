@@ -31,7 +31,7 @@ def _top_from(ram_factory, io_fields, wiring):
             wiring(self, ram)
 
     reset_shared_cache()
-    return Top().to_ir(name="ram_top", with_clock=True, with_reset=True)
+    return Top().to_ir(name="ram_top")
 
 
 # ---------------------------------------------------------------------------

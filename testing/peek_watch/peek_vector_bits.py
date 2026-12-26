@@ -2,7 +2,7 @@ from spire.expr import Bool, UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator  # your simulator with peek/watch
 
-m = SpireIR("VecBits", with_clock=False, with_reset=False)
+m = SpireIR("VecBits")
 v = m.input(UInt(8), "v")
 low4 = m.output(UInt(4), "low4"); low4 <<= v[3:0]
 sim = Simulator(m)

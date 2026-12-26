@@ -4,7 +4,7 @@ Component Example - Defining and Instantiating Components
 This example demonstrates:
 1. How to define a custom Component with IO ports (IORecord + Input/Output)
 2. How to instantiate and use components
-3. How to compose components hierarchically with inline()
+3. How to mix explicit module instances with inline components
 4. How to generate Verilog and simulate directly from a Component
 """
 
@@ -50,7 +50,7 @@ class Comparator(Component):
 # Example 3: Hierarchical Component - Adder with Compare
 # =======================================================
 class AdderWithCompare(Component):
-    """A hierarchical component that instantiates other components."""
+    """An adder submodule with comparison logic in the parent."""
 
     def __init__(self, width: int = 8):
         self.width = width
@@ -63,13 +63,14 @@ class AdderWithCompare(Component):
         self.elaborate()
 
     def elaborate(self):
-        # Instantiate an adder; its logic is embedded automatically when its IO is wired.
-        adder = Adder(width=self.width)
+        # Each call to the definition creates a fresh set of instance pins.
+        adder_def = Adder.define(width=self.width)
+        adder = adder_def()
         adder.io.a <<= self.io.a
         adder.io.b <<= self.io.b
         self.io.sum <<= adder.io.sum
 
-        # Instantiate a comparator to check if sum > a.
+        # An ordinary constructor call keeps the comparison logic inline.
         comparator = Comparator(width=self.width + 1)
         comparator.io.a <<= adder.io.sum
         comparator.io.b <<= self.io.a
@@ -103,15 +104,14 @@ if __name__ == "__main__":
     print("=" * 60)
     print("Example 4: Simulation")
     print("=" * 60)
-    # Simulate the adder directly — Simulator lowers the Component internally.
-    sim = Simulator(Adder(width=8))
+    sim = Simulator(adder_compare)
     sim.set("a", 10)
     sim.set("b", 20)
     sim.eval()
 
     outputs = sim.peek_outputs()
     print("Input a=10, b=20")
-    print(f"Output sum={outputs['sum']}")
-    assert outputs["sum"] == 30, "Adder simulation failed!"
+    print(f"Outputs {outputs}")
+    assert outputs == {"sum": 30, "sum_greater_than_a": 1}
     print("✓ Simulation passed!")
     print()

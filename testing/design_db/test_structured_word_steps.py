@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, write_lean_project)
-from spire.design_db.lean.structured import Fold, IRComposite, cons, head, tail, zip_with
+from spire.backends.lean import LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, write_lean_project
+from spire.design_db.lean.bridge import lake_build
+from spire.structured import Fold, IRComposite, cons, head, tail, zip_with
 from spire.expr import Const, SInt, UInt, fit_width
 from spire.ir import SpireIR
 from spire.simulator import Simulator
@@ -44,6 +44,15 @@ def _check_lean(tmp_path, ir, module, inputs, outputs, vectors):
     return text, got
 
 
+def test_strided_positions_match_lean(tmp_path):
+    from test_structured_trace import flip_positions
+
+    ir = flip_positions(lambda k: 2 * k + 1)
+    vectors = [{"x": x} for x in range(64)]
+    text, _ = _check_lean(tmp_path, ir, "Strided", {"x": 6}, ["y"], vectors)
+    assert "((2 * k) + 1)" in text
+
+
 def _mac_step(t, minus=False):
     def step(acc, e):                                     # acc: [s];  e: [a_l, b_l]
         s, a, b = head(acc), head(e), head(tail(e))
@@ -58,7 +67,7 @@ def _pairs(ir, w=8, signed=False, K=2):
 
 def test_dot_product_fold(tmp_path):
     K = 4
-    ir = SpireIR("dot", with_clock=False, with_reset=False)
+    ir = SpireIR("dot")
     dot = Fold(_mac_step(UInt(18)), IRComposite([Const(0, UInt(18))]), _pairs(ir, K=K))
     s = ir.output(UInt(18), "s")
     s <<= dot[0]
@@ -72,7 +81,7 @@ def test_dot_product_fold(tmp_path):
 
 def test_matmul_outer_product_fold(tmp_path):
     N, K, W, OW = 2, 3, 4, 10
-    ir = SpireIR("mm", with_clock=False, with_reset=False)
+    ir = SpireIR("mm")
     A = IRComposite([[ir.input(UInt(W), f"a{i}{l}") for l in range(K)] for i in range(N)])
     B = IRComposite([[ir.input(UInt(W), f"b{l}{j}") for j in range(N)] for l in range(K)])
 
@@ -100,7 +109,7 @@ def test_matmul_outer_product_fold(tmp_path):
 
 def test_signed_multiply_subtract_fold(tmp_path):
     K = 3
-    ir = SpireIR("smac", with_clock=False, with_reset=False)
+    ir = SpireIR("smac")
     acc = Fold(_mac_step(SInt(14), minus=True), IRComposite([Const(0, SInt(14))]), _pairs(ir, 6, True, K))
     s = ir.output(SInt(14), "s")
     s <<= acc[0]
@@ -116,7 +125,7 @@ def test_signed_multiply_subtract_fold(tmp_path):
 
 def test_subtracting_unsigned_leaves(tmp_path):
     """The difference of two unsigned leaves is exact, also when negative."""
-    ir = SpireIR("ud", with_clock=False, with_reset=False)
+    ir = SpireIR("ud")
     f = Fold(lambda acc, e: cons(fit_width(head(acc) + (head(e) - head(tail(e))), SInt(12)), []),
              IRComposite([Const(0, SInt(12))]), _pairs(ir, K=2))
     s = ir.output(SInt(12), "s")
@@ -128,7 +137,7 @@ def test_subtracting_unsigned_leaves(tmp_path):
 
 def test_bitwise_step_on_signed_leaves(tmp_path):
     """`&` and `^` of signed words are signed, so the sum extends their sign."""
-    ir = SpireIR("sb", with_clock=False, with_reset=False)
+    ir = SpireIR("sb")
     f = Fold(lambda acc, e: cons(fit_width(head(acc) + ((head(e) & head(tail(e))) ^ head(e)), SInt(12)), []),
              IRComposite([Const(0, SInt(12))]), _pairs(ir, signed=True, K=2))
     s = ir.output(SInt(12), "s")
@@ -140,7 +149,7 @@ def test_bitwise_step_on_signed_leaves(tmp_path):
 
 def test_shared_subexpression_is_one_gate(tmp_path):
     """`p = a * b` used twice in a step is one multiplier per entry, and the Lean model agrees."""
-    ir = SpireIR("sh", with_clock=False, with_reset=False)
+    ir = SpireIR("sh")
 
     def step(acc, e):
         p = head(e) * head(tail(e))
@@ -156,7 +165,7 @@ def test_shared_subexpression_is_one_gate(tmp_path):
 
 
 def test_misuse_is_refused():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     over, init = _pairs(ir), IRComposite([Const(0, UInt(18))])
     with pytest.raises(TypeError, match="fit it with fit_width"):               # the sum is 19 bits wide
         Fold(lambda acc, e: cons(head(acc) + head(e) * head(tail(e)), []), init, over)

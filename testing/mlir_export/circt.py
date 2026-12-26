@@ -51,13 +51,16 @@ def check_mlir_against_verilog(gate_mlir: str, gold_verilog: str, tmp_path: Path
     if not memories:
         _run(["circt-verilog", "gold.v", "-o", "gold.mlir"], tmp_path)
         _run([*_FIRTOOL, "gold.mlir", "-o", "gold.sv"], tmp_path)
-    read = ["read_verilog -sv gate.sv", f"read_verilog -sv gold.{'v' if memories else 'sv'}", "proc", "flatten",
-            "memory -nomap", "memory_map", "async2sync", "opt_clean"]
+    # Child modules can have identical names on the two sides. Resolve each hierarchy in isolation.
+    read = ["read_verilog -sv gate.sv", "hierarchy -check -top gate", "proc", "flatten", "design -stash mlir",
+            f"read_verilog -sv gold.{'v' if memories else 'sv'}", "hierarchy -check -top gold", "proc", "flatten",
+            "design -copy-from mlir gate", "memory -nomap", "memory_map", "async2sync", "opt_clean"]
     prove = ["miter -equiv -ignore_gold_x -make_assert -flatten gold gate miter", "hierarchy -top miter", "opt",
              f"sat -verify -prove-asserts -enable_undef -set-def-inputs -seq {steps} -set-init-zero miter"]
     if induction:
-        # Hide the temporaries CIRCT names itself: equal names on the two sides do not mean equal values.
-        induct = ["rename -hide w:casez_tmp* w:_GEN*", "equiv_make gold gate equiv", "hierarchy -top equiv",
+        # CIRCT temporaries, including those under flattened instance paths, can differ between designs.
+        induct = ["rename -hide w:casez_tmp* w:_GEN* w:*.casez_tmp* w:*._GEN*",
+                  "equiv_make gold gate equiv", "hierarchy -top equiv",
                   "opt -fast", "equiv_simple", f"equiv_induct -seq {steps}", "equiv_status -assert"]
         _run(yosys_argv(read + induct), tmp_path)
     _run(yosys_argv(read + prove), tmp_path)

@@ -69,7 +69,7 @@ def sign_magnitude_encoder_decoder_tb_sim():
 
         encoder = TwosComplementToSignMagnitudeEncoder(width=width, clip_most_negative=clip_most_negative)
         encoder_module = encoder.to_ir(
-            f"TwosComplementToSignMagnitudeEncoder{width}_{suffix}", with_clock=False, with_reset=False
+            f"TwosComplementToSignMagnitudeEncoder{width}_{suffix}"
         )
         _run_component(
             encoder_module,
@@ -90,7 +90,7 @@ def sign_magnitude_encoder_decoder_tb_sim():
 
         decoder = SignMagnitudeToTwosComplementDecoder(width=width, clip_most_negative=clip_most_negative)
         decoder_module = decoder.to_ir(
-            f"SignMagnitudeToTwosComplementDecoder{width}_{suffix}", with_clock=False, with_reset=False
+            f"SignMagnitudeToTwosComplementDecoder{width}_{suffix}"
         )
         _run_component(
             decoder_module,

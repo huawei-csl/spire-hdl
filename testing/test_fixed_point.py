@@ -19,7 +19,7 @@ def test_sim_composite_register():
     # ---------------------------------------------
     # Build module
     # ---------------------------------------------
-    m = SpireIR("AggRegDemo", with_clock=True, with_reset=False)
+    m = SpireIR("AggRegDemo")
 
     # Integer input (8-bit unsigned)
     x = m.input(UInt(8), "x")
@@ -98,7 +98,7 @@ def test_sim_composite_register():
 
 # Small helper: evaluate an Expr to an integer using the simulator
 def _eval_expr(e: Expr) -> int:
-    m = SpireIR("FPTest", with_clock=False, with_reset=False)
+    m = SpireIR("FPTest")
     sim = Simulator(m)
     return sim.peek(e)
 

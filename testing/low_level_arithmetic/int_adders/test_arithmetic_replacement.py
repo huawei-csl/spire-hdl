@@ -84,7 +84,7 @@ def test_replace_add():
     # After replacement: Op2<+> is gone, replaced by bitwise ops
     comp = _AdderOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    ir = comp.to_ir("ReplacedAdder", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedAdder")
 
     report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<+>", 0) == 0
@@ -111,7 +111,7 @@ def test_replace_sub():
     # After replacement: Op2<-> is gone
     comp = _SubtractorOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    ir = comp.to_ir("ReplacedSubtractor", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedSubtractor")
 
     report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<->", 0) == 0
@@ -138,7 +138,7 @@ def test_replace_mul():
     # After replacement: Op2<*> is gone
     comp = _MultiplierOp(N_BITS)
     replace_arithmetic_ops(comp, CONFIG)
-    ir = comp.to_ir("ReplacedMultiplier", with_clock=True, with_reset=True)
+    ir = comp.to_ir("ReplacedMultiplier")
 
     report_after = ir.analyze()
     assert report_after.by_class_incl_typ.get("Op2<*>", 0) == 0

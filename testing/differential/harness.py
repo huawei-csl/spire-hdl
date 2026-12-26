@@ -40,7 +40,7 @@ def exhaustive(*widths):
 def fresh_ir(name: str) -> SpireIR:
     """Combinational design with a clean shared-wire cache (deterministic emission per test)."""
     reset_shared_cache()
-    return SpireIR(name, with_clock=False, with_reset=False)
+    return SpireIR(name)
 
 
 def output_like(m: SpireIR, expr, name: str):

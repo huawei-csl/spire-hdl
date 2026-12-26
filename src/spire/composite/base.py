@@ -134,7 +134,7 @@ class HDLComposite[Layout: HDLCompositeType](HDLValue[Layout], Assignable):
     def _directed_leaves(self) -> "List[Tuple[Signal, str]]":
         """(leaf, direction) pairs — the view connect() consumes. A plain bundle reports each
         leaf's own kind; a flipped view reports them reversed (see view_as_flipped)."""
-        return [(leaf, leaf.kind) for leaf in self.signals()]
+        return [(leaf, getattr(leaf, "_pin_direction", leaf.kind)) for leaf in self.signals()]
 
     def view_as_flipped(self) -> "_FlippedView":
         """A non-mutating, direction-reversed *view* for expressing 'inside' orientation at

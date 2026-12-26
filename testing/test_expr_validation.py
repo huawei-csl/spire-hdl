@@ -46,7 +46,7 @@ def test_literal_slices_and_resizes_emit_without_bit_selects():
 
 
 def test_structured_concat_skips_empty_parts_and_preserves_bit_order():
-    from spire.design_db.lean.structured import IRComposite
+    from spire.structured import IRComposite
 
     packed = IRComposite([[True], [], [False]])
     assert expr_to_verilog(packed) == "{{1'b0}, {1'b1}}"
@@ -55,7 +55,7 @@ def test_structured_concat_skips_empty_parts_and_preserves_bit_order():
 
 
 def test_symbolic_leaf_rejected_at_emission():
-    from spire.design_db.lean.structured.symbolic import SymLeaf, var
+    from spire.structured.symbolic import SymLeaf, var
 
     with pytest.raises(RuntimeError, match="symbolic leaf"):
         expr_to_verilog(SymLeaf(Bool(), var("x")))

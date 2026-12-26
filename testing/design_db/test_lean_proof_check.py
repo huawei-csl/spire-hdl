@@ -170,13 +170,13 @@ def test_missing_sandbox_never_downgrades(monkeypatch):
 
 
 def test_old_slot_uses_its_own_toolchain(tmp_path, monkeypatch):
-    from spire.design_db.lean import bridge
+    from spire.backends.lean import project
     import os
     home = Path(os.environ.get('ELAN_HOME', Path.home() / '.elan'))
     if not (home / 'toolchains/leanprover--lean4---v4.33.1').exists():
         pytest.skip('older toolchain not installed')
     with monkeypatch.context() as patch:
-        patch.setattr(bridge, 'LEAN_TOOLCHAIN', 'leanprover/lean4:v4.33.1')
+        patch.setattr(project, 'LEAN_TOOLCHAIN', 'leanprover/lean4:v4.33.1')
         s = frozen_slot(tmp_path / 'legacy', proof_check='basic')
     db = DesignDB.open(s['db'])
     record = read_verification(db, s['key'])

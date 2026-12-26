@@ -60,6 +60,15 @@ class Aiger:
     o_names: List[Optional[str]] = field(default_factory=list)
     comments: List[str] = field(default_factory=list)
 
+    uninit: set[int] = field(default_factory=set)
+
+    def add_latch(self, lit: int, nxt: int, init: Optional[int]) -> None:
+        if init == lit:
+            self.uninit.add(lit)
+        elif init not in (None, 0):
+            raise ValueError(f"Latch init {init} is not supported")
+        self.latches.append((lit, nxt))
+
     def recompute_maxvar(self) -> int:
         m = 0
         for lit in self.inputs:
@@ -239,12 +248,10 @@ def read_aiger(path: str) -> Aiger:
             for _ in range(I):
                 lit = read_ascii_int_line(f)
                 aig.inputs.append(lit)
-            # Latches (lit next [init]); latches power on at 0
+            # Latches (lit next [init])
             for _ in range(L):
                 lit, nxt, init = read_ascii_latch_line(f, expect_lit=0)
-                if init not in (None, 0, lit):
-                    raise ValueError(f"Latch init {init} is not supported, could be added in a few lines")
-                aig.latches.append((lit, nxt))
+                aig.add_latch(lit, nxt, init)
             # Outputs
             for _ in range(O):
                 lit = read_ascii_int_line(f)
@@ -265,9 +272,7 @@ def read_aiger(path: str) -> Aiger:
             for i in range(L):
                 _, nxt, init = read_ascii_latch_line(f)
                 lit = 2 * (I + i + 1)
-                if init not in (None, 0, lit):
-                    raise ValueError(f"Latch init {init} is not supported, could be added in a few lines")
-                aig.latches.append((lit, nxt))
+                aig.add_latch(lit, nxt, init)
             # Outputs (ASCII), one per line
             for _ in range(O):
                 lit = read_ascii_int_line(f)
@@ -412,9 +417,9 @@ def get_aag_lines(aig: Aiger, strip: bool = False, extra_comments: Optional[List
     for lit in aig.inputs:
         lines.append(f"{lit}")
 
-    # Latches (power on at 0; accepted init tokens all mean that and are normalized away)
+    # A latch initialized to its own literal has unspecified startup.
     for lit, nxt in aig.latches:
-        lines.append(f"{lit} {nxt}")
+        lines.append(f"{lit} {nxt} {lit}" if lit in aig.uninit else f"{lit} {nxt}")
 
     # Outputs
     for lit in aig.outputs:

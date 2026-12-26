@@ -1,6 +1,6 @@
 """SpireIR -> MLIR text in CIRCT's hw / comb / seq dialects.
 
-The result is one flat ``hw.module`` for ``circt-opt``, ``firtool`` and friends. Emission is plain text, so Spire needs
+Each definition becomes one ``hw.module`` for ``circt-opt`` and ``firtool``. Emission is plain text, so Spire needs
 no MLIR or CIRCT installation. comb operands must already have the size of the result, which is Spire's own rule that
 every node evaluates at its own width (docs/README_semantics.md §2): each operand is resized explicitly, and no width
 isolation, CSE or other rewriting of the design is needed. See docs/README_mlir_export.md.
@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary
+from spire.hierarchy import module_symbols
 from spire.memory import _ArrayIndex, _MemoryArray
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor
@@ -18,7 +19,6 @@ _ARITH = {"+": "add", "-": "sub", "*": "mul"}
 _BITWISE = {"&": "and", "|": "or", "^": "xor", "nand": "and"}
 _SHIFT = {"<<": "shl", ">>": "shru"}   # `>>` is logical for signed operands too (README_semantics.md §4)
 _COMPARE = {"==": "eq", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
-_BLACKBOX = "belongs to a blackbox component: custom_verilog() has no MLIR form, and there is no elaborate() model"
 
 
 def _literal(value: int, width: int) -> str:
@@ -37,26 +37,23 @@ class _MlirEmitter(ExprVisitor[str]):
         self._next = 0
         self._constants: Dict[Tuple[int, int], str] = {}
         self._clock: Optional[str] = None
-        self._port_ids = {id(p) for p in ir._ports}
         self._firmem: Dict[int, str] = {}   # id(memory) -> type, for the memories emitted as seq.firmem
 
     # ------------------------------------------------------------- module
 
-    def run(self) -> str:
+    def run(self, symbols) -> str:
         ir = self.ir
-        if getattr(ir.component, "_is_blackbox", False):   # also one without outputs, which no visit would reach
-            raise NotImplementedError(f"'{ir.name}' {_BLACKBOX}")
-        for s in [*ir._ports, *ir._internals_of(("reg", "mem"))]:   # the only names that reach the output
+        if ir.is_blackbox:
+            raise NotImplementedError(f"{ir.name} is a blackbox without an elaborate() model")
+        for s in [*ir._ports, *ir._internals_of(("reg", "mem")), *(p for i in ir._instances for p in i.outputs)]:
             if not is_legal_verilog_identifier(s.name):
                 raise ValueError(f"Signal name {s.name!r} ({s.kind}) is not a legal Verilog identifier — rename it")
-        clocked = ir._clocked_internals()
-        if clocked and not ir.with_clock:
-            raise ValueError(f"Registers/memories present (e.g. '{clocked[0].name}') but the module has "
-                             f"no clock input; emit with with_clock=True")
-        if clocked:
+        if ir._clocked_internals():
             self._clock = self._op(f"seq.to_clock %{ir.clk.name}")
         for m in ir._internals_of(("mem",)):
             self._declare_memory(m)
+        for inst in ir._instances:
+            self._instance(inst, symbols[inst.target])
         for r in ir._internals_of(("reg",)):
             self._register(r)
         for m in ir._internals_of(("mem",)):
@@ -67,7 +64,22 @@ class _MlirEmitter(ExprVisitor[str]):
         self.lines.append(f"hw.output {values} : {types}" if outputs else "hw.output")
         ports = ", ".join(f"in %{p.name}: i{p.typ.width}" if p.kind == "input" else f"out {p.name}: i{p.typ.width}"
                           for p in ir._ports)
-        return "\n".join([f"hw.module @{ir.name}({ports}) {{", *(f"  {line}" for line in self.lines), "}", ""])
+        return "\n".join([f"hw.module @{symbols[ir]}({ports}) {{", *(f"  {line}" for line in self.lines), "}", ""])
+
+    def _instance(self, inst, symbol):
+        # hw.module is a graph region. Named results can be used before their
+        # instance appears, including on feedback paths through child registers.
+        target = inst.target
+        inputs = [f"{p.name}: %{p.name}: i1" for p in (target.clk, target.rst) if p is not None]
+        outputs = []
+        for port, pin in inst.bindings():
+            if port.kind == "input":
+                inputs.append(f"{port.name}: {self.visit(pin)}: i{port.typ.width}")
+            else:
+                outputs.append(f"{port.name}: i{port.typ.width}")
+        results = ", ".join(self.visit(pin) for pin in inst.outputs)
+        self.lines.append(f'{results} = hw.instance "{inst.name}" @{symbol}({", ".join(inputs)}) '
+                          f'-> ({", ".join(outputs)})')
 
     def visit(self, e: Expr) -> str:
         value = super().visit(e)
@@ -124,12 +136,9 @@ class _MlirEmitter(ExprVisitor[str]):
         return self._constant(e.value, e.typ.width)
 
     def visit_signal(self, e: Signal) -> str:
-        # Inputs of embedded components keep their kind; only the design's own ports are module arguments.
-        if e.kind == "reg" or (e.kind == "input" and id(e) in self._port_ids):
+        if e.kind in ("input", "reg") or e._source_instance is not None:
             return f"%{e.name}"
         if e._driver is None:
-            if e._no_emit_drive:
-                raise NotImplementedError(f"'{e.name}' {_BLACKBOX}")
             raise ValueError(f"Signal '{e.name}' ({e.kind}) has no driver.")
         return self._fit(e._driver, e.typ.width)
 
@@ -186,7 +195,7 @@ class _MlirEmitter(ExprVisitor[str]):
             raise ValueError(f"Register '{r.name}' has no next-state assignment.")
         w = r.typ.width
         reset = ""
-        if self.ir.with_reset and not r._no_reset:
+        if not r._no_reset:
             init = r._init.value if r._init is not None else 0
             reset = f" reset async %{self.ir.rst.name}, {self._constant(init, w)}"
         self.lines.append(f"%{r.name} = seq.firreg {self._fit(r._driver, w)} clock {self._clock}{reset} : i{w}")
@@ -271,7 +280,11 @@ class _MlirEmitter(ExprVisitor[str]):
         return self._concat(merged[::-1])
 
 
-def ir_to_mlir(ir) -> str:
+def ir_to_mlir(ir, *, inline: bool = False) -> str:
     """Translate a :class:`~spire.ir.SpireIR` to MLIR text (``SpireIR.to_mlir()`` is the public entry point)."""
-    ir.collect_signals()
-    return _MlirEmitter(ir).run()
+    if inline:
+        ir = ir.for_backend()
+    else:
+        ir.collect_signals()
+    symbols = module_symbols(ir.definitions())
+    return "\n".join(_MlirEmitter(body).run(symbols) for body in symbols)

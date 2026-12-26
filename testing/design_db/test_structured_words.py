@@ -11,15 +11,15 @@ from pathlib import Path
 import pytest
 
 from spire.composite.array import Array
-from spire.design_db.lean.bridge import (LeanExportOptions, interface_to_lean, lake_build, ir_ports,
-                                         ir_to_lean, write_lean_project)
-from spire.design_db.lean.structured import IRComposite
-from spire.design_db.lean.structured.ir import NDSlice, _lean_type
+from spire.backends.lean import LeanExportOptions, interface_to_lean, ir_ports, ir_to_lean, write_lean_project
+from spire.design_db.lean.bridge import lake_build
+from spire.structured import IRComposite
+from spire.structured.ir import NDSlice
+from spire.backends.lean.structured import StructuredRenderer, _lean_type
 from spire.expr import Const, UInt
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 
-pytestmark = pytest.mark.lean   # needs lake: CI runs `pytest -m "not lean"`; run locally with `pytest -m lean`
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from test_lean_bridge import _lean_eval  # noqa: E402
@@ -30,7 +30,7 @@ def _words(ir, n, w=4):
 
 
 def test_array_to_nested_list():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     assert Array(a).to_nested_list() == a
     m = Array([Array(a[:2]), Array(a[2:])])
@@ -40,18 +40,19 @@ def test_array_to_nested_list():
 
 def test_ircomposite_takes_an_array_directly():
     from spire.composite.fixed_point import FixedPoint, FixedPointType
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     m = Array([Array(a[:2]), Array(a[2:])])
     direct, via_list = IRComposite(m), IRComposite(m.to_nested_list())
     assert direct.depth() == via_list.depth() == 2 and _lean_type(direct) == _lean_type(via_list)
-    assert direct.lean(lambda e: e.name) == via_list.lean(lambda e: e.name)
+    render = StructuredRenderer()
+    assert render.value(direct, lambda e: e.name) == render.value(via_list, lambda e: e.name)
     with pytest.raises(TypeError, match="no list form"):
         IRComposite(Array([FixedPoint(FixedPointType(width_total=8, width_frac=4, signed=False), name="q")]))
 
 
 def test_word_leaves_are_typed_as_bitvectors():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 4)
     vec = IRComposite(Array(a).to_nested_list())
     assert len(vec) == 4 and vec.typ.width == 16 and _lean_type(vec) == "List (BitVec 4)"
@@ -60,7 +61,7 @@ def test_word_leaves_are_typed_as_bitvectors():
 
 
 def test_indexing_gives_ndslice_with_word_default():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = _words(ir, 3)
     vec = IRComposite(a)
     x = vec[1]
@@ -72,15 +73,15 @@ def test_indexing_gives_ndslice_with_word_default():
 
 
 def test_bit_lists_keep_their_lean_form():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a = ir.input(UInt(3), "a")
     bits = IRComposite([a[0], a[1], a[2]])
     assert _lean_type(bits) == "List Bool"
-    assert bits.as_bitvec(lambda e: "t").startswith("pack 3 ")
+    assert StructuredRenderer().as_bitvec(bits, lambda e: "t").startswith("pack 3 ")
 
 
 def test_mixed_leaf_widths_are_refused():
-    ir = SpireIR("t", with_clock=False, with_reset=False)
+    ir = SpireIR("t")
     a, b = ir.input(UInt(4), "a"), ir.input(UInt(3), "b")
     with pytest.raises(ValueError, match="different widths"):
         IRComposite([a, b])
@@ -90,16 +91,17 @@ def test_mixed_leaf_widths_are_refused():
 
 def _word_design():
     """Row slices, a matrix element, a column, an out-of-range read and an adder on list elements."""
-    ir = SpireIR("words", with_clock=False, with_reset=False)
+    ir = SpireIR("words")
     a = _words(ir, 4)
     vec = IRComposite(Array(a).to_nested_list())
     mat = IRComposite(Array([Array(a[:2]), Array(a[2:])]).to_nested_list())     # [[a0, a1], [a2, a3]]
     outs = {
-        "row": (UInt(8), vec[1:3]),                                       # a1, a2 packed: a1 in the low bits
+        "row": (UInt(8), vec[1:3:1]),                                     # a1, a2 packed: a1 in the low bits
         "elem": (UInt(4), mat[1, 0]),                                     # a2
         "col": (UInt(8), mat[:, 1]),                                      # a1, a3
         "oob": (UInt(4), vec[9]),                                         # out of range: 0
         "sum": (UInt(5), vec[0] + vec[3]),                                # word leaves as adder operands
+        "nested": (UInt(4), IRComposite([vec[1], vec[3]])[0]),
     }
     for name, (t, e) in outs.items():
         o = ir.output(t, name)
@@ -107,6 +109,7 @@ def _word_design():
     return ir
 
 
+@pytest.mark.lean
 def test_word_lists_in_lean_match_the_simulator(tmp_path):
     ir = _word_design()
     ports = ir_ports(ir)
@@ -116,7 +119,7 @@ def test_word_lists_in_lean_match_the_simulator(tmp_path):
     (tmp_path / "WordsCircuit.lean").write_text(text)
     write_lean_project(tmp_path, ["Interface", "WordsCircuit"])
     lake_build(tmp_path, "WordsCircuit")
-    names = ["row", "elem", "col", "oob", "sum"]
+    names = ["row", "elem", "col", "oob", "sum", "nested"]
     rng = random.Random(3)
     vectors = [{f"a{k}": rng.randrange(16) for k in range(4)} for _ in range(25)]
     sim = Simulator(ir)
@@ -127,6 +130,6 @@ def test_word_lists_in_lean_match_the_simulator(tmp_path):
         sim.eval()
         got = [sim.get(n) for n in names]
         a = [vec[f"a{k}"] for k in range(4)]
-        assert got == [a[1] | a[2] << 4, a[2], a[1] | a[3] << 4, 0, a[0] + a[3]]
+        assert got == [a[1] | a[2] << 4, a[2], a[1] | a[3] << 4, 0, a[0] + a[3], a[1]]
         expected.append(got)
     assert _lean_eval(tmp_path, "WordsCircuit", {f"a{k}": 4 for k in range(4)}, names, vectors) == expected

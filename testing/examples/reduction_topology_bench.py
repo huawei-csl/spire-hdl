@@ -24,7 +24,7 @@ import aigverse
 
 
 def _ir(n, w, name="Bench"):
-    m = SpireIR(name, with_clock=False, with_reset=False)
+    m = SpireIR(name)
     return m, [m.input(UInt(w), f"x{i}") for i in range(n)]
 
 

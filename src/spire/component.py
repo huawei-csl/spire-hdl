@@ -1,4 +1,5 @@
 import abc
+from dataclasses import dataclass
 import warnings
 from typing import Dict, List, Optional
 
@@ -12,43 +13,102 @@ from spire.analyzer import GraphReport
 from spire.composite.record import CompositeRecord
 from spire.control_structures import fresh_condition_scope
 from spire.expr import HDLType, Signal, UInt
-from spire.memory import _MemoryArray
-from spire.visitor import expr_children
+from spire.sharing import expression_scope, shared_cache
 
 # Re-exported here so existing `from spire.component import IOCollector/...` keep working.
-from spire.ir import (SpireIR, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
+from spire.ir import (Instance, SpireIR, _PortGrouper, IOCollector, _SignalCollector, get_rand_hash)
+
+
+@dataclass(frozen=True, eq=False)
+class Definition:
+    """One elaborated module. Calling it allocates only the pins of a new occurrence."""
+
+    ir: SpireIR
+    _interface: CompositeRecord
+
+    def __call__(self) -> "ImportedComponent":
+        child = ImportedComponent(self._interface.get_wire_clone())
+        self._bind(child)
+        return child
+
+    def _bind(self, child: "Component") -> None:
+        # The IO tree preserves composite types and directions. IR bindings follow
+        # formal port order, which can differ from field order for imported designs.
+        pins = {pin.name: pin for pin in child.io.signals()}
+        inst = Instance(
+            "", self.ir,
+            [pins[p.name] for p in self.ir.data_ports("input")],
+            [pins[p.name] for p in self.ir.data_ports("output")],
+        )
+        for formal, pin in inst.bindings():
+            pin._pin_direction = formal.kind
+            if formal.kind == "output":
+                pin._source_instance = inst
+        child.definition = self
+        child._instance = inst
 
 
 class _ComponentMeta(abc.ABCMeta):
-    """Finalize each component once, after the outermost ``__init__`` returns."""
-
-    def __call__(cls, *args, **kwargs):
-        # Construction always elaborates with clean condition state: an enclosing if_ gates assignments, not
-        # elaboration, and pending if-chains cannot leak in either direction across the component boundary.
+    def _construct(cls, *args, **kwargs):
+        # An enclosing conditional gates wiring, never the child's elaboration.
         with fresh_condition_scope():
             obj = super().__call__(*args, **kwargs)
             obj._finalize()
+            return obj
+
+    def __call__(cls, *args, **kwargs):
+        custom = issubclass(cls, CustomVerilogComponent)
+        with expression_scope(module=custom):
+            obj = cls._construct(*args, **kwargs)
+            if not custom:
+                return obj
+
+            # Hand-written RTL always needs a boundary. Snapshot the model and
+            # keep the original IO as pins so aliases and constructor wiring survive.
+            from spire.hierarchy import localize_ports
+            ir = obj.to_ir()
+            if not ir._probes:
+                localize_ports(ir)
+        for pin in obj.get_ios().signals():
+            pin._scope = shared_cache().scope
+            if pin.kind == "output":
+                pin._driver = None
+        Definition(ir, obj.get_ios())._bind(obj)
         return obj
 
 
 class Component(abc.ABC, metaclass=_ComponentMeta):
-
     io: CompositeRecord
 
+    @classmethod
+    def define(cls, *args, **kwargs) -> Definition:
+        """Elaborate once in the active build context. Each call creates a distinct definition."""
+        with expression_scope(module=True):
+            body = cls._construct(*args, **kwargs)
+            interface = body.get_ios()
+            for port in interface.signals():
+                if port.kind == "input" and port._driver is not None:
+                    raise ValueError(f"Bind {body.name}.{port.name} on the instance, not the definition")
+            ir = body.to_ir()
+            ir.validate_drivers()
+            # A definition with inline children already owns a localized graph.
+            # Keep the IO layout without retaining the original graph a second time.
+            if ir._probes:
+                interface = interface.get_wire_clone()
+                ir._probes = ()
+            return Definition(ir, interface)
+
     def _finalize(self) -> None:
-        """Validate the port record and tag each leaf with its owner after construction."""
+        self._scope = shared_cache().scope
         io = self.get_ios()
         if not isinstance(io, CompositeRecord):
             raise TypeError(
                 f"{type(self).__name__}.io must be an IORecord or CompositeRecord, got {type(io).__name__}"
             )
-        for sig in io.signals():
-            sig._owning_component = self
 
-    # define attribute name
     @property
     def name(self) -> str:
-        return self.__class__.__name__
+        return self._instance.target.name if hasattr(self, "_instance") else self.__class__.__name__
 
     @abc.abstractmethod
     def elaborate(self) -> None:
@@ -70,51 +130,49 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     # convenience helpers -------------------------------------------------------
 
-    def to_verilog(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                   with_reset: Optional[bool] = None, **emit_opts) -> str:
-        """Lower to Spire IR and emit Verilog. Users never touch the IR directly."""
-        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog(**emit_opts)
+    def to_verilog(self, name: Optional[str] = None, **emit_opts) -> str:
+        """Lower to Spire IR and emit Verilog."""
+        return self.to_ir(name).to_verilog(**emit_opts)
 
-    def to_verilog_file(self, filepath: str, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                        with_reset: Optional[bool] = None, **emit_opts) -> None:
-        self.to_ir(name, with_clock=with_clock, with_reset=with_reset).to_verilog_file(filepath, **emit_opts)
+    def to_verilog_file(self, filepath: str, name: Optional[str] = None, **emit_opts) -> None:
+        self.to_ir(name).to_verilog_file(filepath, **emit_opts)
 
-    def to_aag(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-               with_reset: Optional[bool] = None) -> List[str]:
+    def to_aag(self, name: Optional[str] = None) -> List[str]:
         """Lower to Spire IR and export AIGER (AAG) lines."""
         from spire.aiger import AigerExporter
-        return AigerExporter(self.to_ir(name, with_clock=with_clock, with_reset=with_reset)).get_aag()
+        return AigerExporter(self.to_ir(name)).get_aag()
 
-    def analyze(self, name: Optional[str] = None, *, with_clock: Optional[bool] = None,
-                with_reset: Optional[bool] = None, **opts) -> GraphReport:
-        """Lower to Spire IR and run combinational-cone analysis."""
-        return self.to_ir(name, with_clock=with_clock, with_reset=with_reset).analyze(**opts)
+    def analyze(self, name: Optional[str] = None, **opts) -> GraphReport:
+        """Lower to Spire IR and analyze combinational cones."""
+        return self.to_ir(name).analyze(**opts)
 
-    def to_ir(self, name: Optional[str] = None, with_clock: Optional[bool] = None,
-              with_reset: Optional[bool] = None) -> SpireIR:
-        """Lower to Spire IR. A flag left at ``None`` (the default) follows the design: ``clk``/``rst`` are
-        added iff it holds registers or clocked memories. Explicit True/False always wins."""
-        # Deterministic default name: the component's class name. Clock/reset are attached after signal
-        # collection, once the auto mode can see the registers.
-        ir = SpireIR(name or self.name, with_clock=False, with_reset=False)
+    def _check_scope(self, ir: SpireIR) -> None:
+        # VerifiedComponent may request IR during build(), before _finalize().
+        scope = getattr(self, "_scope", shared_cache().scope)
+        for s in ir._signals[len(ir._ports):]:
+            if s._scope is not scope:
+                raise ValueError(f"{ir.name} captured foreign signal '{s.name}', connect through component IO")
 
+    def to_ir(self, name: Optional[str] = None) -> SpireIR:
+        """Lower one definition with the framework ports required by its hardware."""
+        if hasattr(self, "_instance"):
+            target = self._instance.target
+            probes = target._probes if isinstance(self, CustomVerilogComponent) else [
+                (None, pin, formal) for formal, pin in self._instance.bindings()]
+            return target._view(name=name, probes=probes)
+        ir = SpireIR(self.name if name is None else name)
         for sig in self.get_ios().signals():
-            # Clock and reset are framework-provided, never IO leaves: added automatically for registered designs,
-            # or requested via with_clock/with_reset.
             if sig.name in ("clk", "rst"):
-                raise ValueError(f"IO leaf '{sig.name}': clock/reset are not declared in a component's IO — "
-                                 f"they are added automatically when the design has registers (or pass "
-                                 f"with_clock=True / with_reset=True to to_ir()/to_verilog())")
-
-            if sig.kind == "input":
-                ir.add_input(sig)
-            elif sig.kind == "output":
-                ir.add_output(sig)
-            else:
-                raise ValueError(f"Signal {sig.name} has unsupported kind '{sig.kind}'")
-        ir.component = self  # Keep the owner for debugging and custom Verilog emission.
-        ir.collect_signals()
-        ir._attach_clock_reset(with_clock, with_reset)   # None resolves against the collected design
+                raise ValueError(f"IO leaf '{sig.name}' is reserved for framework clock and reset inputs")
+            ir._add_port(sig)
+        custom = isinstance(self, CustomVerilogComponent)
+        ir._collect_signals(component=self)
+        ir._infer_ports(self if custom else None)
+        if custom:
+            ir._custom_verilog = self.custom_verilog()
+            missing = [p.name for p in ir._ports_of("output") if p._driver is None]
+            if missing and not ir.is_blackbox:
+                raise ValueError(f"Partial custom model {ir.name}: missing outputs {missing}")
         return ir
 
     def load_ir(self, ir: SpireIR, group=False) -> Self:
@@ -133,7 +191,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             if sig.name in ("clk", "rst"):
                 raise ValueError(
                     f"imported design has a data port named {sig.name!r}, reserved for the framework-injected "
-                    f"clock/reset; rename it in the source (a with_reset export folds its reset into an input)")
+                    f"clock/reset; rename it in the source (an imported reset can appear as a data input)")
             if sig.kind in ('input', 'output'):
                 setattr(self.io, sig.name, sig)
             else:
@@ -146,8 +204,10 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
             warnings.warn("load_ir: skipping elaborate() — the imported IR already drives the IO",
                           RuntimeWarning, stacklevel=2)
         self._finalize()
-        # No inlining step: if this imported component is later embedded in a parent, the parent's
-        # emitter classifies its ports as internal wires by membership (see ir.py).
+        ir.collect_signals()
+        definition = Definition(ir, self.io)
+        self.io = self.io.get_wire_clone()
+        definition._bind(self)
         return self
 
     def from_verilog(self, verilog_str: str, top=None, group=True) -> Self:
@@ -167,7 +227,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
     def from_verilog_file(self, verilog_path: str, top=None, group=True) -> Self:
         """Import a design from a Verilog file — the counterpart of ``to_verilog_file()``.
 
-        Sequential designs work too: registers arrive as 1-bit AIGER latches on the global clock and start at 0.
+        Sequential designs use the global clock. AIGER latches with unspecified startup have no reset.
         """
         aag_lines = verilog_to_aag_lines_via_yosys(verilog_path, top=top, embed_symbols=True,
                                                    no_startoffset=True)
@@ -188,12 +248,12 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     @classmethod
     def from_ir(cls, ir: SpireIR) -> "Component":
-        """Wrap the IR ports as a Component IO (shares Signal objects, no copy).
+        """Wrap a finished IR definition with fresh component pins.
 
         Use this for spec-free reinsertion of an optimized AIG. Returns
         an ``ImportedComponent``. Non-identifier ports (a[0]) get sanitized field names; the Signal keeps ``.name``.
         """
-        port_signals = [p for p in ir._ports if p.kind in ("input", "output")]
+        ir.collect_signals()
 
         def sanitize(n: str) -> str:
             s = ''.join(c if (c.isalnum() or c == '_') else '_' for c in n)
@@ -203,23 +263,21 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
         used: Dict[str, int] = {}
         values: Dict[str, Signal] = {}
-        for sig in port_signals:
+        for sig in ir.data_ports():
             base = sanitize(sig.name)
             idx = used.get(base, 0)
             used[base] = idx + 1
             field_name = base if idx == 0 else f"{base}_{idx}"
             values[field_name] = sig
 
-        return ImportedComponent(CompositeRecord(**values))
+        return Definition(ir, CompositeRecord(**values))()
 
     def get_spec(self) -> Dict[str, HDLType]:
         return {s.name: s.typ for s in self.get_ios().signals()}
 
 
 class ImportedComponent(Component):
-    """A Component whose logic arrives via import (``from_ir`` / ``from_aag_lines`` /
-    ``from_verilog``) rather than ``elaborate()``. Satisfies the (now abstract) ``elaborate()``
-    with a no-op — its logic is reinjected by ``load_ir`` at import time, not built here."""
+    """An IO shell for a previously elaborated or imported module definition."""
 
     def __init__(self, io: CompositeRecord) -> None:
         self.io = io
@@ -231,65 +289,9 @@ class ImportedComponent(Component):
 class CustomVerilogComponent(Component):
     """Base for components whose emitted implementation is supplied by ``custom_verilog()``."""
 
-    _is_blackbox: bool = False   # set in _apply_custom_verilog_tags: True iff no output has an elaborate driver
-
-    def _finalize(self) -> None:
-        super()._finalize()
-        self._apply_custom_verilog_tags()
+    requires_clock = False
+    requires_reset = False
 
     @abc.abstractmethod
     def custom_verilog(self) -> str:
         ...
-
-    def _apply_custom_verilog_tags(self) -> None:
-        """Suppress the ``elaborate()`` logic of a custom-Verilog component so only its custom block emits.
-
-        A custom-Verilog component keeps two implementations: the ``elaborate()`` graph (for simulation) and
-        the ``custom_verilog()`` string (for emission). Walking the graph backward from the IO outputs, this:
-
-        - tags internal signals (reachable from an output, not themselves IO) ``_no_emit_decl`` +
-          ``_no_emit_drive`` — they drop out of the Verilog entirely;
-        - tags IO outputs ``_no_emit_drive`` only — the declaration stays (parents reference it) but the
-          elaborate ``assign`` is dropped, so the custom block provides the value;
-        - for memory, follows store ↔ port-wire edges so state reachable only through a store is tagged too;
-        - for sub-components: a custom-Verilog sub-component is a boundary (neither tagged nor crossed;
-          its own block provides those signals), while a plain component constructed inside ``elaborate()``
-          is part of the simulation model and is absorbed like any other internal signal;
-        - stops at this component's own *input* leaves: external values enter only through the IO boundary
-          (a signal captured directly at construction and used by ``elaborate`` would be absorbed as internal);
-        - sets ``self._is_blackbox`` when no output had an elaborate driver, so MLIR can reject a missing model.
-        """
-        ports = list(self.get_ios().signals())
-        io_ids = {id(s) for s in ports}
-        stack: List = []
-        for sig in ports:
-            if sig.kind == "output":
-                sig._no_emit_drive = True
-                if sig._driver is not None:
-                    stack.append(sig._driver)
-        self._is_blackbox = not stack
-        visited: set = set()
-        while stack:
-            node = stack.pop()
-            nid = id(node)
-            if nid in visited:
-                continue
-            visited.add(nid)
-            if not isinstance(node, Signal):
-                stack.extend(expr_children(node))
-                continue
-            owner = getattr(node, "_owning_component", None)
-            if owner is not None and owner is not self and hasattr(owner, "custom_verilog"):
-                continue   # self-tagging custom sub-component: its own block provides this signal
-            if nid not in io_ids:
-                node._no_emit_decl = True
-                node._no_emit_drive = True
-            elif node.kind == "input":
-                continue  # own input leaf: the IO boundary — its driver is enclosing-context wiring
-            if node._driver is not None:
-                stack.append(node._driver)
-            if isinstance(node, _MemoryArray):
-                stack.extend(node._iter_ports())
-            parent = getattr(node, "_memory_parent", None)
-            if parent is not None:
-                stack.append(parent)

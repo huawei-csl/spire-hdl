@@ -183,7 +183,7 @@ def sim_test_composite_array():
     # ---------------------------------------------
     # Build module
     # ---------------------------------------------
-    m = SpireIR("AggArrayDemo", with_clock=False, with_reset=False)
+    m = SpireIR("AggArrayDemo")
 
     a0 = m.input(UInt(4), "a0")
     a1 = m.input(UInt(4), "a1")

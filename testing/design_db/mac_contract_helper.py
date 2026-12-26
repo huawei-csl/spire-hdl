@@ -91,7 +91,7 @@ class NoClear(Component):
 
 
 def build():
-    return NoClear().to_ir("mac", with_clock=True, with_reset=True)
+    return NoClear().to_ir("mac")
 '''
 
 # The golden MAC with a copy of its accumulator: y reads both, and they differ only after a register upset. Synthesis
@@ -114,7 +114,7 @@ class Shadow(Component):
 
 
 def build():
-    return Shadow().to_ir("mac", with_clock=True, with_reset=True)
+    return Shadow().to_ir("mac")
 '''
 
 

@@ -670,7 +670,7 @@ design_db/v1/<spec_key>/        # spec_key = sha256(structural AAG + port spec [
     verification.json           # configured/frozen verification; absent means inserts are refused
     tb.sv, vectors.dat          # sim tiers only; read-only after freeze
     golden_lean.json            # golden's Lean circuit model + shapes, when translatable (Lean tier input)
-    lean/                       # Lean tier only, write-once: SpireSemantics, Interface, GoldenCircuit, Spec (.lean)
+    lean/                       # Lean tier only, write-once: SpireSemantics, Structured, Interface, GoldenCircuit, Spec (.lean)
     lean/specs/                 # admitted spec layers, append-only: <Name>.lean, <Name>Proof.lean, <Name>.json
     lean/build/                 # the frozen files as compiled at freeze (Lake's outputs); a check starts from a copy
     designs/<source>:<hash>/    # one admitted implementation

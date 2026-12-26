@@ -51,18 +51,6 @@ from spire.shape import Shape, layout_of
 from spire.primitives._ram_template import check_ruw_mask, norm_elem_values, ram_block
 
 
-# Per-process counter that suffixes internal Verilog names so multiple primitive
-# instances in the same parent module never collide on the inlined `mem` array,
-# `_rd` reg, etc.
-_PRIMITIVE_UID = 0
-
-
-def _next_uid() -> int:
-    global _PRIMITIVE_UID
-    _PRIMITIVE_UID += 1
-    return _PRIMITIVE_UID
-
-
 def _elem_bit_width(elem_type: Shape) -> int:
     """Read the packed width without constructing hardware."""
     return layout_of(elem_type).width
@@ -95,7 +83,7 @@ class MemoryPrimitive(CustomVerilogComponent):
       ``with_reset_arm``   ``True`` → adds ``reset_enable`` input port; on assertion all
                            cells are loaded with ``reset_value`` (static int).
       ``reset_value``      Static integer used when ``reset_enable`` fires (default 0).
-      ``name``             Optional instance name; used as the inlined Verilog mem array name.
+      ``name``             Optional instance name; used as the module-local Verilog array name.
 
     Ports (all UInt at the boundary; composites pack via ``to_bits()`` / ``from_bits()``):
       | name           | dir | when                |
@@ -155,8 +143,7 @@ class MemoryPrimitive(CustomVerilogComponent):
             raise ValueError(f"mask_chunks={mask_chunks} must divide elem width {self._elem_w}")
         self._mask_chunks = mask_chunks if (mask_chunks and mask_chunks > 1) else 0
         self._addr_w = max(1, (depth - 1).bit_length())
-        self._uid = _next_uid()
-        self._instance_name = name or f"mem_{self._uid}"
+        self._instance_name = name or "mem"
 
         kwargs = dict(
             write_addr   = Input(UInt(self._addr_w)),
@@ -174,10 +161,6 @@ class MemoryPrimitive(CustomVerilogComponent):
 
         self.io = MemoryIO(**kwargs)
         self.elaborate()
-
-    @property
-    def name(self) -> str:
-        return f"MemoryPrimitive_{self._uid}"
 
     # --------------------------------------------------------- sim model
 
@@ -207,8 +190,7 @@ class MemoryPrimitive(CustomVerilogComponent):
         if self._registered_read:
             # Registered read = capture the async read into a Register, composed here (not in
             # the store). The simulator evaluates this reg's next-state before the store's
-            # step(), so it samples pre-edge memory → readFirst. The reg is auto-tagged
-            # no-emit (reachable from read_data); custom_verilog emits the BRAM-idiom rdata reg.
+            # step(), so it samples pre-edge memory (readFirst).
             rd = Register(UInt(self._elem_w), name=f"{self._instance_name}__rdata", reset=False)
             rd <<= mux(self.io.read_enable, rp.data, rd)
             self.io.read_data <<= rd
@@ -240,7 +222,7 @@ class MemoryPrimitive(CustomVerilogComponent):
         if self._with_reset_arm:
             reset = dict(en=self.io.reset_enable.name, val=f"{W}'d{self._reset_value}")
         return ram_block(
-            name=self._store.name, depth=self._depth, elem_w=W,  # live name survives uniquification
+            name=self._store.name if self._store is not None else self._instance_name, depth=self._depth, elem_w=W,
             writes=[write], reads=[read], reset=reset, init=self._init,
-            comment=f"--- MemoryPrimitive (uid={self._uid}, depth={self._depth}, width={W}) ---",
+            comment=f"--- MemoryPrimitive (depth={self._depth}, width={W}) ---",
         )

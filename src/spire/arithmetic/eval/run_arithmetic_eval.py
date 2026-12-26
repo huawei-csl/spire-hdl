@@ -353,7 +353,6 @@ def eval_mia(
 
     m = SpireIR(
         f"mia{n_inputs}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}",
-        with_clock=False, with_reset=False,
     )
     operands = [m.input(io_type(n_bits), f"x{i}") for i in range(n_inputs)]
     y = m.output(io_type(out_w), "y")
@@ -423,8 +422,7 @@ def eval_inner_product(
     )
 
     from spire.ir import SpireIR
-    m = SpireIR(f"dot{n_terms}_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}",
-               with_clock=False, with_reset=False)
+    m = SpireIR(f"dot{n_terms}_{ppg_opt.name}_{ppa_opt.name}_{fsa_opt.name}_{n_bits}b_{encoding.name}_{optim_type}")
     vec_a = [m.input(io_type(n_bits), f"a{i}") for i in range(n_terms)]
     vec_b = [m.input(io_type(n_bits), f"b{i}") for i in range(n_terms)]
     c_term = Const(0, _UInt(1))

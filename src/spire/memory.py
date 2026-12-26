@@ -93,9 +93,6 @@ class _MemoryArray(Signal):
         self.write_ports: "list[_WritePort]" = []
         self.read_ports: "list[_ReadPort]" = []
         self.reset: "Optional[_ResetArm]" = None
-        # Sim-only store: never emits its own Verilog. Tag self no-emit (each port is tagged in `_port`).
-        self._no_emit_decl = True
-        self._no_emit_drive = True
 
     def needs_clock(self) -> bool:
         """True iff this storage requires a clock: any write port or reset arm. A write-less,
@@ -108,8 +105,6 @@ class _MemoryArray(Signal):
         s = Signal(typ=typ, kind=kind, name=f"{self.name}__{suffix}")
         s._memory_parent = self
         s._port_suffix = suffix
-        s._no_emit_decl = True
-        s._no_emit_drive = True
         return s
 
     def _mask_port(self, prefix: str, mask_chunks: int) -> "tuple[Optional[Signal], int]":

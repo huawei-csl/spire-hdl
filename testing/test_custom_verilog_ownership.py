@@ -1,5 +1,4 @@
-"""Ownership boundaries: custom-Verilog tagging must not swallow parent signals; standalone emission of an
-embedded child must not pull the parent's cone in."""
+"""Custom module boundaries keep parent wiring and standalone child emission independent."""
 from spire import Component, CustomVerilogComponent, IORecord, Input, Output, SpireIR
 from spire.expr import UInt, Wire, reset_shared_cache
 from spire.simulator import Simulator
@@ -33,7 +32,24 @@ class _Parent(Component):
         self.io.z <<= self.sub.io.out
 
 
-def test_parent_wire_survives_custom_child_tagging():
+def test_custom_aliases_keep_the_original_ports():
+    class Aliased(_Scaler):
+        def __init__(self, src):
+            super().__init__(src)
+            self.operand = self.io.inp
+            self.result = self.io.out
+
+    top = SpireIR("top")
+    x = top.input(UInt(8), "x")
+    y = top.output(UInt(8), "y")
+    stage = Aliased(x)
+    assert stage.operand is stage.io.inp and stage.result is stage.io.out
+    y <<= stage.result
+    assert Simulator(top).set("x", 3).eval().get("y") == 4
+    assert Simulator(stage).set(stage.operand, 7).eval().get(stage.result) == 8
+
+
+def test_parent_wire_stays_in_parent():
     reset_shared_cache()
     m = _Parent().to_ir()
     text = m.to_verilog()
@@ -135,7 +151,7 @@ def test_custom_block_keeps_ports_outside_the_consumed_output_cone():
             io = self.io
             return f"assign {io.y.name} = {io.a.name};\nassign {io.other.name} = {io.b.name};"
 
-    top = SpireIR("top", with_clock=False, with_reset=False)
+    top = SpireIR("top")
     x = top.input(UInt(4), "x")
     result = top.output(UInt(4), "result")
     pair = Pair()
