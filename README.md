@@ -12,7 +12,7 @@
 
 **Spire** is a Python HDL with built-in synthesis optimization and a cycle-accurate simulator. It compiles hardware descriptions to synthesizable Verilog and AIG netlists.
 
-- Logic optimization with ABC and mockturtle
+- Logic optimization with ABC
 - Automatic selection of arithmetic circuits for area, delay, or area–delay product
 - Cycle-by-cycle inspection of signals and expressions in Python
 - Content-addressed caching of `@abc_optimized` results
