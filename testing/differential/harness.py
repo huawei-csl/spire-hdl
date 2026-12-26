@@ -10,7 +10,7 @@ import itertools
 import random
 from collections import OrderedDict
 
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 from spire.expr import Bool, Const, HDLType, SInt, UInt, as_expr, cat, mux, reinterpret, reset_shared_cache
 from spire.ir import SpireIR

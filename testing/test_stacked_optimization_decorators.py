@@ -20,7 +20,7 @@ import random
 
 from spire.expr import UInt, reset_shared_cache
 from spire.ir import SpireIR
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 from spire.optimize import (
     abc_optimized,

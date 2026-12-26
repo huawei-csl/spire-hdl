@@ -4,7 +4,7 @@ from spire.arithmetic.floating_point.float_mult import build_f16_mul, build_fp_m
 from spire.arithmetic.floating_point.float_mult_sn import build_fp_mul_sn
 from spire.arithmetic.floating_point.hif8 import build_hif8_mul_logic
 from spire.helpers import get_yosys_transistor_count
-from spire.aiger import AigerExporter, export_module_to_aiger
+from spire.backends.aiger import AigerExporter, export_module_to_aiger
 from spire.aig.aig_aigerverse import conv_aag_into_aig, read_aag_into_aig
 
 from aigverse import aig_resubstitution, sop_refactoring, aig_cut_rewriting, balancing

@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Tuple, Union
 
 from spire.expr import Expr, HDLType, Signal, UInt
 from spire.ir import SpireIR
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 from spire.optimize import abc_optimized
 from spire.optimize.optimize import _build_component, _instantiate_from_cache

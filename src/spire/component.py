@@ -139,7 +139,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
 
     def to_aag(self, name: Optional[str] = None) -> List[str]:
         """Lower to Spire IR and export AIGER (AAG) lines."""
-        from spire.aiger import AigerExporter
+        from spire.backends.aiger import AigerExporter
         return AigerExporter(self.to_ir(name)).get_aag()
 
     def analyze(self, name: Optional[str] = None, **opts) -> GraphReport:
@@ -241,7 +241,7 @@ class Component(abc.ABC, metaclass=_ComponentMeta):
         return self
 
     def from_aag_lines(self, aag_lines: List[str], group=True) -> Self:
-        from spire.aiger import AigerImporter
+        from spire.backends.aiger import AigerImporter
 
         ir = AigerImporter(aag_lines).get_spire_ir()
         return self.load_ir(ir, group=group)

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from spire import UInt
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, cec_check, constrained, from_design_db, insert_design,
                              lexicographic, metric_value, pareto_front, register_slot,

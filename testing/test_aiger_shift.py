@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import pytest
 
-from spire.aiger import _AIG, lit_const0
+from spire.backends.aiger import _AIG, lit_const0
 from spire.expr import UInt, Const, cat, reset_shared_cache
 from spire.ir import SpireIR
 from spire.helpers import refactor_module_to_aig, run_vectors

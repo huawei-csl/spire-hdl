@@ -1,1 +1,1 @@
-"""Emitters that translate Spire IR to other representations."""
+"""Backends for translating between Spire IR and external representations."""

@@ -1,10 +1,11 @@
 """AIGER exporter/reader robustness: idempotent failure-atomic builds, loud errors, latch inits."""
 import os
+from itertools import product
 
 import pytest
 
 from spire import Component, Input, IORecord, Output, UInt, Bool
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import ImportedComponent
 from spire.expr import Wire, reset_shared_cache
 from spire.ir import SpireIR
@@ -20,6 +21,20 @@ def _adder():
     y = m.output(UInt(3), "y")
     y <<= a + b
     return m
+
+
+def test_combinational_aag_round_trip():
+    reset_shared_cache()
+    m = SpireIR("LogicDemo")
+    x0, x1, x2 = (m.input(Bool(), name) for name in ("x0", "x1", "x2"))
+    y = m.output(Bool(), "y")
+    y <<= x0 & (x1 | x2)
+
+    lines = AigerExporter(m).get_aag()
+    sim = Simulator(AigerImporter(lines).get_spire_ir())
+    for a, b, c in product((0, 1), repeat=3):
+        sim.set("x0", a).set("x1", b).set("x2", c)
+        assert sim.get("y") == (a & (b | c))
 
 
 def test_get_aag_idempotent():

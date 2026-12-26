@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Tuple, Union
 
 from spire.expr import Expr, HDLType, Signal, UInt, reset_shared_cache
 from spire.ir import SpireIR
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 from spire.optimize import abc_optimized, clear_optimization_cache
 

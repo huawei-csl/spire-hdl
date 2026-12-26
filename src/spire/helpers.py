@@ -10,7 +10,7 @@ from aigverse import DepthAig, aig_cut_rewriting, aig_resubstitution, balancing,
 from spire.aig.aig_aigerverse import _get_aag_sym, conv_aag_into_aig, conv_aig_into_aag
 from spire.arithmetic.int_multipliers.eval.testvector_generation import TestVectors
 from spire.expr import Expr, Op2
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 from spire.ir import SpireIR
 from spire.simulator import Simulator

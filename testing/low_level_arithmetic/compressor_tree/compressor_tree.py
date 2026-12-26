@@ -10,7 +10,7 @@ from testing.low_level_arithmetic.compressor_tree.compressor_tree_multiplier imp
 from spire.arithmetic.prefix_adders.prefix_adder_analysis import Vec
 from spire.helpers import get_yosys_transistor_count
 from spire.expr import Bool, HDLType, Op2
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 

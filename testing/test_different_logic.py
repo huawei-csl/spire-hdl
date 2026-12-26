@@ -9,7 +9,7 @@ from aigverse import equivalence_checking, simulate, write_aiger
 from spire.aig.aig_aigerverse import _get_aag_sym, file_to_lines, read_aag_into_aig, conv_aag_into_aig
 from spire.helpers import run_vectors
 from spire.expr import UInt, Bool, reset_shared_cache
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 from spire.component import IOCollector

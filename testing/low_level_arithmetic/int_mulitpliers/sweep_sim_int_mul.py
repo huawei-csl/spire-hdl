@@ -8,7 +8,7 @@ from testing.low_level_arithmetic.compressor_tree.compressor_tree import gen_com
 from spire.aig.aig_aigerverse import _get_aag_sym, conv_aag_into_aig, conv_aig_into_aag
 from spire.helpers import optimize_aag, run_vectors
 from spire.expr import Bool, Concat, Const, Expr, Op2, SInt, UInt
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.component import IOCollector
 from spire.ir import SpireIR
 from spire.simulator import Simulator

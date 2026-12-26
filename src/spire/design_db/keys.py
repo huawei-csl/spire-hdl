@@ -81,7 +81,7 @@ def spec_key(aag_lines: List[str], ports: List[Dict[str, Any]], params: Optional
 
 def golden_and_key(ir: Any, params: Optional[Dict[str, Any]] = None) -> Tuple[str, List[Dict[str, Any]], str]:
     """Emit the golden Verilog and compute ``(verilog, ports, spec_key)`` for a SpireIR (and the slot's parameters)."""
-    from spire.aiger import AigerExporter   # deferred: keeps `import spire.design_db` light
+    from spire.backends.aiger import AigerExporter   # deferred: keeps `import spire.design_db` light
     verilog = ir.to_verilog()
     ports = port_spec(ir)
     return verilog, ports, spec_key(AigerExporter(ir).get_aag(), ports, params)

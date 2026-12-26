@@ -65,7 +65,7 @@ from spire.arithmetic.int_multipliers.multipliers.multipliers_ext import StageBa
 from spire.arithmetic.prefix_adders.adders import StageBasedPrefixAdder
 from spire.helpers import get_aig_stats, get_yosys_metrics, run_vectors_on_simulator
 from spire.verilog_testbench import TestbenchGenSimulator
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.ir import SpireIR
 from spire.simulator import Simulator
 

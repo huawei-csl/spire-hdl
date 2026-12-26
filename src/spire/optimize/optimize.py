@@ -572,7 +572,7 @@ def abc_optimized(
       Each takes one of ``"none"``, ``"mem"``, ``"disk"``, ``"both"``.
       Defaults are ``"both"`` for each — read+write both caches.
     """
-    from spire.aiger import AigerExporter, AigerImporter
+    from spire.backends.aiger import AigerExporter, AigerImporter
     from spire.component import IOCollector
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:

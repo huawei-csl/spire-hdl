@@ -1,8 +1,7 @@
-# Export a SpireIR object to an AIG in AIGER ASCII (.aag) format
-# Works with your 'spire.expr' DSL (duck-typing; no hard import required).
+"""Export Spire IR to ASCII AIGER and import AAG netlists back into Spire IR."""
 from __future__ import annotations
-from typing import Dict, List, Tuple, Optional, Any
 
+from typing import Dict, List, Tuple, Optional, Any
 
 from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import AbstractAdapter, conv_aag_into_graph
@@ -736,7 +735,7 @@ class AigerExporter:
 def export_module_to_aiger(ir: Any, file_path: str) -> None:
     """
     Usage:
-        from spire.aiger import export_module_to_aiger
+        from spire.backends.aiger import export_module_to_aiger
         export_module_to_aiger(my_module, "out.aag")
     """
     AigerExporter(ir).write_aag(file_path)
@@ -826,34 +825,3 @@ class AigerImporter:
         for p in m._ports:
             p.name = p.name.replace("[", "_").replace("]", "_")
         return m
-
-
-def main_small_tst():
-
-    m = SpireIR("LogicDemo")
-    x0 = m.input(Bool(), "x0")
-    x1 = m.input(Bool(), "x1")
-    x2 = m.input(Bool(), "x2")
-    y = m.output(Bool(), "y")
-
-    round = x0 & (x1 | x2)
-
-    y <<= round
-
-    # export to aiger lines
-    exporter = AigerExporter(m)
-    aag_lines = exporter.get_aag()
-
-    # import back to Spire IR
-    importer = AigerImporter(aag_lines)
-    spire_ir = importer.get_spire_ir()
-
-    # print hdl
-    print("Original SpireIR Verilog:")
-    print(m.to_verilog())
-    print("\nImported SpireIR Verilog:")
-    print(spire_ir.to_verilog())
-
-
-if __name__ == "__main__":
-    main_small_tst()

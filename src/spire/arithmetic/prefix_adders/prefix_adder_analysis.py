@@ -11,7 +11,7 @@ from spire.analyzer import GraphReport
 from spire.ir import SpireIR
 from spire.aig.aig_aigerverse import conv_aag_into_aig, read_aag_into_aig
 from spire.expr import UInt, cat
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.simulator import Simulator
 
 Pair = Tuple[int, int]

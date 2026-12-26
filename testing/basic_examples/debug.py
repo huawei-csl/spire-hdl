@@ -6,7 +6,7 @@ from spire.aig.aig_aigerverse import _get_aag_sym, conv_aag_into_aig
 from spire.expr import Const, UInt, mux
 
 
-from spire.aiger import AigerExporter, AigerImporter
+from spire.backends.aiger import AigerExporter, AigerImporter
 from spire.simulator import Simulator
 from spire.ir import SpireIR
 from spire.component import IOCollector

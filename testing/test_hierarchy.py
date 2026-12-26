@@ -6,7 +6,7 @@ import pytest
 
 from spire import (Component, CustomVerilogComponent, IORecord, Input, Output, Register, Simulator, SpireIR,
                    UInt, VerifiedComponent, build_context)
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.design_db.keys import golden_and_key
 from spire.design_db.lean import ir_json
 from spire.backends.lean import LeanExportOptions, ir_to_lean

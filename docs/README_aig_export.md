@@ -6,7 +6,7 @@ easy to round-trip a design through ABC or Yosys and continue composing or
 simulating the result in Python. The [`@abc_optimized`](README_optimization_decorators.md)
 decorator uses the same export and import steps.
 
-The exporter/importer live in [`spire/aiger.py`](../src/spire/aiger.py);
+The exporter/importer live in [`spire/backends/aiger.py`](../src/spire/backends/aiger.py);
 the import entry points are `Component.from_aag_lines` / `Component.from_aig_file`
 in [`spire/component.py`](../src/spire/component.py).
 
@@ -17,7 +17,7 @@ in [`spire/component.py`](../src/spire/component.py).
 aag_lines = comp.to_aag("design")             # list[str], e.g. starts with "aag 200 8 0 8 192"
 
 # To write straight to a file, run the exporter on Spire IR:
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 AigerExporter(comp.to_ir("design")).write_aag("design.aag")
 ```
 

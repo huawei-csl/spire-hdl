@@ -9,7 +9,7 @@ import shutil
 import pytest
 
 from spire import Bool, Component, IORecord, Input, Output, Register, Simulator, UInt
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.backends.lean import LeanExportOptions, has_no_reset, ir_to_lean
 from spire.design_db.lean.bridge import quantify_no_reset
 from spire.design_db.verify_lean import golden_lean_capture

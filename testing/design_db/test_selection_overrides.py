@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from spire import UInt
-from spire.aiger import AigerExporter
+from spire.backends.aiger import AigerExporter
 from spire.ir import SpireIR
 from spire.design_db import (DesignDBError, PINS_ENV, from_design_db, insert_design,
                              register_slot, seed_original, pick_design, selection_overrides)
