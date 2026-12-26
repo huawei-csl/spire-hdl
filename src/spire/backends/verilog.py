@@ -8,7 +8,7 @@ from spire import VERILOG_BANNER
 from spire.expr import Concat, Const, Expr, Op1, Op2, Resize, Signal, Slice, Ternary, fit_width
 from spire.memory import _ArrayIndex
 from spire.sharing import expression_scope
-from spire.hierarchy import expand, local_copy
+from spire.hierarchy import expand, local_copy, module_symbols
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor
 
@@ -105,15 +105,7 @@ def ir_to_verilog_lines(ir, collect_signals, simplify, cse, balance_mux_trees, b
     expanded = None
     if inline and ir._instances and ir._custom_verilog is None:
         expanded = expand(ir, keep_custom=True)
-    symbols, used = {}, set()
-    for body in (expanded or ir).definitions(rtl=True):
-        symbol = body.name
-        n = 0
-        while symbol in used:
-            n += 1
-            symbol = f"{body.name}_{n}"
-        symbols[body] = symbol
-        used.add(symbol)
+    symbols = module_symbols((expanded or ir).definitions(rtl=True))
     lines = [VERILOG_BANNER]
     for body, symbol in symbols.items():
         with expression_scope():

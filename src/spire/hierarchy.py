@@ -9,6 +9,20 @@ from spire.ir import SpireIR
 from spire.visitor import expr_children
 
 
+def module_symbols(definitions):
+    """Assign a unique module name to each definition, preserving the top's name."""
+    symbols, used = {}, set()
+    for body in definitions:
+        symbol = body.name
+        n = 0
+        while symbol in used:
+            n += 1
+            symbol = f"{body.name}_{n}"
+        symbols[body] = symbol
+        used.add(symbol)
+    return symbols
+
+
 def instance_sources(inst, observed=()):
     """Child outputs needed in the current cycle, stopping at parent registers."""
     seen, stack = set(), list(inst.inputs)

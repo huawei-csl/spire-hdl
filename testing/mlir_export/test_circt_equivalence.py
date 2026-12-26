@@ -216,6 +216,27 @@ def test_reused_definitions_and_inline_rtl(registered, tmp_path):
 
     top = Pair((Acc if registered else Tile).define())
     mlir = top.to_ir("gate").to_mlir()
+    assert "hw.instance" in mlir
     for inline in (False, True):
         rtl = top.to_verilog("gold", inline=inline)
-        check_mlir_against_verilog(mlir, rtl, tmp_path, steps=4 if registered else 1)
+        check_mlir_against_verilog(mlir, rtl, tmp_path, steps=4 if registered else 1,
+                                   induction=registered and not inline)
+
+
+def test_registered_feedback(tmp_path):
+    from testing.test_generate_for import Ring
+
+    top = Ring()
+    for inline in (False, True):
+        mlir = top.to_ir("gate").to_mlir(inline=inline)
+        assert mlir.count("hw.instance") == (0 if inline else 3)
+        check_mlir_against_verilog(mlir, top.to_verilog("gold", inline=not inline), tmp_path, steps=6)
+
+
+def test_changed_child_cannot_hide_behind_same_module_name(tmp_path):
+    from testing.test_hierarchy import Inc, Pair
+
+    top = Pair(Inc.define())
+    mlir = top.to_ir("gate").to_mlir().replace("comb.add", "comb.sub")
+    with pytest.raises(AssertionError, match="proof did fail"):
+        check_mlir_against_verilog(mlir, top.to_verilog("gold"), tmp_path)

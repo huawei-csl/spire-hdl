@@ -194,6 +194,8 @@ def test_wrapped_children_keep_independent_reset_semantics():
     assert hi.target.clk is not None and hi.target.rst is not None
     assert mixed.to_verilog().count(".rst(rst)") == 1
     assert mixed.to_verilog().count(".clk(clk)") == 3
+    assert mixed.to_mlir().count("rst: %rst: i1") == 1
+    assert mixed.to_mlir().count("clk: %clk: i1") == 3
     for ir in (mixed, mixed.flatten(), ir_json.decode(ir_json.encode(mixed, {}))[0]):
         sim = Simulator(ir).set("a", 9).set("b", 2).step()
         assert sim.peek_outputs() == {"y": 9, "z": 3}
@@ -562,6 +564,9 @@ def test_two_rams_share_rtl_and_keep_independent_stores():
 
     ir = Rams().to_ir()
     assert ir.to_verilog().count("module RamPrimitive ") == 1
+    assert ir.to_mlir().count("hw.module @RamPrimitive(") == 1
+    assert ir.to_mlir().count(" = seq.firmem ") == 1
+    assert ir.to_mlir(inline=True).count(" = seq.firmem ") == 2
     sim = Simulator(ir).set("a", 4).set("b", 11)
     sim.step()
     assert sim.peek_outputs() == {"y": 4, "z": 11}

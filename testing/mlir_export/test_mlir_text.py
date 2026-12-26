@@ -57,6 +57,30 @@ def test_emission_is_repeatable_and_leaves_the_design_alone():
     assert ir.to_verilog() == verilog
 
 
+def test_shared_modules_and_inline_export():
+    from testing.test_hierarchy import Acc, Pair
+
+    ir = Pair(Acc.define()).to_ir("Acc")  # the top and its child have the same requested name
+    text = ir.to_mlir()
+    assert text.count("hw.module ") == 2 and text.count("seq.firreg ") == 1
+    assert 'hw.instance "u0" @Acc_1(clk: %clk: i1, rst: %rst: i1, x: %a: i4) -> (y: i4)' in text
+    assert 'hw.instance "u1" @Acc_1(clk: %clk: i1, rst: %rst: i1, x: %b: i4) -> (y: i4)' in text
+    flat = ir.to_mlir(inline=True)
+    assert flat == ir.flatten().to_mlir()
+    assert "hw.instance" not in flat and flat.count("seq.firreg ") == 2
+    assert ir.to_mlir() == text and ir._instances[0].target.name == "Acc"
+
+
+def test_nested_modules_use_distinct_names_per_definition():
+    from testing.test_hierarchy import Pair, Tile
+
+    text = Pair(Tile.define()).to_ir().to_mlir()
+    assert text.count("hw.module ") == 3 and text.count("hw.instance ") == 4
+    # Each inline Tile creates its own Inc definition, each used twice.
+    text = Pair(Tile).to_ir().to_mlir()
+    assert text.count(" @Inc(") == text.count(" @Inc_1(") == 3
+
+
 def test_combinational_design_has_no_clock():
     m = SpireIR("comb_only")
     a = m.input(UInt(4), "a")

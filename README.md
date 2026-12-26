@@ -308,8 +308,10 @@ after changing the component's wiring.
 
 - `top.to_verilog()` emits the top followed by each referenced module once. Pass `inline=True` to
   inline native instances. [Custom Verilog](docs/README_custom_verilog.md) stays in its own module.
+- [`ir.to_mlir()`](docs/README_mlir_export.md) emits one `hw.module` per definition and one `hw.instance`
+  per occurrence within it. Use `ir.to_mlir(inline=True)` for a single module.
 - `ir.definitions()` walks the definitions once each. `ir.flatten()` expands them into a fresh graph.
-  Simulation, timing analysis, MLIR and AIGER lower the hierarchy automatically.
+  Simulation, timing analysis and AIGER lower the hierarchy automatically.
 - Each occurrence has independent registers and memories. Use `sim.get(lo.io.sum)` for a specific
   pin or `sim.peek("u0.total")` for a named internal signal under instance `u0`. An internal signal
   handle shared by several instances requires a path.

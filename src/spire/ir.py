@@ -324,10 +324,10 @@ class SpireIR:
         from spire.backends.lean import ir_to_lean
         return ir_to_lean(self, options=options)
 
-    def to_mlir(self) -> str:
-        """Emit the design as MLIR text in CIRCT's hw/comb/seq dialects (see docs/README_mlir_export.md)."""
+    def to_mlir(self, *, inline: bool = False) -> str:
+        """Emit CIRCT MLIR with shared modules, or one flat module when inline=True."""
         from spire.backends.mlir import ir_to_mlir
-        return ir_to_mlir(self)
+        return ir_to_mlir(self, inline=inline)
 
     def analyze(self: "SpireIR",
                 *,
