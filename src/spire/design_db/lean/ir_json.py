@@ -94,6 +94,10 @@ def _body(ir, constants, ids):
         if groups := complete_families(ir._instances):
             pos = {inst: k for k, inst in enumerate(ir._instances)}
             data["families"] = [[f.shape, [pos[i] for i in group]] for f, group in groups.items()]
+            routes = [[k, port, list(map(ref, terms))] for k, family in enumerate(groups)
+                      for port, terms in family.routes.items()]
+            if routes:
+                data["routes"] = routes
     return data
 
 
@@ -228,8 +232,15 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
         for pin in inst.outputs:
             pin._source_instance = inst
         ir._instances.append(inst)
-    for shape, members in data.get("families", []):
-        family = Family(tuple(shape))
+    groups = data.get("families", [])
+    routes = [{} for _ in groups]
+    for k, port, terms in data.get("routes", []):
+        mapping = routes[_nat(k)]
+        if _nat(port) in mapping:
+            raise ValueError("duplicate family route")
+        mapping[port] = tuple(map(get, terms))
+    for (shape, members), mapping in zip(groups, routes):
+        family = Family(tuple(shape), mapping)
         if len(members) != prod(family.shape):
             raise ValueError("invalid family size")
         for offset, k in enumerate(members):
@@ -237,6 +248,8 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
             if inst.generated or inst.target is not ir._instances[members[0]].target:
                 raise ValueError("invalid family member")
             inst.generated = family, offset
+        if any(k >= len(inst.inputs) for k in mapping):
+            raise ValueError("invalid family port")
     instances, clk, rst = ir._instances, ir.clk, ir.rst
     ir.collect_signals()
     if instances != ir._instances:

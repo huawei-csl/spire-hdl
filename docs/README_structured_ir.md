@@ -25,6 +25,47 @@ Lean groups independent, complete families using finite indices, e.g. `Fin 2 →
 Partial families and calls that depend on other children keep the usual per-instance schedule.
 Simulation and RTL use the ordinary instance connections.
 
+## Symbolic wiring with GenerateFor
+
+Use `GenerateFor` when each position has the same wiring rule. This line of routers sends requests
+west and replies east. The two edge inputs occupy the extra entries in the source arrays.
+
+```python
+from spire import ArrayType, Register, UInt
+from spire.composite.array import Array
+from spire.structured import GenerateFor
+
+hop = Hop.define()
+q = Register(ArrayType(UInt(4), n))
+r = Register(ArrayType(UInt(4), n))
+requests = Array([*q, self.io.origin])
+replies = Array([self.io.reply, *r])
+
+with GenerateFor(n) as c:
+    router = hop()
+    router.io.req <<= requests[c + 1]
+    router.io.resp <<= replies[c]
+    q[c] <<= router.io.west
+    r[c] <<= router.io.east
+
+self.io.west <<= q[0]
+self.io.east <<= r[n - 1]
+```
+
+The body runs once. Spire creates local logic, registers and component occurrences for every position.
+Parent signals read without a symbolic index are shared across positions. Drive parent destinations
+through indexed Spire arrays, once per leaf. Keep any handles you need outside the block in those arrays.
+See the [line and grid tests](../testing/test_generate_for.py) for complete examples.
+
+Use `with GenerateFor(rows, cols) as (r, c):` for a grid. Positions support natural-number `+`, `*`,
+`//` and `%`. Python branching on positions, nested blocks and out-of-range accesses are rejected.
+For irregular wiring, use `Generate` with a Python loop.
+
+The Lean exporter retains index expressions such as `c + 1` for direct array connections to grouped
+child inputs. It builds the lookup table from the actual pin drivers. Other expressions and parent
+register updates use their concrete connections. Dimensions are fixed at elaboration. Verilog emits
+the same instances as the Python loop.
+
 ## The nodes
 
 | Node | Python | Hardware | Lean |

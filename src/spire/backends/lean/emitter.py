@@ -378,9 +378,9 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
         reserved.add(field)
         arg, result = f"pins{k}", f"result{k}"
         reserved.update((arg, result, *domain.axes))
+        reserved.update(f"r{j}" for j in range(len(domain.axes)))
         calls.extend(_shared_lets([pin for inst in group for pin in inst.inputs], v, reserved))
-        inputs = [", ".join(v.visit(pin) for pin in inst.inputs) for inst in group]
-        pins = domain.table(["⟨" + args + "⟩" if args else "{}" for args in inputs])
+        pins = domain.inputs(group, v.visit)
         calls.append(f"  let {arg} : {domain.arrow}{child}.Inputs := {domain.lam}{pins}")
         if target in state:
             children[field] = (target, arg, domain)

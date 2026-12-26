@@ -216,6 +216,10 @@ class Signal(Expr, Assignable):
         self._drive(rhs.to_bits() if isinstance(rhs, HDLValue) else rhs)
 
     def _drive(self, driver: ExprLike) -> None:
+        if self._scope is not shared_cache().scope:
+            from spire.structured.generate_for import active_block
+            if active_block():
+                raise ValueError("GenerateFor must drive parent signals through symbolic array indices")
         if self._source_instance is not None:
             raise ValueError(f"Instance output '{self.name}' already has a driver")
         self._driver = fit_width(as_expr(driver), self.typ)
