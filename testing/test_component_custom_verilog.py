@@ -215,8 +215,6 @@ def test_embedded_multiple_instances():
 class CustomCounter(CustomVerilogComponent):
     """Accumulator with both Python sim (using a Register) and custom Verilog."""
 
-    requires_reset = True
-
     def __init__(self):
         self.io = IORecord(
             inc=Input(UInt(8)),
@@ -245,6 +243,7 @@ def test_register_in_elaborate_stays_in_the_model():
     reset_shared_cache()
     counter = CustomCounter()
     m = counter.to_ir(name="CustomCounter")
+    assert m.clk is not None and m.rst is not None
     v = m.to_verilog()
 
     # The auto-emit Register from elaborate should NOT appear (auto-named "cnt").

@@ -67,7 +67,6 @@ class FIFOPrimitive(CustomVerilogComponent):
       | ``count``   | out | ``log2(depth)+1``            |
     """
 
-    requires_reset = True
     _register_bank = False
     io: FifoIO
 
