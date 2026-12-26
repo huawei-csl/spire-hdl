@@ -7,12 +7,14 @@ recomputes the hardware from the same structured operations the Lean emitter rea
 from __future__ import annotations
 
 import json
+from math import prod
 import re
 import sys
 from pathlib import Path
 
 from spire.backends.lean import validate_supported
 from spire.backends.lean.structured import validate_slice
+from spire.structured.generate import Family, complete_families
 from spire.structured.ir import Fold, IRComposite, Iter, NDSlice, Scan
 from spire.structured.symbolic import SymLeaf, Term
 from spire.design_db.store import DesignDBError
@@ -89,6 +91,9 @@ def _body(ir, constants, ids):
     if ir._instances:
         data["instances"] = [[i.name, ids[i.target], list(map(ref, i.inputs)), list(map(ref, i.outputs))]
                              for i in ir._instances]
+        if groups := complete_families(ir._instances):
+            pos = {inst: k for k, inst in enumerate(ir._instances)}
+            data["families"] = [[f.shape, [pos[i] for i in group]] for f, group in groups.items()]
     return data
 
 
@@ -223,6 +228,15 @@ def _decode(data: dict, resolve=None) -> tuple[SpireIR, dict]:
         for pin in inst.outputs:
             pin._source_instance = inst
         ir._instances.append(inst)
+    for shape, members in data.get("families", []):
+        family = Family(tuple(shape))
+        if len(members) != prod(family.shape):
+            raise ValueError("invalid family size")
+        for offset, k in enumerate(members):
+            inst = ir._instances[_nat(k)]
+            if inst.generated or inst.target is not ir._instances[members[0]].target:
+                raise ValueError("invalid family member")
+            inst.generated = family, offset
     instances, clk, rst = ir._instances, ir.clk, ir.rst
     ir.collect_signals()
     if instances != ir._instances:

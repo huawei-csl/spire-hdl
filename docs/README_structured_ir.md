@@ -5,6 +5,26 @@ Spire traces each step once. The simulator and hardware emitters use the unrolle
 The Lean model can use the same step as a list operation, so a proof can reason about every
 column or every iteration. Constructing and simulating these designs requires only Spire.
 
+## Indexed components
+
+Use `Generate` to call a shared [definition](../README.md#inline-components-and-reusable-modules)
+once per coordinate. Each occurrence has its own pins and state.
+
+```python
+from spire.structured import Generate
+
+tiles = Generate((2, 3), Tile.define(width))
+for r, c in tiles.indices():
+    tiles[r, c].io.x <<= inputs[r][c]
+    outputs[r][c] <<= tiles[r, c].io.y
+```
+
+Use `Generate(4, tile)` and `row[c]` for a line. Dimensions are positive integers. Coordinates are
+zero-based, and `indices()` yields tuples in row-major order. Normal output reachability still applies.
+Lean groups independent, complete families using finite indices, e.g. `Fin 2 → Fin 3 → Child0.State`.
+Partial families and calls that depend on other children keep the usual per-instance schedule.
+Simulation and RTL use the ordinary instance connections.
+
 ## The nodes
 
 | Node | Python | Hardware | Lean |

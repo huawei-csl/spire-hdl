@@ -23,6 +23,7 @@ from spire.visitor import ExprVisitor, expr_children
 
 if TYPE_CHECKING:
     from spire.backends.lean import LeanExportOptions
+    from spire.structured.generate import Family
 
 
 @dataclass(eq=False)
@@ -32,6 +33,7 @@ class Instance:
     target: SpireIR
     inputs: list[Signal]
     outputs: list[Signal]
+    generated: tuple[Family, int] | None = None
 
     def bindings(self):
         for kind, pins in (("input", self.inputs), ("output", self.outputs)):

@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 from spire.expr import Concat, Const, Op1, Op2, Resize, Signal, Slice, Ternary
 from spire.structured.ir import IRComposite, Iter, iter_structured
 from spire.visitor import ExprVisitor, expr_children
+from .generate import calls_in_order
 from .structured import StructuredRenderer
 
 SEMANTICS_MODULE = "SpireSemantics"
@@ -368,25 +369,29 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
                  flat=options.flat, structured=StructuredRenderer(folds, sequential=ir in state))
     reserved = {"i", "s", *v.input_names.values(), *v.reg_names.values()}
     calls, children = [], {}
-    for k, inst in enumerate(order):
-        child = names[inst.target]
+    for k, (domain, group) in enumerate(calls_in_order(order)):
+        target = group[0].target
+        child = names[target]
         field = f"child{k}"
         while field in reserved:
             field += "_"
         reserved.add(field)
         arg, result = f"pins{k}", f"result{k}"
-        reserved.update((arg, result))
-        calls.extend(_shared_lets(inst.inputs, v, reserved))
-        args = ", ".join(v.visit(pin) for pin in inst.inputs)
-        calls.append(f"  let {arg} : {child}.Inputs := " + ("⟨" + args + "⟩" if args else "{}"))
-        if inst.target in state:
-            children[field] = (inst.target, arg)
-            fn = f"{child}.out s.{field}"
+        reserved.update((arg, result, *domain.axes))
+        calls.extend(_shared_lets([pin for inst in group for pin in inst.inputs], v, reserved))
+        inputs = [", ".join(v.visit(pin) for pin in inst.inputs) for inst in group]
+        pins = domain.table(["⟨" + args + "⟩" if args else "{}" for args in inputs])
+        calls.append(f"  let {arg} : {domain.arrow}{child}.Inputs := {domain.lam}{pins}")
+        if target in state:
+            children[field] = (target, arg, domain)
+            fn = f"{child}.out {domain.at('s.' + field)}"
         else:
             fn = f"{child}.eval"
-        calls.append(f"  let {result} := {fn} {arg}")
-        for p, pin in zip(inst.target.data_ports("output"), inst.outputs, strict=True):
-            v.pins[id(pin)] = f"{result}.{lean_ident(p.name)}"
+        typ = f" : {domain.arrow}{child}.Outputs" if domain.axes else ""
+        calls.append(f"  let {result}{typ} := {domain.lam}{fn} {domain.at(arg)}")
+        for coord, inst in zip(domain.coords, group, strict=True):
+            for p, pin in zip(target.data_ports("output"), inst.outputs, strict=True):
+                v.pins[id(pin)] = f"{domain.at(result, coord)}.{lean_ident(p.name)}"
 
     def record(pairs):
         return ['  {', ',\n'.join(f"    {n} := {value}" for n, value in pairs), '  }', '']
@@ -404,7 +409,7 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
 
     st = [(v.reg_names[id(r)], r) for r in regs]
     types = [(n, lean_type_comment(r.typ.width, r.typ.signed)) for n, r in st]
-    types.extend((n, f"{names[t]}.State") for n, (t, _) in children.items())
+    types.extend((n, f"{d.arrow}{names[t]}.State") for n, (t, _, d) in children.items())
     result = declaration('State', types)
     result[0] = '@[ext] ' + result[0]
     if options.state_addressing:
@@ -418,12 +423,12 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
         else:
             value = v._fit(r._init, r.typ.width) if r._init is not None else f"BitVec.ofNat {r.typ.width} 0"
         initial.append((n, value))
-    for n, (t, _) in children.items():
+    for n, (t, _, d) in children.items():
         if t in unreset:
-            unknown.append((n, f"{names[t]}.Unreset"))
-            initial.append((n, f"{names[t]}.initFrom u.{n}"))
+            unknown.append((n, f"{d.arrow}{names[t]}.Unreset"))
+            initial.append((n, f"{d.lam}{names[t]}.initFrom {d.at('u.' + n)}"))
         else:
-            initial.append((n, f"{names[t]}.init"))
+            initial.append((n, f"{d.lam}{names[t]}.init"))
     if unknown:
         result.extend(declaration("Unreset", unknown))
         result.append("def initFrom (u : Unreset) : State :=")
@@ -433,7 +438,8 @@ def _module_lean(ir, options, regs, order, names, state, unreset, folds):
         machine = 'def machine : Machine Inputs Outputs State := ⟨init, next, out⟩'
     lets = _shared_lets([r._driver for r in regs], v, reserved)
     nxt = [(n, v._fit(r._driver, r.typ.width)) for n, r in st]
-    nxt.extend((n, f"{names[t]}.next s.{n} {arg}") for n, (t, arg) in children.items())
+    nxt.extend((n, f"{d.lam}{names[t]}.next {d.at('s.' + n)} {d.at(arg)}")
+               for n, (t, arg, d) in children.items())
     return [*result, *record(initial), *pre, 'def next (s : State) (i : Inputs) : State :=',
             *calls, *lets, *record(nxt), 'def out (s : State) (i : Inputs) : Outputs :=',
             *outputs_body(), machine, '']
