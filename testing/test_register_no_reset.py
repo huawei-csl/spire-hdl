@@ -4,6 +4,7 @@ uninitialized latch, and the Lean backend gives the start state a parameter `u :
 quantifies. A golden must reset every register."""
 from __future__ import annotations
 
+import re
 import shutil
 
 import pytest
@@ -44,7 +45,7 @@ def test_verilog_clock_only_block_and_random_start_for_simulation():
     v = hold().to_verilog()
     reset_block = v.split("always @(posedge clk or posedge rst) begin")[1].split("\n  end\n")[0]
     assert "cnt <= 4'd1;" in reset_block and "data" not in reset_block
-    assert "  always @(posedge clk) begin\n    data <= sig_1;\n  end\n" in v
+    assert re.search(r"  always @\(posedge clk\) begin\n    data <= sig_[0-9a-f]+;\n  end\n", v)
     assert "`ifdef SPIRE_RANDOM_INIT" in v and "    data = {$urandom, $urandom};" in v   # 40 bits: two draws
     assert v.count("always @(posedge clk) begin") == 1
 
