@@ -72,3 +72,56 @@ def test_child_ports_survive_parent_emission():
     p.to_verilog("parent_v")
     after = p.child.to_verilog("child_v")
     assert before == after, "child emission changed because the parent was emitted"
+
+
+def test_diff_stable_verilog_on_local_edit():
+    """Editing one output cone must not renumber anonymous wires in unrelated cones."""
+    import difflib
+    from spire import Register
+
+    def _build(alt: bool) -> SpireIR:
+        m = SpireIR("two_cones")
+        a = m.input(UInt(8), "a")
+        b = m.input(UInt(8), "b")
+        r0 = Register(UInt(8), init=0, name="r0")
+        r1 = Register(UInt(8), init=0, name="r1")
+        r0 <<= ((a + b) ^ (a & 0xF)) if not alt else (((a + b) + 1) ^ (a & 0xF))
+        r1 <<= ((b - a) + (b ^ 0x3)) * 3
+        y0 = m.output(UInt(8), "y0")
+        y1 = m.output(UInt(8), "y1")
+        y0 <<= r0
+        y1 <<= r1
+        return m
+
+    v0 = _build(False).to_verilog().splitlines()
+    v1 = _build(True).to_verilog().splitlines()
+    assert [l for l in v0 if "r1 <=" in l] == [l for l in v1 if "r1 <=" in l]
+    changed = sum(1 for l in difflib.unified_diff(v0, v1, n=0)
+                  if l.startswith(("+", "-")) and not l.startswith(("+++", "---")))
+    assert changed <= 14, f"local edit rippled into {changed} changed lines"
+
+
+def test_ir_diff_reports_minimal_dirty_cone():
+    """SpireIR.diff() isolates only the changed register cone and its unchanged frontier."""
+    from spire import Register
+
+    def _build(alt: bool) -> SpireIR:
+        m = SpireIR("diff_demo")
+        a = m.input(UInt(8), "a")
+        b = m.input(UInt(8), "b")
+        r0 = Register(UInt(8), init=0, name="r0")
+        r1 = Register(UInt(8), init=0, name="r1")
+        r0 <<= (a + b) if not alt else (a ^ b)
+        r1 <<= b + 1
+        y0 = m.output(UInt(8), "y0")
+        y1 = m.output(UInt(8), "y1")
+        y0 <<= r0
+        y1 <<= r1
+        return m
+
+    assert _build(False).diff(_build(False)).is_empty
+    d = _build(False).diff(_build(True))
+    assert d.changed_regs == ["r0"]
+    assert d.unchanged_regs == ["r1"]
+    assert d.changed_outputs == []
+    assert set(d.frontier_signals) == {"a", "b"}

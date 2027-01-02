@@ -12,10 +12,10 @@ from graphlib import CycleError
 import hashlib
 import random
 import time
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from spire.expr import Bool, Expr, ExprLike, HDLType, Signal, UInt, cat
-from spire.memory import _MemoryArray
+from spire.expr import Bool, Concat, Const, Expr, ExprLike, HDLType, Op1, Op2, Resize, Signal, Slice, Ternary, UInt, cat
+from spire.memory import _ArrayIndex, _MemoryArray
 from spire.analyzer import _Analyzer, GraphReport
 from spire.signal_name_inference import is_legal_verilog_identifier
 from spire.visitor import ExprVisitor, expr_children
@@ -329,6 +329,92 @@ class SpireIR:
         from spire.backends.mlir import ir_to_mlir
         return ir_to_mlir(self, inline=inline)
 
+    def diff(self, other: "SpireIR") -> "IRDiff":
+        """Structurally diff ``self`` (old) against ``other`` (new) using bottom-up IR hashes.
+
+        Returns an :class:`IRDiff` identifying changed/added/removed registers and outputs,
+        the minimal dirty combinational cone in ``other``, and the unchanged frontier signals
+        feeding that cone. Useful for incremental synthesis / ECO and change-impact analysis.
+        """
+        self.collect_signals()
+        other.collect_signals()
+        h_old, h_new = _StructHasher(self), _StructHasher(other)
+
+        def _reg_sig(r: Signal, h: _StructHasher) -> Tuple[str, str, bool]:
+            drv = h.visit(r._driver) if r._driver is not None else ""
+            ini = h.visit(r._init) if r._init is not None else ""
+            return (drv, ini, bool(r._no_reset))
+
+        old_regs = {r.name: r for r in self._internals_of(("reg",))}
+        new_regs = {r.name: r for r in other._internals_of(("reg",))}
+        added_regs = sorted(new_regs.keys() - old_regs.keys())
+        removed_regs = sorted(old_regs.keys() - new_regs.keys())
+        changed_regs, unchanged_regs = [], []
+        for nm in sorted(old_regs.keys() & new_regs.keys()):
+            if _reg_sig(old_regs[nm], h_old) != _reg_sig(new_regs[nm], h_new):
+                changed_regs.append(nm)
+            else:
+                unchanged_regs.append(nm)
+
+        old_outs = {o.name: o for o in self._ports_of("output")}
+        new_outs = {o.name: o for o in other._ports_of("output")}
+        changed_outputs, unchanged_outputs = [], []
+        for nm in sorted(new_outs):
+            o_new = new_outs[nm]
+            o_old = old_outs.get(nm)
+            if o_old is None or (h_old.visit(o_old._driver) if o_old._driver is not None else "") != (
+                h_new.visit(o_new._driver) if o_new._driver is not None else ""
+            ):
+                changed_outputs.append(nm)
+            else:
+                unchanged_outputs.append(nm)
+
+        old_wire_hashes: Set[str] = {
+            h_old.visit(w) for w in self._internals_of(("wire",)) if w._driver is not None
+        }
+        dirty_wires: Set[str] = set()
+        frontier: Set[str] = set()
+        visited: Set[int] = set()
+
+        def _walk_dirty(e: Optional[Expr]) -> None:
+            if e is None or id(e) in visited:
+                return
+            visited.add(id(e))
+            if isinstance(e, Signal):
+                if (
+                    other.is_global_io(e, "input")
+                    or e.kind == "reg"
+                    or isinstance(e, _MemoryArray)
+                    or e._source_instance is not None
+                ):
+                    frontier.add(e.name)
+                    return
+                if e._driver is not None and h_new.visit(e) in old_wire_hashes:
+                    frontier.add(e.name)
+                    return
+                if not other.is_global_io(e):
+                    dirty_wires.add(e.name)
+                _walk_dirty(e._driver)
+                return
+            for ch in expr_children(e):
+                _walk_dirty(ch)
+
+        for nm in [*changed_regs, *added_regs]:
+            _walk_dirty(new_regs[nm]._driver)
+        for nm in changed_outputs:
+            _walk_dirty(new_outs[nm]._driver)
+
+        return IRDiff(
+            changed_regs=changed_regs,
+            added_regs=added_regs,
+            removed_regs=removed_regs,
+            unchanged_regs=unchanged_regs,
+            changed_outputs=changed_outputs,
+            unchanged_outputs=unchanged_outputs,
+            dirty_wires=sorted(dirty_wires),
+            frontier_signals=sorted(frontier),
+        )
+
     def analyze(self: "SpireIR",
                 *,
                 include_wiring: bool = False,
@@ -388,6 +474,89 @@ class SpireIR:
         return exprs
 
 
+_SYMMETRIC_HASH_OPS = frozenset({"&", "|", "^", "==", "!=", "nand"})
+
+
+@dataclass(frozen=True)
+class IRDiff:
+    """Structural diff between two :class:`SpireIR` modules (old vs. new)."""
+    changed_regs: List[str]
+    added_regs: List[str]
+    removed_regs: List[str]
+    unchanged_regs: List[str]
+    changed_outputs: List[str]
+    unchanged_outputs: List[str]
+    dirty_wires: List[str]
+    frontier_signals: List[str]
+
+    @property
+    def is_empty(self) -> bool:
+        return not (self.changed_regs or self.added_regs or self.removed_regs or self.changed_outputs)
+
+
+class _StructHasher(ExprVisitor[str]):
+    """Bottom-up SHA-256 structural hash of Spire IR expressions (content-addressed, order-independent).
+
+    Named ports, registers, memories, instance outputs, and explicit user wires hash by their stable
+    identity; auto-generated intermediate wires hash transparently through their drivers so that
+    hashes (and derived wire names) do not shift when unrelated expressions are added or removed.
+    """
+
+    def __init__(self, ir: "SpireIR") -> None:
+        super().__init__()
+        self.port_ids = {id(p) for p in ir._ports}
+        self._in_progress: Set[int] = set()
+
+    @staticmethod
+    def _h(*parts: Any) -> str:
+        return hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:16]
+
+    def visit_const(self, e: Const) -> str:
+        return self._h("C", e.value, e.typ.width, int(e.typ.signed))
+
+    def visit_signal(self, s: Signal) -> str:
+        sid = id(s)
+        if s._source_instance is not None:
+            inst = s._source_instance
+            pidx = next((i for i, o in enumerate(inst.outputs) if o is s), -1)
+            return self._h("IO", inst.name or inst.target.name, pidx, s.typ.width, int(s.typ.signed))
+        is_auto = getattr(s, "_auto_generated", False) or getattr(s, "_anonymous_name", False)
+        if is_auto and sid not in self.port_ids and s._driver is not None and not getattr(s, "_no_emit_drive", False):
+            if sid not in self._in_progress:
+                self._in_progress.add(sid)
+                try:
+                    dh = self.visit(s._driver)
+                finally:
+                    self._in_progress.discard(sid)
+                return self._h("W", s.typ.width, int(s.typ.signed), dh)
+        base = getattr(s, "_base_name", s.name)
+        return self._h("S", s.kind, base, s.typ.width, int(s.typ.signed))
+
+    def visit_op1(self, e: Op1) -> str:
+        return self._h("O1", e.op, e.typ.width, int(e.typ.signed), self.visit(e.a))
+
+    def visit_op2(self, e: Op2) -> str:
+        ha, hb = self.visit(e.a), self.visit(e.b)
+        if e.op in _SYMMETRIC_HASH_OPS and ha > hb:
+            ha, hb = hb, ha
+        return self._h("O2", e.op, e.typ.width, int(e.typ.signed), ha, hb)
+
+    def visit_ternary(self, e: Ternary) -> str:
+        return self._h("T", e.typ.width, int(e.typ.signed), self.visit(e.sel), self.visit(e.a), self.visit(e.b))
+
+    def visit_concat(self, e: Concat) -> str:
+        return self._h("K", *(self.visit(p) for p in e.parts))
+
+    def visit_slice(self, e: Slice) -> str:
+        return self._h("SL", e.start, e.msb, self.visit(e.a))
+
+    def visit_resize(self, e: Resize) -> str:
+        return self._h("R", e.to_width, int(e.typ.signed), self.visit(e.a))
+
+    def visit_array_index(self, e: _ArrayIndex) -> str:
+        return self._h("AI", e.mem.name, self.visit(e.addr_wire), e.typ.width, int(e.typ.signed))
+
+
 class _SignalCollector(ExprVisitor[None]):
     """Walk a design and rebuild `SpireIR._signals`.
 
@@ -401,7 +570,7 @@ class _SignalCollector(ExprVisitor[None]):
         self.port_ids = {id(p) for p in ir._ports}
         self._seen_instances: set[Instance] = set()
         self.name_to_sig: Dict[str, "Signal"] = {p.name: p for p in ir._ports}
-        self._auto_ix = 0  # per-design counter for the auto-wire naming scheme
+        self._hasher = _StructHasher(ir)
         # Next-free-suffix memo per base name: keeps _uniquify's collision probing O(1) amortized
         # (the 1..k rescan was O(k^2) per base and dominated emission on large structural designs).
         self._suffix_next: Dict[str, int] = {}
@@ -409,8 +578,13 @@ class _SignalCollector(ExprVisitor[None]):
     def assign_names(self) -> None:
         for s in self.m._signals[len(self.m._ports):]:
             if getattr(s, "_anonymous_name", False):
-                s.name = f"sig_{self._auto_ix}"
-                self._auto_ix += 1
+                # Content-addressed naming: diff-stable across unrelated edits and independent of
+                # traversal order or prior builds in this process.
+                s.name = f"sig_{self._hasher.visit(s)[:8]}"
+            elif getattr(s, "_auto_generated", False):
+                if not hasattr(s, "_base_name"):
+                    s._base_name = s.name
+                s.name = s._base_name
             self._uniquify(s)
 
     def visit_signal(self, s: Signal) -> None:
@@ -461,6 +635,14 @@ class _SignalCollector(ExprVisitor[None]):
         if existing is None and base not in ("clk", "rst"):
             self.name_to_sig[base] = sig
             return
+        # For colliding auto-generated wires (e.g. inferred `cond`/`t`), prefer a content-addressed
+        # suffix so inserting an unrelated branch does not renumber every downstream wire.
+        if getattr(sig, "_auto_generated", False) and not getattr(sig, "_anonymous_name", False):
+            candidate = f"{base}_{self._hasher.visit(sig)[:6]}"
+            if candidate not in self.name_to_sig:
+                sig.name = candidate
+                self.name_to_sig[candidate] = sig
+                return
         # Collision: suffix until free (next-index memo keeps this O(1) amortized).
         idx = self._suffix_next.get(base, 1)
         while True:
